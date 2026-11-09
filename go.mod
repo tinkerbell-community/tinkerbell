@@ -413,7 +413,7 @@ replace k8s.io/streaming => k8s.io/streaming v0.36.4
 // replace does not carry over and bmclib would otherwise build against an
 // upstream iamt that lacks the API its AMT provider now calls.
 replace (
-	github.com/bmc-toolbox/bmclib/v2 => github.com/tinkerbell-community/bmclib/v2 v2.0.0-20261105231521-91650ff76c1a
+	github.com/bmc-toolbox/bmclib/v2 => github.com/tinkerbell-community/bmclib/v2 v2.0.0-20261109152610-a526f8bda833
 	github.com/jacobweinstock/iamt => github.com/tinkerbell-community/iamt v0.0.0-20260910214403-be779a24a30d
 )
 

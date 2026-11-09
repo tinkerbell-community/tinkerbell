@@ -609,8 +609,8 @@ github.com/tetratelabs/wazero v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZ
 github.com/tetratelabs/wazero v1.12.0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
 github.com/tidwall/btree v1.8.2 h1:mTY5iM4UTh2e80TG7RHDQQmnAY3xGNQA/DbU0olkhkA=
 github.com/tidwall/btree v1.8.2/go.mod h1:jBbTdUWhSZClZWoDg54VnvV7/54modSOzDN7VXftj1A=
-github.com/tinkerbell-community/bmclib/v2 v2.0.0-20261105231521-91650ff76c1a h1:KwwxMgBf1K4r4dGSdwDOppzLCioExRJjy1qzBufXvzc=
-github.com/tinkerbell-community/bmclib/v2 v2.0.0-20261105231521-91650ff76c1a/go.mod h1:76R1IxSyqoyCQWmDg53vvjn4L1r4KXqeBG9kz10NprE=
+github.com/tinkerbell-community/bmclib/v2 v2.0.0-20261109152610-a526f8bda833 h1:QeTyGvRlqaJJtNu7q7xe7DsPaehwXR9UX78toO76Ssk=
+github.com/tinkerbell-community/bmclib/v2 v2.0.0-20261109152610-a526f8bda833/go.mod h1:76R1IxSyqoyCQWmDg53vvjn4L1r4KXqeBG9kz10NprE=
 github.com/tinkerbell-community/iamt v0.0.0-20260910214403-be779a24a30d h1:HaubxmSVjcTQ1xOh5wfn8fwMp2UtWkObJXDN79OPGSg=
 github.com/tinkerbell-community/iamt v0.0.0-20260910214403-be779a24a30d/go.mod h1:YIRnIMQDMSyh8LzMStYTGI0P1xETz8ry1Efb+Wmtkyg=
 github.com/tmc/grpc-websocket-proxy v0.0.0-20220101234140-673ab2c3ae75 h1:6fotK7otjonDflCTK0BCfls4SPy3NcCVb5dqqmbRknE=
