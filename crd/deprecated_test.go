@@ -229,6 +229,18 @@ func TestRemoveDeprecated(t *testing.T) {
 	if err := c.Status().Update(ctx, bmcTask); err != nil {
 		t.Fatal(err)
 	}
+	// hw1's spec.bmc has the CRD default boot mode, while its v1alpha1 interfaces say BIOS: the Machine
+	// CRD stays until Rufio sets the boot mode, as it does here.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(hw1), hw1); err != nil {
+		t.Fatal(err)
+	}
+	if want, pending := conversion.TranslatedBootModePending(hw1); !pending || want != v1alpha2.FirmwareModeBIOS {
+		t.Fatalf("hw1's boot mode: TranslatedBootModePending() = %s, %v; want BIOS, true", want, pending)
+	}
+	hw1.Spec.BMC.BootMode = v1alpha2.FirmwareModeBIOS
+	if err := c.Update(ctx, hw1); err != nil {
+		t.Fatal(err)
+	}
 	if err := tb.MigrateAndReady(ctx); err != nil {
 		t.Fatal(err)
 	}

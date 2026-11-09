@@ -95,6 +95,7 @@ the other version can hold is kept. Do not edit these annotations.
 | `disks[].device`                                   | `storageDevices[].name`                                            |
 | `references`, `agentID`, `auto`                    | `references`, `agentID`, `auto`                                    |
 | `bmcRef` (a bmc `Machine`)                         | `bmc.connection`, filled in from the Machine by translation        |
+| `dhcp.uefi` (any interface)                        | `bmc.bootMode` (`UEFI` or `BIOS`), while the Hardware has `bmc`    |
 | `status.attributes`                                | `status.attributes`                                                |
 
 v1alpha1 configures the OSIE per interface, v1alpha2 per Hardware: the first interface that sets
@@ -102,8 +103,14 @@ it wins. A v1alpha1 `baseURL` with no `kernel` becomes `<baseURL>/vmlinuz-${arch
 `initramfs-${arch}`), the names Smee uses by default; iPXE expands `${arch}`. A `kernel` with no
 `baseURL` becomes a relative URL, resolved against Smee's default OSIE URL.
 
+`dhcp.uefi` and `bmc.bootMode` both say whether the Hardware boots with UEFI: v1alpha1 per
+interface (a boot device was set to EFI when any interface said so), v1alpha2 once, defaulting to
+`UEFI`. While the Hardware has a `spec.bmc`, `bmc.bootMode` decides, and v1alpha1 clients read
+`dhcp.uefi` from it on every interface; a v1alpha1 client that changes `dhcp.uefi` changes
+`bmc.bootMode`. Without a `spec.bmc`, `dhcp.uefi` decides and keeps its per-interface values.
+
 Only in v1alpha1, kept in the annotation: interfaces without a MAC, `dhcp.iface_name`,
-`dhcp.uefi`, `netboot.allowWorkflow`, every other `metadata` field (facility, plan, operating
+`dhcp.uefi` while the Hardware has no `bmc`, `netboot.allowWorkflow`, every other `metadata` field (facility, plan, operating
 system, storage, ...), `tinkVersion`, `resources`, `status.state`. Smee used
 `metadata.facility.facility_code` for the `facility` kernel argument; v1alpha2 has no facility.
 
@@ -175,7 +182,10 @@ before, creating Workflows that run in compatibility mode.
 
 **bmc Machine to Hardware.** A Hardware whose `bmcRef` names a Machine gets
 `spec.bmc.connection` from it (host, port, credentials, provider options), unless it already
-has one, and the annotation `bmc.tinkerbell.org/machine: <namespace>/<name>`. While the
+has one, and the annotation `bmc.tinkerbell.org/machine: <namespace>/<name>`. When the
+translation adds `spec.bmc`, its `bootMode` is the one the Hardware's `dhcp.uefi` says (`BIOS`
+unless an interface sets it), not the CRD default; Hardware translated by an earlier release gets
+it too, unless someone set `bootMode` themselves. While the
 annotation is there, the connection follows the Machine and the Hardware's `status.conditions`
 (`Contactable`, `PowerState`) show the Machine's state: Rufio keeps polling the Machine and does
 not poll the BMC a second time. A connection without the annotation is never changed; remove the
@@ -261,6 +271,11 @@ Hardware created through `v1alpha1` is served as before, except:
   configured default kernel and initrd names no longer apply to Hardware that names its OSIE
   base URL. Set `instance.osie.kernelURL`/`initrdURL` explicitly if you relied on either.
 
+- Once a Hardware has a `spec.bmc`, its `bootMode` decides whether boot devices are set to EFI,
+  even when the Hardware was created through v1alpha1 without `dhcp.uefi`: a v1alpha2 client that
+  adds `spec.bmc` without a `bootMode` gets the `UEFI` default. Set `bootMode: BIOS` for Hardware
+  that boots legacy BIOS. (A `spec.bmc` the bmc Machine translation adds says what `dhcp.uefi`
+  says, see above.)
 - An interface with no `lease_time` (or zero) was served DHCPv4 lease time 0; it now gets the
   `v1alpha2` default, 86400 seconds (DHCPv6 keeps Smee's default lifetime). An interface that sets a
   `lease_time` is still served it over both DHCPv4 and DHCPv6.

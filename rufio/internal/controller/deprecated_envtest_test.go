@@ -15,6 +15,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
@@ -127,4 +128,101 @@ func TestRufioWithoutDeprecatedCRDs(t *testing.T) {
 		t.Fatalf("manager stopped: %v", err)
 	default:
 	}
+}
+
+// TestMachineTranslationBootModeAgainstAPIServer runs the Machine translation
+// against a kube-apiserver, whose CRD defaults and field managers decide
+// whether a boot mode was set by someone. Hardware created through v1alpha1
+// gets the boot mode its dhcp.uefi says when its Machine is translated, and when
+// it was translated before with the CRD default; a boot mode a client set, and
+// one on Hardware whose spec.bmc a v1alpha2 client added, are kept. It needs a
+// kube-apiserver and etcd: set KUBEBUILDER_ASSETS.
+func TestMachineTranslationBootModeAgainstAPIServer(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	// Only v1alpha2 Hardware is read and written here, so the conversion webhook is never called.
+	tb, err := crd.NewTinkerbell(crd.WithRestConfig(cfg), crd.WithConversionWebhook(crd.ConversionWebhook{URL: "https://127.0.0.1:1/convert"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.MigrateAndReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(cfg, client.Options{Scheme: newScheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	machine := createMachine()
+	machine.ResourceVersion = ""
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: machine.Namespace}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, machine); err != nil {
+		t.Fatal(err)
+	}
+	conn := machineConnection(t, machine)
+	hardware := func(name string, bmcSpec *v1alpha2.BMC, translated bool) *v1alpha2.Hardware {
+		hw := v1HardwareForMachine(t, machine.Name, false)
+		hw.Name = name
+		hw.Spec.BMC = bmcSpec
+		if translated {
+			hw.Annotations[conversion.AnnotationMachine] = machine.Namespace + "/" + machine.Name
+		}
+		if err := c.Create(ctx, hw); err != nil {
+			t.Fatalf("creating Hardware %s: %v", name, err)
+		}
+		return hw
+	}
+	tests := []struct {
+		hw   *v1alpha2.Hardware
+		want v1alpha2.FirmwareMode
+	}{
+		// Translated now: spec.bmc gets the boot mode dhcp.uefi says.
+		{hw: hardware("new", nil, false), want: v1alpha2.FirmwareModeBIOS},
+		// Translated before, with the CRD default: it gets the boot mode dhcp.uefi says.
+		{hw: hardware("defaulted", &v1alpha2.BMC{Connection: conn.DeepCopy()}, true), want: v1alpha2.FirmwareModeBIOS},
+		// Translated, with a boot mode a client applied: kept.
+		{hw: applyBootMode(t, c, hardware("set", &v1alpha2.BMC{Connection: conn.DeepCopy()}, true), v1alpha2.FirmwareModeUEFI), want: v1alpha2.FirmwareModeUEFI},
+		// spec.bmc added by a v1alpha2 client, not translated: its boot mode, defaulted or not, is kept.
+		{hw: hardware("v1alpha2", &v1alpha2.BMC{Connection: newConnection("10.0.0.5")}, false), want: v1alpha2.FirmwareModeUEFI},
+	}
+	r := controller.NewMachineTranslationReconciler(c)
+	for _, tt := range tests {
+		for range 2 { // the second reconcile must not change anything
+			if _, err := r.Reconcile(ctx, hardwareRequest(tt.hw)); err != nil {
+				t.Fatalf("%s: Reconcile() error = %v", tt.hw.Name, err)
+			}
+		}
+		got := getHardware(t, c, tt.hw)
+		if got.Spec.BMC == nil || got.Spec.BMC.BootMode != tt.want || got.Spec.BMC.Connection == nil {
+			t.Errorf("%s: spec.bmc = %+v, want boot mode %s with a connection", tt.hw.Name, got.Spec.BMC, tt.want)
+		}
+	}
+}
+
+// applyBootMode sets hw's spec.bmc.bootMode with server-side apply, as a client
+// such as Terraform does, under a field manager of its own.
+func applyBootMode(t *testing.T, c client.Client, hw *v1alpha2.Hardware, mode v1alpha2.FirmwareMode) *v1alpha2.Hardware {
+	t.Helper()
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": v1alpha2.GroupVersion.String(),
+		"kind":       "Hardware",
+		"metadata":   map[string]any{"name": hw.Name, "namespace": hw.Namespace},
+		"spec":       map[string]any{"bmc": map[string]any{"bootMode": string(mode)}},
+	}}
+	if err := c.Apply(context.Background(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("terraform"), client.ForceOwnership); err != nil {
+		t.Fatalf("applying the boot mode of %s: %v", hw.Name, err)
+	}
+	return hw
 }

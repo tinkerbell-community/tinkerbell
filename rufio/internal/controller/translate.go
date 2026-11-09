@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	bmcv1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
@@ -82,6 +83,10 @@ func (r *MachineTranslationReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, nil
 	}
 
+	if err := r.translateBootMode(ctx, logger, hw); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	machine := bmcRefMachine(hw)
 	translated := hw.Annotations[conversion.AnnotationMachine]
 	var current *bmc.Connection
@@ -131,6 +136,11 @@ func (r *MachineTranslationReconciler) patch(ctx context.Context, hw *v1alpha2.H
 	patch := client.MergeFromWithOptions(hw.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	if hw.Spec.BMC == nil {
 		hw.Spec.BMC = &v1alpha2.BMC{}
+		// The boot mode the Hardware's v1alpha1 interfaces say with dhcp.uefi,
+		// rather than the CRD default, UEFI: v1alpha1 booted them that way.
+		if mode, ok := conversion.V1Alpha1FirmwareMode(hw); ok && conn != nil {
+			hw.Spec.BMC.BootMode = mode
+		}
 	}
 	hw.Spec.BMC.Connection = conn
 	annotations := hw.GetAnnotations()
@@ -145,6 +155,26 @@ func (r *MachineTranslationReconciler) patch(ctx context.Context, hw *v1alpha2.H
 	hw.SetAnnotations(annotations)
 	if err := r.client.Patch(ctx, hw, patch); err != nil {
 		return fmt.Errorf("failed to patch Hardware %s/%s BMC connection: %w", hw.Namespace, hw.Name, err)
+	}
+	return nil
+}
+
+// translateBootMode sets the boot mode of a Hardware whose BMC connection was
+// translated from a Machine to the one its v1alpha1 interfaces say with
+// dhcp.uefi, unless someone chose it. Before the boot mode was translated with
+// the connection, the translation gave such Hardware the CRD default, UEFI;
+// v1alpha1 booted it with EFI only when an interface set dhcp.uefi.
+func (r *MachineTranslationReconciler) translateBootMode(ctx context.Context, logger logr.Logger, hw *v1alpha2.Hardware) error {
+	want, pending := conversion.TranslatedBootModePending(hw)
+	if !pending {
+		return nil
+	}
+
+	logger.Info("setting the boot mode of a Hardware whose BMC connection was translated from a Machine to the one its v1alpha1 interfaces say", "bootMode", want)
+	patch := client.MergeFromWithOptions(hw.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	hw.Spec.BMC.BootMode = want
+	if err := r.client.Patch(ctx, hw, patch); err != nil {
+		return fmt.Errorf("failed to patch Hardware %s/%s boot mode: %w", hw.Namespace, hw.Name, err)
 	}
 	return nil
 }

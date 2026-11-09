@@ -197,23 +197,11 @@ func (s *state) prepareWorkflow(ctx context.Context) (reconcile.Result, error) {
 	return reconcile.Result{}, nil
 }
 
-// efiBoot reports whether the Hardware boots with UEFI. Hardware created through v1alpha1 says so with
-// dhcp.uefi on an interface, which v1alpha1 boot Jobs used, whichever way the Workflow runs; its
-// spec.bmc.bootMode, if it has a spec.bmc at all, is only the default. Other Hardware says so with
-// spec.bmc.bootMode: UEFI unless it is BIOS.
+// efiBoot reports whether the Hardware boots with UEFI, whichever way the Workflow runs: its
+// spec.bmc.bootMode, UEFI unless it is BIOS. Only Hardware created through v1alpha1 that has no
+// spec.bmc says it with dhcp.uefi on an interface, as v1alpha1 boot Jobs read it.
 func efiBoot(hw *v1alpha2.Hardware) bool {
-	if _, ok := hw.Annotations[conversion.AnnotationV1Alpha1]; ok {
-		v1 := &v1alpha1.Hardware{}
-		if err := conversion.HardwareToV1Alpha1(hw, v1); err == nil {
-			for _, iface := range v1.Spec.Interfaces {
-				if iface.DHCP != nil && iface.DHCP.UEFI {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return hw.Spec.BMC != nil && hw.Spec.BMC.BootMode != v1alpha2.FirmwareModeBIOS
+	return conversion.HardwareFirmwareMode(hw) == v1alpha2.FirmwareModeUEFI
 }
 
 // templateData holds data available for templating in customboot actions.

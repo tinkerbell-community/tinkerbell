@@ -215,3 +215,87 @@ func TestMachineTranslationCases(t *testing.T) {
 		})
 	}
 }
+
+// v1HardwareForMachine is Hardware created through v1alpha1 with a bmcRef to
+// machineName and one interface, which sets dhcp.uefi as given.
+func v1HardwareForMachine(t *testing.T, machineName string, uefi bool) *v1alpha2.Hardware {
+	t.Helper()
+	hw1 := &tinkerbell.Hardware{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-hw", Namespace: "test-namespace"},
+		Spec: tinkerbell.HardwareSpec{
+			BMCRef:     &corev1.TypedLocalObjectReference{Kind: "Machine", Name: machineName},
+			Interfaces: []tinkerbell.Interface{{DHCP: &tinkerbell.DHCP{MAC: "52:54:00:00:00:01", UEFI: uefi}}},
+		},
+	}
+	hw := &v1alpha2.Hardware{}
+	if err := conversion.HardwareToV1Alpha2(hw1, hw); err != nil {
+		t.Fatal(err)
+	}
+	return hw
+}
+
+// The translation gives spec.bmc the boot mode v1alpha1's dhcp.uefi says, not
+// the CRD default.
+func TestMachineTranslationBootMode(t *testing.T) {
+	for _, tt := range []struct {
+		uefi bool
+		want v1alpha2.FirmwareMode
+	}{
+		{uefi: false, want: v1alpha2.FirmwareModeBIOS},
+		{uefi: true, want: v1alpha2.FirmwareModeUEFI},
+	} {
+		t.Run(string(tt.want), func(t *testing.T) {
+			machine := createMachine()
+			hw := v1HardwareForMachine(t, machine.Name, tt.uefi)
+			cl := newClientBuilder().WithObjects(hw, machine).Build()
+
+			if _, err := controller.NewMachineTranslationReconciler(cl).Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
+			}
+			got := getHardware(t, cl, hw)
+			if got.Spec.BMC == nil || got.Spec.BMC.Connection == nil || got.Spec.BMC.BootMode != tt.want {
+				t.Fatalf("spec.bmc = %+v, want the Machine's connection with boot mode %s", got.Spec.BMC, tt.want)
+			}
+			v1 := &tinkerbell.Hardware{}
+			if err := conversion.HardwareToV1Alpha1(got, v1); err != nil {
+				t.Fatal(err)
+			}
+			if v1.Spec.Interfaces[0].DHCP.UEFI != tt.uefi {
+				t.Errorf("v1alpha1 dhcp.uefi = %v after translation, want %v as written", v1.Spec.Interfaces[0].DHCP.UEFI, tt.uefi)
+			}
+		})
+	}
+}
+
+// A translated Hardware whose spec.bmc has the CRD default boot mode gets the one
+// v1alpha1 says; Hardware whose spec.bmc a v1alpha2 client set keeps its boot
+// mode. Whether a field manager owns the boot mode needs an API server: see
+// TestMachineTranslationBootModeAgainstAPIServer.
+func TestMachineTranslationBackfillsBootMode(t *testing.T) {
+	tests := map[string]struct {
+		translated bool
+		want       v1alpha2.FirmwareMode
+	}{
+		"translated, defaulted":    {translated: true, want: v1alpha2.FirmwareModeBIOS},
+		"set by a v1alpha2 client": {want: v1alpha2.FirmwareModeUEFI},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			machine := createMachine()
+			hw := v1HardwareForMachine(t, machine.Name, false)
+			hw.Spec.BMC = &v1alpha2.BMC{BootMode: v1alpha2.FirmwareModeUEFI, Connection: machineConnection(t, machine)}
+			if tt.translated {
+				hw.Annotations[conversion.AnnotationMachine] = "test-namespace/test-bm"
+			}
+			cl := newClientBuilder().WithObjects(hw, machine).Build()
+
+			if _, err := controller.NewMachineTranslationReconciler(cl).Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
+			}
+			got := getHardware(t, cl, hw)
+			if got.Spec.BMC == nil || got.Spec.BMC.BootMode != tt.want || got.Spec.BMC.Connection == nil {
+				t.Errorf("spec.bmc = %+v, want boot mode %s with the connection kept", got.Spec.BMC, tt.want)
+			}
+		})
+	}
+}

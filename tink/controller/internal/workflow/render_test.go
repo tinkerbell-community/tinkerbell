@@ -486,13 +486,18 @@ func TestEFIBoot(t *testing.T) {
 		hw   *v1alpha2.Hardware
 		want bool
 	}{
+		// Without spec.bmc, only v1alpha1's dhcp.uefi says it.
 		"v1alpha1 Hardware booting UEFI": {hw: v1(true), want: true},
 		"v1alpha1 Hardware booting BIOS": {hw: v1(false)},
-		// spec.bmc translated from the bmc Machine has the default boot mode, which says nothing.
-		"v1alpha1 Hardware booting BIOS with a translated BMC": {hw: withBMC(v1(false), v1alpha2.FirmwareModeUEFI)},
-		"v1alpha2 Hardware booting UEFI":                       {hw: withBMC(native, v1alpha2.FirmwareModeUEFI), want: true},
-		"v1alpha2 Hardware with the default boot mode":         {hw: withBMC(native, ""), want: true},
-		"v1alpha2 Hardware booting BIOS":                       {hw: withBMC(native, v1alpha2.FirmwareModeBIOS)},
+		// With spec.bmc, its bootMode says it, whatever the v1alpha1 data the Hardware was created with
+		// says: a v1alpha2 client that adds spec.bmc gets the UEFI default.
+		"v1alpha1 Hardware given spec.bmc with the default boot mode": {hw: withBMC(v1(false), ""), want: true},
+		"v1alpha1 Hardware given spec.bmc booting UEFI":               {hw: withBMC(v1(false), v1alpha2.FirmwareModeUEFI), want: true},
+		"v1alpha1 Hardware given spec.bmc booting BIOS":               {hw: withBMC(v1(true), v1alpha2.FirmwareModeBIOS)},
+		"v1alpha2 Hardware booting UEFI":                              {hw: withBMC(native, v1alpha2.FirmwareModeUEFI), want: true},
+		"v1alpha2 Hardware with the default boot mode":                {hw: withBMC(native, ""), want: true},
+		"v1alpha2 Hardware booting BIOS":                              {hw: withBMC(native, v1alpha2.FirmwareModeBIOS)},
+		"v1alpha2 Hardware without spec.bmc":                          {hw: native},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package conversion
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -62,6 +63,7 @@ func HardwareToV1Alpha2(src *v1alpha1.Hardware, dst *v1alpha2.Hardware) error {
 			refillHardwareV2(&dst.Spec, mapped)
 		} else {
 			restoreHardwareV2(&dst.Spec, hub.Spec)
+			applyUEFIToBootMode(&dst.Spec, src.Spec)
 		}
 		dst.Status.Conditions = hub.Status.Conditions
 	}
@@ -611,6 +613,9 @@ func restoreHardwareV1(s *v1alpha1.HardwareSpec, spoke v1alpha1.HardwareSpec, hu
 		if reflect.DeepEqual(normalizeInterface(ni), normalizeInterface(hub.NetworkInterfaces[mac])) {
 			// Unchanged: the original representation, but follow instance-wide changes.
 			kept := *orig.DeepCopy()
+			if hub.BMC != nil {
+				kept.DHCP.UEFI = cur.DHCP.UEFI
+			}
 			if !osieSame && kept.Netboot != nil {
 				kept.Netboot.OSIE = cur.Netboot.OSIE
 			}
@@ -625,7 +630,9 @@ func restoreHardwareV1(s *v1alpha1.HardwareSpec, spoke v1alpha1.HardwareSpec, hu
 		}
 		// Changed: the mapped interface plus the fields v1alpha2 has no place for.
 		cur.DHCP.IfaceName = orig.DHCP.IfaceName
-		cur.DHCP.UEFI = orig.DHCP.UEFI
+		if hub.BMC == nil {
+			cur.DHCP.UEFI = orig.DHCP.UEFI
+		}
 		if cur.Netboot != nil && orig.Netboot != nil {
 			cur.Netboot.AllowWorkflow = orig.Netboot.AllowWorkflow
 		}
@@ -819,6 +826,132 @@ func copyPtr[T any](p *T) *T {
 	}
 	v := *p
 	return &v
+}
+
+// dhcp.uefi and spec.bmc.bootMode say the same thing: whether the Hardware boots
+// with UEFI. v1alpha1 says it per interface, and a boot device was set to EFI
+// when any interface said so; v1alpha2 says it once, on spec.bmc, where it
+// defaults to UEFI. While a Hardware has no spec.bmc, v1alpha1's interfaces are
+// the only place that says it, so they keep their own values.
+
+// applyUEFIToBootMode carries a v1alpha1 change of dhcp.uefi into s, the
+// v1alpha2 spec mapped from v1 and restored from the previous v1alpha2 spec:
+// when v1's interfaces now say otherwise than s.bmc.bootMode, which they were
+// read with, the v1alpha1 client changed it.
+func applyUEFIToBootMode(s *v1alpha2.HardwareSpec, v1 v1alpha1.HardwareSpec) {
+	if s.BMC == nil {
+		return
+	}
+	want := v1FirmwareMode(v1)
+	if firmwareMode(s.BMC) == want {
+		return
+	}
+	s.BMC = s.BMC.DeepCopy()
+	s.BMC.BootMode = want
+}
+
+// firmwareMode is the firmware mode a spec.bmc says, with the CRD default.
+func firmwareMode(b *v1alpha2.BMC) v1alpha2.FirmwareMode {
+	if b.BootMode == v1alpha2.FirmwareModeBIOS {
+		return v1alpha2.FirmwareModeBIOS
+	}
+	return v1alpha2.FirmwareModeUEFI
+}
+
+// v1FirmwareMode is the firmware mode v1alpha1 interfaces say: UEFI when any of
+// them sets dhcp.uefi.
+func v1FirmwareMode(s v1alpha1.HardwareSpec) v1alpha2.FirmwareMode {
+	for _, iface := range s.Interfaces {
+		if iface.DHCP != nil && iface.DHCP.UEFI {
+			return v1alpha2.FirmwareModeUEFI
+		}
+	}
+	return v1alpha2.FirmwareModeBIOS
+}
+
+// HardwareFirmwareMode returns the firmware mode hw boots with: its
+// spec.bmc.bootMode (UEFI unless BIOS) when it has a spec.bmc; otherwise, for
+// Hardware created through v1alpha1, UEFI when any of its v1alpha1 interfaces
+// sets dhcp.uefi; otherwise BIOS.
+func HardwareFirmwareMode(hw *v1alpha2.Hardware) v1alpha2.FirmwareMode {
+	if hw.Spec.BMC != nil {
+		return firmwareMode(hw.Spec.BMC)
+	}
+	if mode, ok := V1Alpha1FirmwareMode(hw); ok {
+		return mode
+	}
+	return v1alpha2.FirmwareModeBIOS
+}
+
+// V1Alpha1FirmwareMode returns the firmware mode the v1alpha1 interfaces of a
+// Hardware created through v1alpha1 say, as they were written through v1alpha1:
+// UEFI when any of them sets dhcp.uefi, otherwise BIOS. It reports false for
+// Hardware that was not created through v1alpha1.
+func V1Alpha1FirmwareMode(hw *v1alpha2.Hardware) (v1alpha2.FirmwareMode, bool) {
+	var spoke stash[v1alpha1.HardwareSpec, hardwareV1Status]
+	if found, err := takeStash(hw, hw.DeepCopy(), AnnotationV1Alpha1, &spoke); err != nil || !found {
+		return "", false
+	}
+	return v1FirmwareMode(spoke.Spec), true
+}
+
+// BootModeChosen reports whether someone other than the translation of a bmc
+// Machine set hw's spec.bmc.bootMode: a field manager owns it that did not
+// write the AnnotationMachine annotation. The API server attributes a defaulted
+// field to the manager whose create or update added it, so the CRD default a
+// translation got when it added spec.bmc is owned by the translation's manager,
+// while a boot mode a client applied or changed is owned by that client.
+func BootModeChosen(hw *v1alpha2.Hardware) bool {
+	translation := map[string]bool{}
+	var owners []string
+	for _, mf := range hw.ManagedFields {
+		if mf.Subresource != "" || mf.FieldsV1 == nil {
+			continue
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(mf.FieldsV1.Raw, &fields); err != nil {
+			continue
+		}
+		if hasField(fields, "f:metadata", "f:annotations", "f:"+AnnotationMachine) {
+			translation[mf.Manager] = true
+		}
+		if hasField(fields, "f:spec", "f:bmc", "f:bootMode") {
+			owners = append(owners, mf.Manager)
+		}
+	}
+	for _, owner := range owners {
+		if !translation[owner] {
+			return true
+		}
+	}
+	return false
+}
+
+// TranslatedBootModePending reports whether hw's BMC connection was translated
+// from a bmc Machine with the CRD default boot mode while its v1alpha1
+// interfaces say another one, which the translation sets (want) unless someone
+// chose the boot mode.
+func TranslatedBootModePending(hw *v1alpha2.Hardware) (want v1alpha2.FirmwareMode, pending bool) {
+	if hw.Annotations[AnnotationMachine] == "" || hw.Spec.BMC == nil || BootModeChosen(hw) {
+		return "", false
+	}
+	want, ok := V1Alpha1FirmwareMode(hw)
+	if !ok || firmwareMode(hw.Spec.BMC) == want {
+		return "", false
+	}
+	return want, true
+}
+
+// hasField reports whether a managed fields set (fieldsV1) contains path.
+func hasField(fields map[string]any, path ...string) bool {
+	for _, p := range path {
+		next, ok := fields[p].(map[string]any)
+		if !ok {
+			return false
+		}
+		fields = next
+	}
+	return true
 }
 
 // HardwareBMCRef returns the v1alpha1 bmcRef of a Hardware converted from

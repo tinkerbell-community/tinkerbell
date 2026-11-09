@@ -330,3 +330,148 @@ func TestHardwareBMCRef(t *testing.T) {
 		t.Errorf("native v1alpha2 Hardware has no bmcRef, got %+v", ref)
 	}
 }
+
+// v1HardwareNoUEFI is Hardware created through v1alpha1 whose interface does not
+// set dhcp.uefi, as v1alpha1 clients that never knew about it create it.
+func v1HardwareNoUEFI() *v1alpha1.Hardware {
+	return &v1alpha1.Hardware{
+		ObjectMeta: metav1.ObjectMeta{Name: "talos-9c-6b-00-70-59-8a", Namespace: "tinkerbell"},
+		Spec: v1alpha1.HardwareSpec{Interfaces: []v1alpha1.Interface{{
+			DHCP: &v1alpha1.DHCP{MAC: "9c:6b:00:70:59:8a", Hostname: "talos-9c-6b-00-70-59-8a", Arch: "x86_64"},
+		}}},
+	}
+}
+
+// Hardware created through v1alpha1 without dhcp.uefi to which a v1alpha2 client
+// adds spec.bmc, leaving bootMode to its default: it boots with UEFI, and
+// v1alpha1 clients see dhcp.uefi, rather than the v1alpha1 data it was created
+// with.
+func TestHardwareBootModeAfterV1Alpha2AddsBMC(t *testing.T) {
+	for name, mode := range map[string]v1alpha2.FirmwareMode{"defaulted": "", "UEFI": v1alpha2.FirmwareModeUEFI} {
+		t.Run(name, func(t *testing.T) {
+			hub := toV2(t, v1HardwareNoUEFI())
+			if got := HardwareFirmwareMode(hub); got != v1alpha2.FirmwareModeBIOS {
+				t.Errorf("before spec.bmc: HardwareFirmwareMode() = %s, want BIOS as v1alpha1 said", got)
+			}
+			hub.Spec.BMC = &v1alpha2.BMC{BootMode: mode, Connection: &bmc.Connection{Host: "10.0.80.1"}}
+
+			if got := HardwareFirmwareMode(hub); got != v1alpha2.FirmwareModeUEFI {
+				t.Errorf("HardwareFirmwareMode() = %s, want UEFI", got)
+			}
+			got := toV1(t, hub)
+			if !got.Spec.Interfaces[0].DHCP.UEFI {
+				t.Errorf("v1alpha1 dhcp.uefi = false, want true from spec.bmc.bootMode")
+			}
+			if m, ok := V1Alpha1FirmwareMode(hub); !ok || m != v1alpha2.FirmwareModeBIOS {
+				t.Errorf("V1Alpha1FirmwareMode() = %s, %v; want BIOS, true: what v1alpha1 wrote", m, ok)
+			}
+		})
+	}
+}
+
+// spec.bmc.bootMode: BIOS wins over a dhcp.uefi the v1alpha1 data still has.
+func TestHardwareBootModeBIOSWinsOverV1Alpha1(t *testing.T) {
+	hub := toV2(t, v1Hardware()) // its first interface sets dhcp.uefi
+	hub.Spec.BMC = &v1alpha2.BMC{BootMode: v1alpha2.FirmwareModeBIOS, Connection: &bmc.Connection{Host: "10.0.80.1"}}
+
+	if got := HardwareFirmwareMode(hub); got != v1alpha2.FirmwareModeBIOS {
+		t.Errorf("HardwareFirmwareMode() = %s, want BIOS", got)
+	}
+	for _, iface := range toV1(t, hub).Spec.Interfaces {
+		if iface.DHCP != nil && iface.DHCP.MAC != "" && iface.DHCP.UEFI {
+			t.Errorf("interface %s: dhcp.uefi = true, want false from spec.bmc.bootMode", iface.DHCP.MAC)
+		}
+	}
+}
+
+// Without spec.bmc, v1alpha1's dhcp.uefi is the only place that says it.
+func TestHardwareBootModeWithoutBMC(t *testing.T) {
+	hub := toV2(t, v1Hardware())
+	hub.Spec.BMC = nil
+	if got := HardwareFirmwareMode(hub); got != v1alpha2.FirmwareModeUEFI {
+		t.Errorf("HardwareFirmwareMode() = %s, want UEFI from dhcp.uefi", got)
+	}
+	if got := HardwareFirmwareMode(&v1alpha2.Hardware{}); got != v1alpha2.FirmwareModeBIOS {
+		t.Errorf("HardwareFirmwareMode() of v1alpha2 Hardware without spec.bmc = %s, want BIOS", got)
+	}
+	if _, ok := V1Alpha1FirmwareMode(&v1alpha2.Hardware{}); ok {
+		t.Error("V1Alpha1FirmwareMode() of v1alpha2 Hardware reported v1alpha1 data")
+	}
+}
+
+// A v1alpha1 client that changes dhcp.uefi changes spec.bmc.bootMode; one that
+// changes something else leaves it.
+func TestHardwareBootModeFromV1Alpha1Change(t *testing.T) {
+	hub := toV2(t, v1HardwareNoUEFI())
+	hub.Spec.BMC = &v1alpha2.BMC{BootMode: v1alpha2.FirmwareModeUEFI, Connection: &bmc.Connection{Host: "10.0.80.1"}}
+
+	spoke := toV1(t, hub)
+	spoke.Spec.Interfaces[0].DHCP.Hostname = "renamed"
+	if got := toV2(t, spoke); got.Spec.BMC.BootMode != v1alpha2.FirmwareModeUEFI {
+		t.Errorf("bootMode after a v1alpha1 change of something else = %s, want UEFI", got.Spec.BMC.BootMode)
+	}
+
+	spoke = toV1(t, hub)
+	spoke.Spec.Interfaces[0].DHCP.UEFI = false
+	got := toV2(t, spoke)
+	if got.Spec.BMC.BootMode != v1alpha2.FirmwareModeBIOS || got.Spec.BMC.Connection == nil {
+		t.Errorf("spec.bmc after v1alpha1 turned dhcp.uefi off = %+v, want BIOS with the connection kept", got.Spec.BMC)
+	}
+	if hub.Spec.BMC.BootMode != v1alpha2.FirmwareModeUEFI {
+		t.Error("the conversion changed the stashed v1alpha2 spec it read")
+	}
+}
+
+func TestBootModeChosen(t *testing.T) {
+	const (
+		translation = `{"f:metadata":{"f:annotations":{"f:bmc.tinkerbell.org/machine":{}}},"f:spec":{"f:bmc":{"f:bootMode":{},"f:connection":{}}}}`
+		bootMode    = `{"f:spec":{"f:bmc":{"f:bootMode":{}}}}`
+	)
+	entry := func(manager, subresource, fields string) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{Manager: manager, FieldsType: "FieldsV1", Subresource: subresource, FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}
+	}
+	tests := map[string]struct {
+		fields []metav1.ManagedFieldsEntry
+		want   bool
+	}{
+		"nobody owns it":                      {},
+		"the translation added it":            {fields: []metav1.ManagedFieldsEntry{entry("tinkerbell", "", translation)}},
+		"a client applied it":                 {fields: []metav1.ManagedFieldsEntry{entry("tinkerbell", "", translation), entry("terraform", "", bootMode)}, want: true},
+		"a client owns it, nobody translated": {fields: []metav1.ManagedFieldsEntry{entry("kubectl-edit", "", bootMode)}, want: true},
+		"owned through a subresource only":    {fields: []metav1.ManagedFieldsEntry{entry("terraform", "status", bootMode)}},
+		"another manager owns something else": {fields: []metav1.ManagedFieldsEntry{entry("tinkerbell", "", translation), entry("capt", "", `{"f:metadata":{}}`)}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			hw := &v1alpha2.Hardware{ObjectMeta: metav1.ObjectMeta{ManagedFields: tt.fields}}
+			if got := BootModeChosen(hw); got != tt.want {
+				t.Errorf("BootModeChosen() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTranslatedBootModePending(t *testing.T) {
+	translated := func(mode v1alpha2.FirmwareMode) *v1alpha2.Hardware {
+		hw := toV2(t, v1HardwareNoUEFI())
+		hw.Annotations[AnnotationMachine] = "tinkerbell/m1"
+		hw.Spec.BMC = &v1alpha2.BMC{BootMode: mode, Connection: &bmc.Connection{Host: "10.0.80.1"}}
+		return hw
+	}
+	if want, pending := TranslatedBootModePending(translated(v1alpha2.FirmwareModeUEFI)); !pending || want != v1alpha2.FirmwareModeBIOS {
+		t.Errorf("translated with the default: TranslatedBootModePending() = %s, %v; want BIOS, true", want, pending)
+	}
+	if _, pending := TranslatedBootModePending(translated(v1alpha2.FirmwareModeBIOS)); pending {
+		t.Error("translated with the boot mode dhcp.uefi says: pending")
+	}
+	chosen := translated(v1alpha2.FirmwareModeUEFI)
+	chosen.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "terraform", FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:bmc":{"f:bootMode":{}}}}`)}}}
+	if _, pending := TranslatedBootModePending(chosen); pending {
+		t.Error("a boot mode a client chose: pending")
+	}
+	notTranslated := translated(v1alpha2.FirmwareModeUEFI)
+	delete(notTranslated.Annotations, AnnotationMachine)
+	if _, pending := TranslatedBootModePending(notTranslated); pending {
+		t.Error("spec.bmc a v1alpha2 client set: pending")
+	}
+}

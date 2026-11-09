@@ -350,6 +350,9 @@ func (t Tinkerbell) machineBlockers(ctx context.Context) ([]string, error) {
 		if m := hw.Annotations[conversion.AnnotationMachine]; m != "" && hasConnection {
 			translated[m] = true
 		}
+		if want, pending := conversion.TranslatedBootModePending(hw); pending {
+			out = append(out, fmt.Sprintf("Hardware %s/%s: Rufio has not set the boot mode its v1alpha1 dhcp.uefi says (%s) yet", hw.Namespace, hw.Name, want))
+		}
 		if ref := conversion.HardwareBMCRef(hw); ref != nil && ref.Kind == "Machine" && !hasConnection &&
 			(ref.APIGroup == nil || *ref.APIGroup == "" || *ref.APIGroup == bmcv1.GroupVersion.Group) && exists[key(hw.Namespace, ref.Name)] {
 			out = append(out, fmt.Sprintf("Hardware %s/%s refers to bmc Machine %s and has no BMC connection yet", hw.Namespace, hw.Name, ref.Name))
