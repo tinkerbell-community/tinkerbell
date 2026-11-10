@@ -182,6 +182,20 @@ do not read a MAC address such as `52:54:00:12:34:56` as a number. A Hardware wh
 be turned into a configuration (no prefix, an address that does not parse, several VLAN IDs)
 gets 500 for network-config only; its other files are served.
 
+Which clients read the NoCloud network-config over HTTP:
+
+- cloud-init 24.3 and later reads it from an HTTP seed and applies it on the first boot, in
+  its network stage, after its fallback DHCP has reached Tootles. Ubuntu 22.04 and 24.04 patch
+  that out of their cloud-init (`no-nocloud-network.patch` in their packaging) and never request
+  it; their machines keep the fallback DHCP configuration. Ubuntu 25.04 and later read it.
+- Talos (`nocloud` platform) reads it, together with meta-data and user-data, but takes the seed
+  URL only from the SMBIOS system serial number (`ds=nocloud-net;s=http://<tootles>/nocloud/`),
+  not from the kernel command line.
+
+Both were checked by booting QEMU VMs against Tootles: Ubuntu 24.04 and 26.04 cloud images
+(cloud-init 26.1) and Talos v1.14.4 with two and one network interfaces, a VLAN, two default
+routes, a static route, nameservers and a search domain.
+
 EC2 data is shaped after v1alpha1 Hardware. Hardware created through v1alpha1 serves it exactly
 as before. Hardware created as v1alpha2 serves `instance-id` (`spec.instance.lookupID`),
 `public-keys` (`spec.instance.sshKeys`), `user-data` (`spec.instance.userdata`), and the
