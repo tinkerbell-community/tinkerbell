@@ -159,8 +159,28 @@ All metadata routes identify the requesting machine by its source IP address
 | `/2009-04-04/meta-data/operating-system/license_activation/state` | GET | ✅ | ✅ | License activation state. |
 | `/tootles/` | GET | ✅ | ✅ | Instance-endpoint mirror of EC2 metadata (enabled via `--tootles-instance-endpoint`). Supports paths like `/tootles/instanceID/<id>/2009-04-04/...` |
 | `/metadata` | GET | ✅ | ✅ | Legacy JSON endpoint returning Hardware storage/filesystem configuration. Used by the rootio action. |
-| `/nocloud/{meta-data,user-data,vendor-data,network-config}` | GET | ✅ | ✅ | cloud-init NoCloud datasource (`ds=nocloud;s=http://<tootles>/nocloud/`): the Hardware's `spec.instance` `metadata`, `userdata`, `vendordata` and `networkConfig`. Without `metadata`, meta-data holds the `instance-id`, `local-hostname` and `public-keys` the EC2 routes serve. |
+| `/nocloud/{meta-data,user-data,vendor-data,network-config}` | GET | ✅ | ✅ | cloud-init NoCloud datasource (`ds=nocloud;s=http://<tootles>/nocloud/`): the Hardware's `spec.instance` `metadata`, `userdata`, `vendordata` and `networkConfig`. Without `metadata`, meta-data holds the `instance-id`, `local-hostname` and `public-keys` the EC2 routes serve. Without `networkConfig`, network-config is built from the static addresses of `networkInterfaces` (see below); a Hardware with neither, or with `networkConfig: ""`, gets 404 for network-config. |
 | `/nocloud/<lookupID>/...` | GET | ✅ | ✅ | The NoCloud files of the Hardware whose `spec.instance.lookupID` is `<lookupID>`, whatever the source IP (enabled via `--tootles-instance-endpoint`). |
+
+The NoCloud network-config built from `networkInterfaces` is a network configuration version 2,
+which cloud-init and the Talos `nocloud` platform both read. Each interface with an
+`ipam.ipv4.address` or `ipam.ipv6.address` is an ethernet matched by its MAC address and named
+`eth<N>`, N being its index in MAC order, with:
+
+- its addresses, `address/prefix`;
+- a default route through each family's `gateway`; when several interfaces have one, the routes
+  get metrics 100, 200, ..., lowest for the interface the request came from;
+- a route for each `classlessStaticRoutes` entry;
+- the `nameservers` and `domainSearchList` of both families.
+
+When the interface has a VLAN (`ipam.ipv4.vlanID`, else `ipam.ipv6.vlanID`, as Smee boots it), all
+of that goes to a VLAN `eth<N>.<VLAN ID>` on the ethernet. netplan finds the VLAN's parent by the
+ethernet's name; Talos uses the name as the link name, which matches when the kernel names the
+interfaces `eth<N>` in MAC order (`net.ifnames=0`, which the Talos `nocloud` platform sets).
+Interfaces without a static address are left out. Strings are double quoted, so YAML 1.1 parsers
+do not read a MAC address such as `52:54:00:12:34:56` as a number. A Hardware whose `ipam` cannot
+be turned into a configuration (no prefix, an address that does not parse, several VLAN IDs)
+gets 500 for network-config only; its other files are served.
 
 EC2 data is shaped after v1alpha1 Hardware. Hardware created through v1alpha1 serves it exactly
 as before. Hardware created as v1alpha2 serves `instance-id` (`spec.instance.lookupID`),

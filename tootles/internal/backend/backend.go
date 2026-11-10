@@ -326,17 +326,20 @@ type noCloudMetaData struct {
 	PublicKeys    []string `json:"public-keys,omitempty"`
 }
 
-// noCloudInstance returns the NoCloud data of hw: spec.instance metadata, userdata, vendordata
-// and networkConfig. Without spec.instance.metadata, as for all Hardware created through
-// v1alpha1, the meta-data is the instance-id, local-hostname and public-keys tootles serves
-// as EC2 data. ip is the address the request came from, empty when hw was looked up by its
-// lookup ID.
+// noCloudInstance returns the NoCloud data of hw: spec.instance metadata, userdata and
+// vendordata, and the network-config noCloudNetworkConfig returns. Without
+// spec.instance.metadata, as for all Hardware created through v1alpha1, the meta-data is the
+// instance-id, local-hostname and public-keys tootles serves as EC2 data. ip is the address the
+// request came from, empty when hw was looked up by its lookup ID.
+//
+// A network-config that cannot be built is reported in NetworkConfigErr, so the other files are
+// still served: cloud-init gives up on the datasource without meta-data and user-data.
 func noCloudInstance(hw *v1alpha2.Hardware, ip string) (nocloud.Instance, error) {
 	var i nocloud.Instance
+	i.NetworkConfig, i.NetworkConfigErr = noCloudNetworkConfig(hw, ip)
 	if inst := hw.Spec.Instance; inst != nil {
 		i.UserData = deref(inst.Userdata)
 		i.VendorData = deref(inst.Vendordata)
-		i.NetworkConfig = deref(inst.NetworkConfig)
 		if inst.Metadata != nil {
 			i.MetaData = *inst.Metadata
 			return i, nil

@@ -121,6 +121,13 @@ type Instance struct {
 	//
 	// https://cloudinit.readthedocs.io/en/latest/reference/datasources/nocloud.html#network-config
 	//
+	// When it is not set, Tootles serves a network configuration version 2 built from the static
+	// addresses (ipam) of networkInterfaces: an ethernet for each interface with an address,
+	// matched by MAC address and named eth<N> in MAC order, with its addresses, gateways, classless
+	// static routes, nameservers and search domains, on a VLAN eth<N>.<VLAN ID> when the interface
+	// has a vlanID. Hardware without a static address has no network-config, and neither has
+	// Hardware with networkConfig set to "".
+	//
 	// This string can be templated with values from the Hardware object by using the
 	// standard Go templating format, https://pkg.go.dev/text/template.
 	// Always start with ".hardware", then use dot notation to the desired key.

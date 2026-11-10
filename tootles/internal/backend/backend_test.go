@@ -211,6 +211,11 @@ func TestV1Alpha1Parity(t *testing.T) {
 				}
 				got.MetaData = ""
 				want := nocloud.Instance{UserData: wantEC2.Userdata, VendorData: deref(hw.Spec.VendorData)}
+				// The fixtures with an interface all have the same one, with a static address
+				// and no gateway.
+				if len(hw.Spec.Interfaces) > 0 {
+					want.NetworkConfig = ptr("version: 2\nethernets:\n  eth0:\n    match:\n      macaddress: \"3c:ec:ef:4c:4f:54\"\n    addresses:\n      - \"10.0.0.1/24\"\n")
+				}
 				if diff := cmp.Diff(want, got); diff != "" {
 					t.Errorf("NoCloud %s (-want +got):\n%s", lookup, diff)
 				}
@@ -353,7 +358,7 @@ func TestNoCloudInstanceV1Alpha2(t *testing.T) {
 				MetaData:      "instance-id: custom\n",
 				UserData:      "#cloud-config\n",
 				VendorData:    "#cloud-config\npackages: [vim]\n",
-				NetworkConfig: "version: 2\n",
+				NetworkConfig: ptr("version: 2\n"),
 			},
 		},
 		"without instance metadata": {
@@ -362,6 +367,20 @@ func TestNoCloudInstanceV1Alpha2(t *testing.T) {
 				MetaData:   "instance-id: lookup-1\nlocal-hostname: host4\npublic-keys:\n- ssh-ed25519 AAAATESTKEY1 a@test\n",
 				UserData:   "#cloud-config\n",
 				VendorData: "#cloud-config\npackages: [vim]\n",
+				NetworkConfig: ptr(`version: 2
+ethernets:
+  eth0:
+    match:
+      macaddress: "3c:ec:ef:4c:4f:54"
+    addresses:
+      - "10.0.0.1/24"
+      - "2001:db8::1/64"
+  eth1:
+    match:
+      macaddress: "3c:ec:ef:4c:4f:55"
+    addresses:
+      - "10.0.1.1/24"
+`),
 			},
 		},
 		"instance metadata added to Hardware created through v1alpha1": {
