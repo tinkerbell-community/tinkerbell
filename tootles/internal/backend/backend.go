@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
@@ -25,6 +26,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/tootles/internal/frontend/nocloud"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 )
 
@@ -329,8 +331,10 @@ type noCloudMetaData struct {
 // noCloudInstance returns the NoCloud data of hw: spec.instance metadata, userdata and
 // vendordata, and the network-config noCloudNetworkConfig returns. Without
 // spec.instance.metadata, as for all Hardware created through v1alpha1, the meta-data is the
-// instance-id, local-hostname and public-keys tootles serves as EC2 data. ip is the address the
-// request came from, empty when hw was looked up by its lookup ID.
+// instance-id, local-hostname and public-keys tootles serves as EC2 data, with fallbacks for what
+// the EC2 data leaves empty: the Hardware's name as instance-id, and fallbackHostname as
+// local-hostname. ip is the address the request came from, empty when hw was looked up by its
+// lookup ID.
 //
 // A network-config that cannot be built is reported in NetworkConfigErr, so the other files are
 // still served: cloud-init gives up on the datasource without meta-data and user-data.
@@ -350,16 +354,68 @@ func noCloudInstance(hw *v1alpha2.Hardware, ip string) (nocloud.Instance, error)
 	if err != nil {
 		return nocloud.Instance{}, err
 	}
-	md, err := yaml.Marshal(noCloudMetaData{
+	meta := noCloudMetaData{
 		InstanceID:    e.Metadata.InstanceID,
 		LocalHostname: e.Metadata.LocalHostname,
 		PublicKeys:    e.Metadata.PublicKeys,
-	})
+	}
+	// cloud-init runs its once-per-instance modules again when the instance-id changes, so the
+	// fallback is the name, which stays: the UID changes when clusterctl moves the Hardware.
+	if meta.InstanceID == "" {
+		meta.InstanceID = hw.Name
+	}
+	if meta.LocalHostname == "" {
+		meta.LocalHostname = fallbackHostname(hw, ip)
+	}
+	md, err := yaml.Marshal(meta)
 	if err != nil {
 		return nocloud.Instance{}, fmt.Errorf("encode meta-data of hardware %s/%s: %w", hw.Namespace, hw.Name, err)
 	}
 	i.MetaData = string(md)
 	return i, nil
+}
+
+// fallbackHostname is the NoCloud local-hostname of a Hardware whose EC2 data has none: the ipam
+// hostname of the network interface with the address ip (that address's family first) or, when
+// that interface has none or none has the address, of the first interface in MAC order with one;
+// else the Hardware's name when it is a valid hostname, else nothing.
+func fallbackHostname(hw *v1alpha2.Hardware, ip string) string {
+	if ipam, matched := interfaceWithAddress(hw, ip); ipam != nil && matched != nil {
+		for _, addr := range []*v1alpha2.IP{matched, ipam.IPv4, ipam.IPv6} {
+			if addr != nil && addr.Hostname != nil && *addr.Hostname != "" {
+				return *addr.Hostname
+			}
+		}
+	}
+	for _, mac := range slices.Sorted(maps.Keys(hw.Spec.NetworkInterfaces)) {
+		ipam := hw.Spec.NetworkInterfaces[mac].IPAM
+		if ipam == nil {
+			continue
+		}
+		for _, addr := range []*v1alpha2.IP{ipam.IPv4, ipam.IPv6} {
+			if addr != nil && addr.Hostname != nil && *addr.Hostname != "" {
+				return *addr.Hostname
+			}
+		}
+	}
+	if isHostname(hw.Name) {
+		return hw.Name
+	}
+	return ""
+}
+
+// isHostname reports whether name is a valid hostname: a Hardware's name is a DNS subdomain, whose
+// labels may be longer than the 63 characters a hostname's may.
+func isHostname(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if len(validation.IsDNS1123Label(label)) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func deref(s *string) string {

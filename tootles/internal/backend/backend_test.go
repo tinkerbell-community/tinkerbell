@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -186,6 +187,10 @@ func TestV1Alpha1Parity(t *testing.T) {
 			if hostname := wantEC2.Metadata.LocalHostname; hostname != "" {
 				wantMetaData["local-hostname"] = hostname
 			}
+			// Unlike EC2, NoCloud falls back to the interface's hostname.
+			if name == "interface without instance" {
+				wantMetaData["local-hostname"] = "dhcp-host"
+			}
 			if keys := wantEC2.Metadata.PublicKeys; len(keys) > 0 {
 				// YAML lists decode as []any.
 				list := []any{}
@@ -238,6 +243,80 @@ func TestNoCloudMetaDataFormat(t *testing.T) {
 	b = New(&mockReader{hw: createdAsV1Alpha1(t, &v1alpha1.Hardware{})})
 	if got, err := b.GetNoCloudInstance(context.Background(), "10.0.0.1"); err != nil || got.MetaData != "{}\n" {
 		t.Fatalf("meta-data = %q, %v; want an empty YAML mapping", got.MetaData, err)
+	}
+}
+
+// TestNoCloudMetaDataFallbacks serves meta-data for Hardware whose EC2 data has no instance-id or
+// hostname.
+func TestNoCloudMetaDataFallbacks(t *testing.T) {
+	named := func(name string, ifaces v1alpha2.NetworkInterfaces) *v1alpha2.Hardware {
+		return &v1alpha2.Hardware{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tink"},
+			Spec:       v1alpha2.HardwareSpec{NetworkInterfaces: ifaces},
+		}
+	}
+	twoHostnames := v1alpha2.NetworkInterfaces{
+		"3c:ec:ef:4c:4f:54": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "10.0.0.1", Prefix: "24"}}},
+		"3c:ec:ef:4c:4f:55": {IPAM: &v1alpha2.IPAM{
+			IPv4: &v1alpha2.IP{Address: "10.0.1.1", Prefix: "24", Hostname: ptr("second")},
+			IPv6: &v1alpha2.IP{Address: "2001:db8::2", Prefix: "64", Hostname: ptr("second6")},
+		}},
+		"3c:ec:ef:4c:4f:56": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "10.0.2.1", Prefix: "24", Hostname: ptr("third")}}},
+	}
+	createdThroughV1Alpha1 := createdAsV1Alpha1(t, v1alpha1Fixtures()["interface without instance"])
+	createdThroughV1Alpha1.Name = "hw-v1"
+	tests := map[string]struct {
+		hw         *v1alpha2.Hardware
+		ip         string
+		byLookupID bool
+		want       string
+	}{
+		"nothing but the name": {
+			hw:   named("talos-9c-6b-00-70-59-8a", nil),
+			want: "instance-id: talos-9c-6b-00-70-59-8a\nlocal-hostname: talos-9c-6b-00-70-59-8a\n",
+		},
+		"hostname of the interface with the address": {
+			hw: named("hw", twoHostnames), ip: "10.0.2.1",
+			want: "instance-id: hw\nlocal-hostname: third\n",
+		},
+		"hostname of the address's family": {
+			hw: named("hw", twoHostnames), ip: "2001:db8::2",
+			want: "instance-id: hw\nlocal-hostname: second6\n",
+		},
+		"interface with the address has no hostname": {
+			hw: named("hw", twoHostnames), ip: "10.0.0.1",
+			want: "instance-id: hw\nlocal-hostname: second\n",
+		},
+		"by lookup ID": {
+			hw: named("hw", twoHostnames), byLookupID: true,
+			want: "instance-id: hw\nlocal-hostname: second\n",
+		},
+		"name that is no hostname": {
+			hw:   named("hw."+strings.Repeat("a", 64), nil),
+			want: "instance-id: hw." + strings.Repeat("a", 64) + "\n",
+		},
+		"created through v1alpha1": {
+			hw: createdThroughV1Alpha1, ip: "10.0.0.1",
+			want: "instance-id: hw-v1\nlocal-hostname: dhcp-host\n",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			b := New(&mockReader{hw: tt.hw})
+			var got nocloud.Instance
+			var err error
+			if tt.byLookupID {
+				got, err = b.GetNoCloudInstanceByLookupID(context.Background(), "unused")
+			} else {
+				got, err = b.GetNoCloudInstance(context.Background(), tt.ip)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.MetaData != tt.want {
+				t.Fatalf("meta-data = %q, want %q", got.MetaData, tt.want)
+			}
+		})
 	}
 }
 
