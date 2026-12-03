@@ -35,11 +35,13 @@ func (f *fakeClient) GetNoCloudInstanceByLookupID(_ context.Context, lookupID st
 	return f.instance, f.err
 }
 
+func ptr(s string) *string { return &s }
+
 var instance = nocloud.Instance{
 	MetaData:      "instance-id: i-1\n",
 	UserData:      "#cloud-config\n",
 	VendorData:    "#cloud-config\npackages: [vim]\n",
-	NetworkConfig: "version: 2\n",
+	NetworkConfig: ptr("version: 2\n"),
 }
 
 func serve(client nocloud.Client, lookupIDEndpoint bool, remoteAddr, path string) *httptest.ResponseRecorder {
@@ -57,7 +59,7 @@ func TestFiles(t *testing.T) {
 		"meta-data":      instance.MetaData,
 		"user-data":      instance.UserData,
 		"vendor-data":    instance.VendorData,
-		"network-config": instance.NetworkConfig,
+		"network-config": *instance.NetworkConfig,
 	}
 	for file, want := range files {
 		t.Run(file, func(t *testing.T) {
@@ -83,12 +85,33 @@ func TestFiles(t *testing.T) {
 }
 
 // TestEmptyFiles serves files the Hardware has no data for: cloud-init needs meta-data and
-// user-data to exist and waits on the others when they do not.
+// user-data to exist and waits on the others when they do not. network-config is the exception:
+// Talos fails on an empty one, so a Hardware without one gets 404.
 func TestEmptyFiles(t *testing.T) {
-	for _, file := range []string{"meta-data", "user-data", "vendor-data", "network-config"} {
+	for _, file := range []string{"meta-data", "user-data", "vendor-data"} {
 		w := serve(&fakeClient{}, false, "10.0.0.1:4242", "/nocloud/"+file)
 		if w.Code != http.StatusOK || w.Body.Len() != 0 {
 			t.Errorf("%s: got %d %q, want 200 and no content", file, w.Code, w.Body.String())
+		}
+	}
+	for _, path := range []string{"/nocloud/network-config", "/nocloud/lookup-1/network-config"} {
+		if w := serve(&fakeClient{}, true, "10.0.0.1:4242", path); w.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d %q, want 404", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+// TestNetworkConfigError fails only the network-config when it cannot be built.
+func TestNetworkConfigError(t *testing.T) {
+	broken := instance
+	broken.NetworkConfig = nil
+	broken.NetworkConfigErr = errors.New("ipam.ipv4.prefix \"\" is not a prefix length")
+	if w := serve(&fakeClient{instance: broken}, false, "10.0.0.1:4242", "/nocloud/network-config"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("network-config: got %d %q, want 500", w.Code, w.Body.String())
+	}
+	for _, file := range []string{"meta-data", "user-data", "vendor-data"} {
+		if w := serve(&fakeClient{instance: broken}, false, "10.0.0.1:4242", "/nocloud/"+file); w.Code != http.StatusOK {
+			t.Errorf("%s: got %d, want 200", file, w.Code)
 		}
 	}
 }

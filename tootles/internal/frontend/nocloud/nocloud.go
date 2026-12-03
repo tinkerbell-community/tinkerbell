@@ -27,11 +27,18 @@ var ErrInstanceNotFound = errors.New("instance not found")
 
 // Instance is the NoCloud data of a Hardware.
 type Instance struct {
-	MetaData      string
-	UserData      string
-	VendorData    string
-	NetworkConfig string
+	MetaData   string
+	UserData   string
+	VendorData string
+	// NetworkConfig is nil when the Hardware has no network-config.
+	NetworkConfig *string
+	// NetworkConfigErr is why the network-config could not be built, if it could not. It fails
+	// only the network-config file.
+	NetworkConfigErr error
 }
+
+// errNoNetworkConfig is the error serving the network-config of a Hardware that has none.
+var errNoNetworkConfig = errors.New("hardware has no network-config")
 
 // Client is a backend for retrieving NoCloud data. Both methods return an error wrapping
 // ErrInstanceNotFound, or a Kubernetes not found error, when no Hardware matches.
@@ -47,16 +54,28 @@ type Client interface {
 const prefix = "/nocloud/"
 
 // files are the files of a NoCloud seed. cloud-init fails the datasource when meta-data or
-// user-data cannot be read, and retries the others before going without them, so every file is
+// user-data cannot be read, and retries the others before going without them, so these are
 // served, empty when the Hardware has none.
+//
+// network-config is the exception: a Hardware without one gets 404. Talos fails on an empty
+// network-config, and cloud-init reads an empty one as none, so an empty body would serve only
+// cloud-init, which goes without after its retries, about ten seconds.
 var files = []struct {
 	name string
-	get  func(Instance) string
+	get  func(Instance) (string, error)
 }{
-	{name: "meta-data", get: func(i Instance) string { return i.MetaData }},
-	{name: "user-data", get: func(i Instance) string { return i.UserData }},
-	{name: "vendor-data", get: func(i Instance) string { return i.VendorData }},
-	{name: "network-config", get: func(i Instance) string { return i.NetworkConfig }},
+	{name: "meta-data", get: func(i Instance) (string, error) { return i.MetaData, nil }},
+	{name: "user-data", get: func(i Instance) (string, error) { return i.UserData, nil }},
+	{name: "vendor-data", get: func(i Instance) (string, error) { return i.VendorData, nil }},
+	{name: "network-config", get: func(i Instance) (string, error) {
+		switch {
+		case i.NetworkConfigErr != nil:
+			return "", i.NetworkConfigErr
+		case i.NetworkConfig == nil:
+			return "", errNoNetworkConfig
+		}
+		return *i.NetworkConfig, nil
+	}},
 }
 
 // Configure adds the NoCloud routes to router. The routes for a lookup ID are added only with
@@ -90,13 +109,23 @@ func Configure(router gin.IRouter, client Client, lookupIDEndpoint bool) {
 
 // write writes the file get returns from i, or the error looking i up for the Hardware lookup
 // describes.
-func write(ctx *gin.Context, i Instance, err error, get func(Instance) string, lookup string) {
+func write(ctx *gin.Context, i Instance, err error, get func(Instance) (string, error), lookup string) {
 	switch {
 	case errors.Is(err, ErrInstanceNotFound) || apierrors.IsNotFound(err):
 		_ = ctx.AbortWithError(http.StatusNotFound, fmt.Errorf("no hardware found for %s", lookup))
+		return
+	case err != nil:
+		_ = ctx.AbortWithError(http.StatusInternalServerError, err)
+		return
+	}
+
+	body, err := get(i)
+	switch {
+	case errors.Is(err, errNoNetworkConfig):
+		_ = ctx.AbortWithError(http.StatusNotFound, fmt.Errorf("%w, %s", err, lookup))
 	case err != nil:
 		_ = ctx.AbortWithError(http.StatusInternalServerError, err)
 	default:
-		ctx.String(http.StatusOK, get(i))
+		ctx.String(http.StatusOK, body)
 	}
 }

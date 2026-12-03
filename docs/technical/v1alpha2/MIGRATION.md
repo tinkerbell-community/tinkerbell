@@ -298,8 +298,9 @@ Hardware created through `v1alpha1` is served as before, except:
   number; such Workflows still read correctly and get the name on their next status update.
 
 Tootles also serves the cloud-init NoCloud datasource now (`/nocloud/...`), from the Hardware's
-`instance` `metadata`, `userdata`, `vendordata` and `networkConfig`; see
-[Ports and endpoints](../PORTS_AND_ENDPOINTS.md).
+`instance` `metadata`, `userdata`, `vendordata` and `networkConfig`. Without `networkConfig`, it
+builds the network-config from the static addresses of `networkInterfaces`, Hardware created
+through v1alpha1 included; see [Ports and endpoints](../PORTS_AND_ENDPOINTS.md).
 
 ## Changes to v1alpha2 made here
 
