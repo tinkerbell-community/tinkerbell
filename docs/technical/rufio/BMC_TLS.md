@@ -15,8 +15,11 @@ With verification on:
 
 - a connection with `insecureTLS: true` is not verified, as before;
 - every other HTTPS connection (Redfish, vendor APIs) must present a certificate that chains to the
-  system CAs or to the CA file, and whose name matches the address in the connection. IPMI is not TLS
-  and is not affected.
+  system CAs or to the CA file, and whose name matches the address in the connection;
+- the IPMI and Intel AMT providers are not used for a verified connection unless its
+  `providerOptions.preferredOrder` names them. IPMI has no TLS, and the AMT library accepts any
+  certificate, so without this a BMC whose certificate fails verification would quietly be reached
+  over IPMI or AMT instead. Naming them in `preferredOrder` is choosing them knowingly.
 
 Rufio refuses to start when the CA file cannot be read or holds no certificate.
 
@@ -27,6 +30,8 @@ its connection does not set `insecureTLS`, so you can find the connections to fi
 
 Most BMCs ship with self-signed certificates. Turning verification on before dealing with them stops
 every power and boot operation on those machines, including the ones Workflows and Cluster API rely on.
+Machines managed over IPMI or Intel AMT need those providers named in `preferredOrder` (or
+`insecureTLS: true`), or Rufio stops reaching them.
 For each BMC, either:
 
 - set `insecureTLS: true` on its connection, saying that not verifying it is intended; or

@@ -132,6 +132,10 @@ func (c *Config) Start(ctx context.Context, log logr.Logger) error {
 		}
 	}
 
+	if c.BMCCAFile != "" && !c.VerifyBMCTLS {
+		log.Info("--rufio-bmc-ca-file is ignored: BMC certificates are only verified with --rufio-verify-bmc-tls", "file", c.BMCCAFile)
+	}
+
 	tls := controller.TLSVerification{Enabled: c.VerifyBMCTLS}
 	if c.VerifyBMCTLS {
 		pool, err := controller.LoadBMCRootCAs(c.BMCCAFile)

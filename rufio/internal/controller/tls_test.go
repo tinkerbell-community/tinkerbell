@@ -10,11 +10,13 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	"github.com/jacobweinstock/registrar"
 )
 
 func TestTLSVerificationAppliesToConnectionsThatAskForIt(t *testing.T) {
@@ -132,4 +134,30 @@ func testCertificates(t *testing.T) (*x509.Certificate, []byte, *x509.Certificat
 	}
 
 	return caCert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), leaf
+}
+
+func TestVerifiedDriversDropProvidersWithoutVerifiedTLS(t *testing.T) {
+	drivers := registrar.Drivers{
+		{Name: "gofish", Protocol: "redfish"},
+		{Name: "supermicro", Protocol: "vendorapi"},
+		{Name: "ipmitool", Protocol: "ipmi"},
+		{Name: "ipmi", Protocol: "ipmi"},
+		{Name: "IntelAMT", Protocol: "AMT"},
+	}
+	names := func(ds registrar.Drivers) []string {
+		var out []string
+		for _, d := range ds {
+			out = append(out, d.Name)
+		}
+		return out
+	}
+
+	if got := names(verifiedDrivers(drivers, nil)); !slices.Equal(got, []string{"gofish", "supermicro"}) {
+		t.Errorf("without a preferred order got %v, want only the TLS providers", got)
+	}
+
+	// Naming a provider in preferredOrder is choosing it, TLS or not.
+	if got := names(verifiedDrivers(drivers, []string{"ipmi", "IntelAMT"})); !slices.Equal(got, []string{"gofish", "supermicro", "ipmitool", "ipmi", "IntelAMT"}) {
+		t.Errorf("with IPMI and AMT named got %v, want them kept", got)
+	}
 }

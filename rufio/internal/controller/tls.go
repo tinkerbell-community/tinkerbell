@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/go-logr/logr"
+	"github.com/jacobweinstock/registrar"
 )
 
 // TLSVerification is whether Rufio verifies the TLS certificates BMCs present. bmclib skips
@@ -23,6 +25,36 @@ type TLSVerification struct {
 // verify reports whether the connection opts belongs to is verified.
 func (t TLSVerification) verify(opts *BMCOptions) bool {
 	return t.Enabled && (opts == nil || !opts.insecureTLS)
+}
+
+// unverifiedProtocols are the bmclib protocols TLS verification does not cover: IPMI has no TLS,
+// and the Intel AMT library accepts self-signed certificates whatever bmclib is told.
+var unverifiedProtocols = map[string]bool{"ipmi": true, "AMT": true}
+
+// verifiedDrivers keeps, of drivers, those whose certificates verification covers, and those the
+// connection names in its preferredOrder: naming a provider is choosing it. Without this, a BMC
+// whose certificate fails verification would silently be reached over IPMI or AMT instead.
+// "ipmi" and "ipmitool" both name the two IPMI drivers, as Tinkerbell calls bmclib's ipmitool "ipmi".
+func verifiedDrivers(drivers registrar.Drivers, named []string) registrar.Drivers {
+	chosen := map[string]bool{}
+	for _, n := range named {
+		chosen[strings.ToLower(n)] = true
+	}
+
+	kept := registrar.Drivers{}
+
+	for _, d := range drivers {
+		switch {
+		case !unverifiedProtocols[d.Protocol], chosen[strings.ToLower(d.Name)]:
+		case d.Protocol == "ipmi" && (chosen["ipmi"] || chosen["ipmitool"]):
+		default:
+			continue
+		}
+
+		kept = append(kept, d)
+	}
+
+	return kept
 }
 
 // LoadBMCRootCAs returns the system certificate pool with the PEM certificates in file added.
@@ -60,6 +92,6 @@ func (w *tlsWarner) warn(log logr.Logger, host string) {
 		return
 	}
 
-	log.Info("the BMC's TLS certificate is not verified although its connection does not set insecureTLS; "+
+	log.Info("if this BMC is reached over TLS, its certificate is not verified although its connection does not set insecureTLS; "+
 		"start Rufio with --rufio-verify-bmc-tls to verify it, or set insecureTLS: true to say this is intended", "host", host)
 }

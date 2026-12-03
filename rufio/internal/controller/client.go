@@ -44,8 +44,15 @@ func NewClientFunc(timeout time.Duration, tls TLSVerification) ClientFunc {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
-		if opts != nil && opts.ProviderOptions != nil && len(opts.PreferredOrder) > 0 {
-			client.Registry.Drivers = client.Registry.PreferDriver(toStringSlice(opts.PreferredOrder)...)
+		var named []string
+		if opts != nil && opts.ProviderOptions != nil {
+			named = toStringSlice(opts.PreferredOrder)
+		}
+		if tls.verify(opts) {
+			client.Registry.Drivers = verifiedDrivers(client.Registry.Drivers, named)
+		}
+		if len(named) > 0 {
+			client.Registry.Drivers = client.Registry.PreferDriver(named...)
 		}
 		if err := client.Open(ctx); err != nil {
 			md := client.GetMetadata()
