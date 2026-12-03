@@ -79,3 +79,21 @@ func TestActionTimeoutStillApplies(t *testing.T) {
 		t.Fatalf("an Action past its timeoutSeconds ended %s, want %s", e.State, spec.StateTimeout)
 	}
 }
+
+func TestActionIsRetried(t *testing.T) {
+	var runs atomic.Int32
+	exec := executorFunc(func(context.Context, spec.Action) error {
+		if runs.Add(1) < 3 {
+			return errors.New("transient failure")
+		}
+		return nil
+	})
+
+	if e := runOne(t, spec.Action{ID: "flaky", Retries: 3}, exec); e.State != spec.StateSuccess {
+		t.Fatalf("an Action that succeeds on its third of 3 tries ended %s, want %s", e.State, spec.StateSuccess)
+	}
+
+	if got := runs.Load(); got != 3 {
+		t.Fatalf("ran %d times, want 3", got)
+	}
+}

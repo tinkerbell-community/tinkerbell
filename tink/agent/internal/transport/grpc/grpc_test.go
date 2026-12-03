@@ -75,6 +75,31 @@ func TestRead(t *testing.T) {
 				},
 			},
 		},
+		"Success with retries": {
+			expectedSpec: spec.Action{
+				AgentID:        "123",
+				TaskID:         "456",
+				WorkflowID:     "789",
+				ID:             "0123",
+				Name:           "flaky action",
+				Image:          "alpine",
+				Env:            []spec.Env{},
+				Volumes:        []spec.Volume{},
+				Namespaces:     spec.Namespaces{},
+				Retries:        3,
+				TimeoutSeconds: 60,
+			},
+			protoResponse: &proto.ActionResponse{
+				WorkflowId: toPtr("789"),
+				TaskId:     toPtr("456"),
+				AgentId:    toPtr("123"),
+				ActionId:   toPtr("0123"),
+				Name:       toPtr("flaky action"),
+				Image:      toPtr("alpine"),
+				Timeout:    toPtr(int64(60)),
+				Retries:    toPtr(int64(3)),
+			},
+		},
 		"Success with host network": {
 			expectedSpec: spec.Action{
 				AgentID:    "123",

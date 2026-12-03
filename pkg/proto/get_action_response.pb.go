@@ -98,7 +98,11 @@ type ActionResponse struct {
 	// compatibility; namespaces.pid takes precedence when both are set.
 	Pid *string `protobuf:"bytes,11,opt,name=pid" json:"pid,omitempty"`
 	// The Linux namespaces the action container should run in.
-	Namespaces    *Namespaces `protobuf:"bytes,12,opt,name=namespaces" json:"namespaces,omitempty"`
+	Namespaces *Namespaces `protobuf:"bytes,12,opt,name=namespaces" json:"namespaces,omitempty"`
+	// How many times the agent runs the action until it succeeds; 0 and 1 both mean once.
+	// All attempts share the action's timeout. Agents that predate this field run every
+	// action once.
+	Retries       *int64 `protobuf:"varint,13,opt,name=retries" json:"retries,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -217,6 +221,13 @@ func (x *ActionResponse) GetNamespaces() *Namespaces {
 	return nil
 }
 
+func (x *ActionResponse) GetRetries() int64 {
+	if x != nil && x.Retries != nil {
+		return *x.Retries
+	}
+	return 0
+}
+
 // Namespaces defines the Linux namespaces an action container runs in.
 // This mirrors the v1alpha2 API spec.
 type Namespaces struct {
@@ -279,7 +290,7 @@ var File_get_action_response_proto protoreflect.FileDescriptor
 
 const file_get_action_response_proto_rawDesc = "" +
 	"\n" +
-	"\x19get_action_response.proto\x12\x05proto\"\xe1\x02\n" +
+	"\x19get_action_response.proto\x12\x05proto\"\xfb\x02\n" +
 	"\x0eActionResponse\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12\x17\n" +
@@ -296,7 +307,8 @@ const file_get_action_response_proto_rawDesc = "" +
 	"\x03pid\x18\v \x01(\tR\x03pid\x121\n" +
 	"\n" +
 	"namespaces\x18\f \x01(\v2\x11.proto.NamespacesR\n" +
-	"namespaces\"8\n" +
+	"namespaces\x12\x18\n" +
+	"\aretries\x18\r \x01(\x03R\aretries\"8\n" +
 	"\n" +
 	"Namespaces\x12\x18\n" +
 	"\anetwork\x18\x01 \x01(\tR\anetwork\x12\x10\n" +

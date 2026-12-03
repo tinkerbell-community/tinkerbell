@@ -304,6 +304,7 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 		Name:       toPtr(action.Name),
 		Image:      toPtr(action.Image),
 		Timeout:    toPtr(pointerValue(action.TimeoutSeconds)),
+		Retries:    actionRetries(action.Action),
 		Command:    actionCommand(action.Action),
 		Volumes:    volumes(task.Volumes, action.Volumes),
 		Environment: func() []string {
@@ -375,6 +376,16 @@ func volumes(lists ...[]v1alpha2.Volume) []string {
 		}
 	}
 	return out
+}
+
+// actionRetries is how many times the agent runs a, sent only when the Action sets it, so that
+// responses to Actions without retries are unchanged.
+func actionRetries(a v1alpha2.Action) *int64 {
+	if a.Retries <= 0 {
+		return nil
+	}
+
+	return toPtr(int64(a.Retries))
 }
 
 func pointerValue[T any](p *T) T {

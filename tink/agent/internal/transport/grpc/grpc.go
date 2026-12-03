@@ -50,7 +50,7 @@ func (c *Config) Read(ctx context.Context) (spec.Action, error) {
 		Env:            []spec.Env{},
 		Volumes:        []spec.Volume{},
 		Namespaces:     spec.Namespaces{},
-		Retries:        0,
+		Retries:        int(response.GetRetries()),
 		TimeoutSeconds: int(response.GetTimeout()),
 	}
 	if len(response.GetCommand()) > 0 {
