@@ -84,6 +84,10 @@ func (r *HardwareReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 
+	if err := r.reconcileReboot(ctx, logger, hw); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	before := hw.DeepCopy()
 	var (
 		conditions = hw.Status.Conditions
@@ -272,9 +276,22 @@ var hardwareBMCChanged = predicate.Funcs{
 		}
 		return !equality.Semantic.DeepEqual(older.Spec.BMC, newer.Spec.BMC) ||
 			older.Annotations[conversion.AnnotationMachine] != newer.Annotations[conversion.AnnotationMachine] ||
-			(newer.Annotations[refreshInventoryAnnotation] == trueString && older.Annotations[refreshInventoryAnnotation] != trueString)
+			(newer.Annotations[refreshInventoryAnnotation] == trueString && older.Annotations[refreshInventoryAnnotation] != trueString) ||
+			rebootRequested(older, newer)
 	},
 	DeleteFunc: func(event.DeleteEvent) bool { return false },
+}
+
+// rebootRequested reports whether newer carries a reboot request older did not.
+func rebootRequested(older, newer *v1alpha2.Hardware) bool {
+	value, requested := newer.Annotations[RebootAnnotation]
+	if !requested {
+		return false
+	}
+
+	previous, had := older.Annotations[RebootAnnotation]
+
+	return !had || previous != value
 }
 
 // SetupWithManager sets up the controller with the Manager. It needs the
