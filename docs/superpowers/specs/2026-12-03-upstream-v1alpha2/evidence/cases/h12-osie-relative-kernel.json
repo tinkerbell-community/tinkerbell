@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h12-osie-relative-kernel"},"spec":{"osie":{"kernelURL":"vmlinuz-${arch}","initrdURL":"initramfs-${arch}"}}}

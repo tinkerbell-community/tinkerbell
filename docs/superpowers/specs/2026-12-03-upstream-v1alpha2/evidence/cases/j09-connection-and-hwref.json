@@ -1,0 +1,1 @@
+{"apiVersion":"bmc.tinkerbell.org/v1alpha2","kind":"Job","metadata":{"name":"j09-connection-and-hwref"},"spec":{"hardwareRef":{"name":"h01"},"connection":{"host":"10.0.0.5"},"operations":[{"power":"On"}]}}

@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h16-storage-dup"},"spec":{"storageDevices":[{"name":"/dev/sda"},{"name":"/dev/sda"}]}}

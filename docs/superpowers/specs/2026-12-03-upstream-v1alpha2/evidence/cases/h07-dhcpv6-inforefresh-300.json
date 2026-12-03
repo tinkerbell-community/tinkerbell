@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h07-dhcpv6-inforefresh-300"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:07":{"dhcp":{"ipv6":{"informationRefreshTimeSeconds":300}}}}}}

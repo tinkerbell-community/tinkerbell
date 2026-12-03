@@ -1,0 +1,1 @@
+{"apiVersion":"bmc.tinkerbell.org/v1alpha2","kind":"Job","metadata":{"name":"j05-fork-shape-raw"},"spec":{"hardwareRef":{"name":"h01","namespace":"default"},"operations":[{"powerAction":"off"}]}}

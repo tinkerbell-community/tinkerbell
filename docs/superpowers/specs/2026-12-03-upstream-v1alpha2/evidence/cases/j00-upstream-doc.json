@@ -1,0 +1,1 @@
+{"apiVersion": "bmc.tinkerbell.org/v1alpha2", "kind": "Job", "metadata": {"name": "example", "namespace": "tinkerbell"}, "spec": {"hardwareRef": {"name": "example"}, "operations": [{"power": "Off", "timeoutSeconds": 600}, {"bootDevice": {"name": "PXE", "override": "Once", "mode": "UEFI"}}, {"power": "On"}]}}

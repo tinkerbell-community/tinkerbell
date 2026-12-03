@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h13-osie-abs-arch-var"},"spec":{"osie":{"kernelURL":"http://osie.example.com/vmlinuz-${arch}","initrdURL":"http://osie.example.com/initramfs-${arch}"}}}

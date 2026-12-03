@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h27-ipv6-gw-outside-subnet"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:27":{"ipam":{"ipv6":{"address":"2001:db8:1::10","prefix":64,"gateway":"2001:db8:2::1"}}}}}}

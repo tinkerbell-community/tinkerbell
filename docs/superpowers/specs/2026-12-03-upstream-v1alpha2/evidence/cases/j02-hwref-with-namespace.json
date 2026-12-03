@@ -1,0 +1,1 @@
+{"apiVersion":"bmc.tinkerbell.org/v1alpha2","kind":"Job","metadata":{"name":"j02-hwref-with-namespace"},"spec":{"hardwareRef":{"name":"h01","namespace":"default"},"operations":[{"power":"On"}]}}

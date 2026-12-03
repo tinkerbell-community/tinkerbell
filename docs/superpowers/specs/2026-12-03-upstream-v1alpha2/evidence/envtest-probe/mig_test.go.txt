@@ -1,0 +1,76 @@
+package scratchtest
+
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+func fkCRDs() []string {
+	b := scr + "/wt-fk/crd/bases/"
+	return []string{b + "tinkerbell.org_workflows.yaml", b + "tinkerbell.org_tasks.yaml", b + "tinkerbell.org_policies.yaml"}
+}
+
+func TestMigrationSwap(t *testing.T) {
+	x := startEnv(t, fkCRDs()...)
+	rep := func(label string, err error) { x.log("%-70s -> %s", label, short(err)) }
+
+	// fork-shaped objects, valid under the fork CRD
+	_, err := x.create(gvrWF, obj("Workflow", "inflight", jv(`{
+	  "globals":{"templateMap":{"device_1":"agent1"}},
+	  "timeoutSeconds":600,
+	  "tasks":[{"agentID":"agent1","taskRef":{"name":"t1","namespace":"default"},
+	    "hardware":{"hardwareRef":{"name":"hw1","namespace":"default"},"bootOptions":{"toggleNetboot":true,"bootMode":"netboot"}}}]}`), nil))
+	rep("fork: create in-flight Workflow", err)
+	u := &unstructured.Unstructured{Object: x.get(gvrWF, "inflight")}
+	u.Object["status"] = jv(`{"bootOptions":{"allowNetboot":{"toggledTrue":true},"jobs":{"j":{"uid":"u","complete":true,"existingJobDeleted":true}}},
+	 "metadata":{"workflow":{"state":"Running","agentID":"agent1"},"task":{"id":"01T","name":"install","agentID":"agent1","state":"Running"},"action":{"id":"01A","name":"a1","state":"Running"}},
+	 "globalTimeout":600,"globalExecutionStop":"2026-12-03T10:10:00Z",
+	 "renderedTasks":[{"name":"install","env":{"K":"V"},"taskMetadata":{"id":"01T","name":"install","agentID":"agent1","state":"Running"},"actions":[{"name":"a1","image":"x","command":"sh","actionMetadata":{"id":"01A","name":"a1","state":"Running"}}]}],
+	 "conditions":[{"type":"TemplateRenderedSuccess","status":"True","reason":"Complete","message":"ok","time":"2026-12-03T10:00:00Z"}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("fork: write in-flight status", err)
+	// numeric states too
+	_, err = x.create(gvrWF, obj("Workflow", "inflight-disabled", jv(`{"disabled":true,"tasks":[{"agentID":"agent1","taskRef":{"name":"t1","namespace":"default"},"hardware":{"hardwareRef":{"name":"hw1","namespace":"default"}}}]}`), nil))
+	rep("fork: create disabled Workflow", err)
+	_, err = x.create(gvrP, obj("Policy", "pol", jv(`{"rules":{"workflowAutoCreation":[{"rules":[{"networkInterfaces":{"mac":[{"wildcard":"*"}]}}],"config":{"tasks":[{"taskRef":{"name":"t","namespace":"default"}}]}}]}}`), nil))
+	rep("fork: create Policy", err)
+	_, err = x.create(gvrT, obj("Task", "tk", jv(`{"actions":[{"name":"a","image":"x","command":"sh","retries":2,"timeoutSeconds":5}]}`), nil))
+	rep("fork: create Task (command sh)", err)
+
+	// swap CRDs
+	x.swapCRD("workflows.tinkerbell.org", scr+"/wt-up/crd/bases/v1alpha2/tinkerbell.org_workflows.yaml")
+	x.swapCRD("tasks.tinkerbell.org", scr+"/wt-up/crd/bases/v1alpha2/tinkerbell.org_tasks.yaml")
+	x.swapCRD("policies.tinkerbell.org", scr+"/wt-up/crd/bases/v1alpha2/tinkerbell.org_policies.yaml")
+	x.log("---- CRDs swapped to upstream schema")
+
+	for _, n := range []string{"inflight", "inflight-disabled"} {
+		g := x.get(gvrWF, n)
+		x.log("read %s spec=%s status=%s", n, pj(g["spec"]), pj(g["status"]))
+	}
+	x.log("read policy spec=%s", pj(x.get(gvrP, "pol")["spec"]))
+	x.log("read task spec=%s", pj(x.get(gvrT, "tk")["spec"]))
+
+	// what can the controllers still do?
+	g := &unstructured.Unstructured{Object: x.get(gvrWF, "inflight")}
+	g.Object["status"] = jv(`{"startTime":"2026-12-03T10:00:00Z","conditions":[{"type":"Succeeded","status":"Unknown","reason":"Running","message":"r","lastTransitionTime":"2026-12-03T10:00:00Z"}],"tasks":[{"name":"install","state":"Running"}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, g, metav1.UpdateOptions{})
+	rep("after swap: status update on legacy-shaped stored Workflow", err)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "inflight", types.MergePatchType, []byte(`{"metadata":{"annotations":{"migrated":"1"}}}`), metav1.PatchOptions{})
+	rep("after swap: metadata-only patch on legacy-shaped stored Workflow", err)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "inflight", types.MergePatchType, []byte(`{"spec":{"tasks":[{"name":"install","target":{"hardwareRef":{"name":"hw1"}},"taskRef":{"name":"t1"},"boot":{"method":"Netboot","netbootPolicy":"EnabledDuringTask"}}]}}`), metav1.PatchOptions{})
+	rep("after swap: rewrite spec to upstream shape (merge patch)", err)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "inflight-disabled", types.MergePatchType, []byte(`{"spec":{"tasks":[{"name":"install","target":{"hardwareRef":{"name":"hw1"}},"taskRef":{"name":"t1"}}]}}`), metav1.PatchOptions{})
+	rep("after swap: rewrite spec of never-started Workflow", err)
+	_, err = x.dyn.Resource(gvrP).Namespace(ns).Patch(x.ctx, "pol", types.MergePatchType, []byte(`{"spec":{"workflowAutoCreation":{"rules":[{"name":"r","attributesPattern":{"networkInterfaces":{"mac":[{"wildcard":"*"}]}},"config":{"tasks":[{"name":"t","taskRef":{"name":"t"}}]}}]}}}`), metav1.PatchOptions{})
+	rep("after swap: rewrite Policy to upstream shape", err)
+	_, err = x.dyn.Resource(gvrT).Namespace(ns).Patch(x.ctx, "tk", types.MergePatchType, []byte(`{"spec":{"actions":[{"name":"a","image":"x","command":"/bin/sh","retries":2,"timeoutSeconds":5}]}}`), metav1.PatchOptions{})
+	rep("after swap: rewrite Task command to absolute path", err)
+	_, err = x.dyn.Resource(gvrT).Namespace(ns).Patch(x.ctx, "tk", types.MergePatchType, []byte(`{"metadata":{"labels":{"a":"b"}}}`), metav1.PatchOptions{})
+	rep("after swap: metadata patch on Task with command sh (stored invalid)", err)
+	// delete stays possible
+	err = x.dyn.Resource(gvrWF).Namespace(ns).Delete(x.ctx, "inflight-disabled", metav1.DeleteOptions{})
+	rep("after swap: delete Workflow", err)
+}

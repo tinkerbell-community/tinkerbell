@@ -1,0 +1,1 @@
+{"apiVersion":"bmc.tinkerbell.org/v1alpha2","kind":"Job","metadata":{"name":"j11-bootdevice-efiboot-fork"},"spec":{"hardwareRef":{"name":"h01"},"operations":[{"bootDevice":{"name":"pxe","persistent":true,"efiBoot":true}}]}}

@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h29-osie-file-contents-null"},"spec":{"osie":{"files":[{"path":"a/b","mode":"0644"}]}}}

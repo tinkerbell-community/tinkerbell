@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h25-ipxe-url-ftp-and-script"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:25":{"netboot":{"ipxe":{"url":"ftp://x/y"}}}}}}

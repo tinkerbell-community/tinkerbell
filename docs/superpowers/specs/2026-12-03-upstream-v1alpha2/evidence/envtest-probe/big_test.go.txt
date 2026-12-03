@@ -1,0 +1,46 @@
+package scratchtest
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+func TestBigObjects(t *testing.T) {
+	x := startEnv(t, upCRDs()...)
+	rep := func(label string, err error) { x.log("%-70s -> %s", label, short(err)) }
+	for _, nvars := range []int{1000, 10000, 25000} {
+		vars := map[string]any{}
+		for i := 0; i < nvars; i++ {
+			vars[fmt.Sprintf("k%d", i)] = strings.Repeat("v", 20)
+		}
+		var tasks []any
+		for i := 0; i < 32; i++ {
+			tasks = append(tasks, map[string]any{"name": fmt.Sprintf("t%d", i), "target": map[string]any{"hardwareRef": map[string]any{"name": "h"}}, "taskRef": map[string]any{"name": "t"}, "env": map[string]any{"A": "b"}})
+		}
+		name := fmt.Sprintf("big-%d", nvars)
+		_, err := x.create(gvrWF, obj("Workflow", name, map[string]any{"vars": vars, "tasks": tasks}, nil))
+		rep(fmt.Sprintf("create Workflow with %d vars, 32 tasks (~%d KB)", nvars, nvars*32/1024), err)
+		if err != nil {
+			continue
+		}
+		_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, name, types.MergePatchType, []byte(`{"metadata":{"annotations":{"a":"b"}}}`), metav1.PatchOptions{})
+		rep("   metadata patch (re-evaluates spec transition rules)", err)
+		g := &unstructured.Unstructured{Object: x.get(gvrWF, name)}
+		var ts []any
+		for i := 0; i < 32; i++ {
+			var as []any
+			for j := 0; j < 100; j++ {
+				as = append(as, map[string]any{"name": fmt.Sprintf("a%d", j), "image": "x", "state": "Pending", "env": map[string]any{"K": strings.Repeat("v", 50)}})
+			}
+			ts = append(ts, map[string]any{"name": fmt.Sprintf("t%d", i), "state": "Pending", "actions": as})
+		}
+		g.Object["status"] = map[string]any{"tasks": ts}
+		_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, g, metav1.UpdateOptions{})
+		rep("   status update with 32 tasks x 100 actions", err)
+	}
+}

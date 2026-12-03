@@ -1,0 +1,51 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+)
+
+// usage: tmpenv <crddir> <casesdir>
+func main() {
+	crdDir, casesDir := os.Args[1], os.Args[2]
+	env := &envtest.Environment{CRDDirectoryPaths: []string{crdDir}, ErrorIfCRDPathMissing: true}
+	cfg, err := env.Start()
+	if err != nil {
+		fmt.Println("CRD INSTALL / START FAILED:", err)
+		os.Exit(2)
+	}
+	defer env.Stop()
+	fmt.Println("CRDs installed and established OK")
+	dyn := dynamic.NewForConfigOrDie(cfg)
+	gvrs := map[string]schema.GroupVersionResource{
+		"Hardware": {Group: "tinkerbell.org", Version: "v1alpha2", Resource: "hardware"},
+		"Job":      {Group: "bmc.tinkerbell.org", Version: "v1alpha2", Resource: "jobs"},
+	}
+	files, _ := filepath.Glob(filepath.Join(casesDir, "*.json"))
+	sort.Strings(files)
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		u := &unstructured.Unstructured{}
+		if err := json.Unmarshal(b, &u.Object); err != nil {
+			fmt.Println(filepath.Base(f), "BAD JSON", err)
+			continue
+		}
+		u.SetNamespace("default")
+		gvr := gvrs[u.GetKind()]
+		_, err := dyn.Resource(gvr).Namespace("default").Create(context.Background(), u, metaCreate())
+		if err != nil {
+			fmt.Printf("%-40s REJECTED: %v\n", filepath.Base(f), err)
+		} else {
+			fmt.Printf("%-40s accepted\n", filepath.Base(f))
+		}
+	}
+}

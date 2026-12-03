@@ -1,0 +1,1 @@
+{"apiVersion":"bmc.tinkerbell.org/v1alpha2","kind":"Job","metadata":{"name":"j10-securitboot"},"spec":{"hardwareRef":{"name":"h01"},"operations":[{"secureBoot":{"enabled":true}}]}}

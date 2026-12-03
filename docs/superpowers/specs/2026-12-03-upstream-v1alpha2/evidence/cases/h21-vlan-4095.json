@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h21-vlan-4095"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:21":{"ipam":{"vlanID":4095}}}}}

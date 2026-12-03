@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h06-ntp-hostname"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:06":{"ipam":{"ipv4":{"address":"10.0.0.10","prefix":24,"ntpServers":["pool.ntp.org"]}}}}}}

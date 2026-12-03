@@ -1,0 +1,52 @@
+######## crd-exp-final.yaml
+created fork-shape object
+--- after swapping CRD to crd-exp-final.yaml
+spec={"bmc":{},"instance":{"lookupID":"hw01"},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"dhcp":{"ipv4":{"leaseTimeSeconds":86400}},"ipam":{"ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","nameservers":["dns.example.com"],"prefix":"24"}},"netboot":{"rpi":{}}}}}
+status={"conditions":[{"status":"On","type":"PowerState"}]}
+SSA apply by capt (no force) err: failed to create typed live object (default/old1; tinkerbell.org/v1alpha2, Kind=Hardware): .spec.networkInterfaces.aa:bb:cc:dd:ee:01.ipam.ipv4.prefix: expected numeric (int or float), got string
+managedFields: [{"manager":"capt","operation":"Update","apiVersion":"tinkerbell.org/v1alpha2","time":"2026-12-03T22:14:30Z","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{".":{},"f:agentID":{},"f:arch":{},"f:auto":{".":{},"f:enrollmentEnabled":{}},"f:bmc":{".":{},"f:bootMode":{},"f:connection":{".":{},"f:credentialsRef":{".":{},"f:name":{},"f:namespace":{}},"f:host":{},"f:insecureTLS":{},"f:port":{},"f:providerOptions":{".":{},"f:preferredOrder":{},"f:redfish":{".":{},"f:port":{}}}}},"f:instance":{".":{},"f:lookupID":{},"f:osie":{".":{},"f:kernelURL":{}},"f:sshKeys":{},"f:userdata":{},"f:vars":{".":{},"f:a":{}}},"f:networkInterfaces":{".":{},"f:aa:bb:cc:dd:ee:01":{".":{},"f:dhcp":{".":{},"f:ipv4":{".":{},"f:leaseTimeSeconds":{}}},"f:ipam":{".":{},"f:ipv4":{".":{},"f:address":{},"f:gateway":{},"f:hostname":{},"f:nameservers":{},"f:prefix":{},"f:vlanID":{}}},"f:netboot":{".":{},"f:rpi":{"."
+######## crd-exp-trans-top.yaml
+created fork-shape object
+--- after swapping CRD to crd-exp-trans-top.yaml
+spec={"agentID":"aa:bb:cc:dd:ee:01","arch":"x86_64","auto":{"enrollmentEnabled":true},"bmc":{},"instance":{"lookupID":"hw01"},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"dhcp":{"ipv4":{"leaseTimeSeconds":86400}},"ipam":{"ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","nameservers":["dns.example.com"],"prefix":"24"}},"netboot":{"rpi":{}}}}}
+status={"conditions":[{"status":"On","type":"PowerState"}]}
+migration PUT err: <nil>
+migration status PUT err: <nil>
+--- after migration PUT (still transitional CRD)
+spec={"agent":{"id":"aa:bb:cc:dd:ee:01"},"bmc":{"credentialsSecretRef":{"name":"c"},"host":"10.0.0.5","tls":{"verificationDisabled":true}},"instance":{"lookupID":"hw01","userData":"#cloud-config\n"},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"ipam":{"hostname":"n1","ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","prefix":24},"vlanID":110}}},"platform":{"arch":"x86_64","firmware":"UEFI"},"workflows":{"enrollmentEnabled":true}}
+status={"conditions":[{"lastTransitionTime":"2026-12-01T00:00:00Z","message":"","reason":"Reachable","status":"True","type":"Contactable"}]}
+--- after swapping to FINAL CRD
+spec={"agent":{"id":"aa:bb:cc:dd:ee:01"},"bmc":{"credentialsSecretRef":{"name":"c"},"host":"10.0.0.5","tls":{"verificationDisabled":true}},"instance":{"lookupID":"hw01","userData":"#cloud-config\n"},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"ipam":{"hostname":"n1","ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","prefix":24},"vlanID":110}}},"platform":{"arch":"x86_64","firmware":"UEFI"},"workflows":{"enrollmentEnabled":true}}
+status={"conditions":[{"lastTransitionTime":"2026-12-01T00:00:00Z","message":"","reason":"Reachable","status":"True","type":"Contactable"}]}
+SSA apply by capt (no force) err: Apply failed with 1 conflict: conflict with "before-first-apply" using tinkerbell.org/v1alpha2: .spec.instance.userData
+managedFields: null
+######## crd-exp-trans-all.yaml
+created fork-shape object
+--- after swapping CRD to crd-exp-trans-all.yaml
+spec={"agentID":"aa:bb:cc:dd:ee:01","arch":"x86_64","auto":{"enrollmentEnabled":true},"bmc":{"bootMode":"UEFI","connection":{"credentialsRef":{"name":"c","namespace":"default"},"host":"10.0.0.5","insecureTLS":true,"port":623,"providerOptions":{"preferredOrder":["gofish"],"redfish":{"port":443}}}},"instance":{"lookupID":"hw01","osie":{"kernelURL":"http://x/k"},"sshKeys":["ssh-ed25519 AAAA"],"userdata":"#cloud-config\n","vars":{"a":"b"}},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"dhcp":{"ipv4":{"leaseTimeSeconds":86400}},"ipam":{"ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","hostname":"n1","nameservers":["dns.example.com"],"prefix":"24","vlanID":"110"}},"netboot":{"rpi":{"serialNum":"abcd1234"}}}}}
+status={"conditions":[{"lastUpdateTime":"2026-12-01T00:00:00Z","status":"On","type":"PowerState"}]}
+migration PUT err: Hardware.tinkerbell.org "old1" is invalid: [status.conditions[0].lastTransitionTime: Required value, status.conditions[0].message: Required value, status.conditions[0].reason: Required value, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+migration status PUT err: Hardware.tinkerbell.org "old1" is invalid: [spec.networkInterfaces[aa:bb:cc:dd:ee:01].ipam: Invalid value: ipv4.nameservers and ipv4.ntpServers must be IPv4 addresses, spec.networkInterfaces[aa:bb:cc:dd:ee:01].ipam: Invalid value: "object": invalid data, expected int, got string evaluating rule: ipv4.prefix must be at most 32, spec.networkInterfaces[aa:bb:cc:dd:ee:01].ipam: Invalid value: "object": invalid data, expected int, got string evaluating rule: ipv4.prefix is required when ipv4.address is set, spec.networkInterfaces[aa:bb:cc:dd:ee:01].ipam.ipv4: Invalid value: "object": invalid data, expected int, got string evaluating rule: ipv4.gateway must be in the subnet of ipv4.address and ipv4.prefix]
+--- after migration PUT (still transitional CRD)
+spec={"agentID":"aa:bb:cc:dd:ee:01","arch":"x86_64","auto":{"enrollmentEnabled":true},"bmc":{"bootMode":"UEFI","connection":{"credentialsRef":{"name":"c","namespace":"default"},"host":"10.0.0.5","insecureTLS":true,"port":623,"providerOptions":{"preferredOrder":["gofish"],"redfish":{"port":443}}}},"instance":{"lookupID":"hw01","osie":{"kernelURL":"http://x/k"},"sshKeys":["ssh-ed25519 AAAA"],"userdata":"#cloud-config\n","vars":{"a":"b"}},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"dhcp":{"ipv4":{"leaseTimeSeconds":86400}},"ipam":{"ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","hostname":"n1","nameservers":["dns.example.com"],"prefix":"24","vlanID":"110"}},"netboot":{"rpi":{"serialNum":"abcd1234"}}}}}
+status={"conditions":[{"lastUpdateTime":"2026-12-01T00:00:00Z","status":"On","type":"PowerState"}]}
+--- after swapping to FINAL CRD
+spec={"bmc":{},"instance":{"lookupID":"hw01"},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"dhcp":{"ipv4":{"leaseTimeSeconds":86400}},"ipam":{"ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","nameservers":["dns.example.com"],"prefix":"24"}},"netboot":{"rpi":{}}}}}
+status={"conditions":[{"status":"On","type":"PowerState"}]}
+SSA apply by capt (no force) err: failed to create typed live object (default/old1; tinkerbell.org/v1alpha2, Kind=Hardware): .spec.networkInterfaces.aa:bb:cc:dd:ee:01.ipam.ipv4.prefix: expected numeric (int or float), got string
+managedFields: [{"manager":"capt","operation":"Update","apiVersion":"tinkerbell.org/v1alpha2","time":"2026-12-03T22:14:52Z","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{".":{},"f:agentID":{},"f:arch":{},"f:auto":{".":{},"f:enrollmentEnabled":{}},"f:bmc":{".":{},"f:bootMode":{},"f:connection":{".":{},"f:credentialsRef":{".":{},"f:name":{},"f:namespace":{}},"f:host":{},"f:insecureTLS":{},"f:port":{},"f:providerOptions":{".":{},"f:preferredOrder":{},"f:redfish":{".":{},"f:port":{}}}}},"f:instance":{".":{},"f:lookupID":{},"f:osie":{".":{},"f:kernelURL":{}},"f:sshKeys":{},"f:userdata":{},"f:vars":{".":{},"f:a":{}}},"f:networkInterfaces":{".":{},"f:aa:bb:cc:dd:ee:01":{".":{},"f:dhcp":{".":{},"f:ipv4":{".":{},"f:leaseTimeSeconds":{}}},"f:ipam":{".":{},"f:ipv4":{".":{},"f:address":{},"f:gateway":{},"f:hostname":{},"f:nameservers":{},"f:prefix":{},"f:vlanID":{}}},"f:netboot":{".":{},"f:rpi":{"."
+######## crd-exp-trans-schemaless.yaml
+created fork-shape object
+--- after swapping CRD to crd-exp-trans-schemaless.yaml
+spec={"agentID":"aa:bb:cc:dd:ee:01","arch":"x86_64","auto":{"enrollmentEnabled":true},"bmc":{"bootMode":"UEFI","connection":{"credentialsRef":{"name":"c","namespace":"default"},"host":"10.0.0.5","insecureTLS":true,"port":623,"providerOptions":{"preferredOrder":["gofish"],"redfish":{"port":443}}}},"instance":{"lookupID":"hw01","osie":{"kernelURL":"http://x/k"},"sshKeys":["ssh-ed25519 AAAA"],"userdata":"#cloud-config\n","vars":{"a":"b"}},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"dhcp":{"ipv4":{"leaseTimeSeconds":86400}},"ipam":{"ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","hostname":"n1","nameservers":["dns.example.com"],"prefix":"24","vlanID":"110"}},"netboot":{"rpi":{"serialNum":"abcd1234"}}}}}
+status={"conditions":[{"lastUpdateTime":"2026-12-01T00:00:00Z","status":"On","type":"PowerState"}]}
+migration PUT err: <nil>
+migration status PUT err: <nil>
+--- after migration PUT (still transitional CRD)
+spec={"agent":{"id":"aa:bb:cc:dd:ee:01"},"bmc":{"credentialsSecretRef":{"name":"c"},"host":"10.0.0.5","tls":{"verificationDisabled":true}},"instance":{"lookupID":"hw01","userData":"#cloud-config\n"},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"ipam":{"hostname":"n1","ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","prefix":24},"vlanID":110}}},"platform":{"arch":"x86_64","firmware":"UEFI"},"workflows":{"enrollmentEnabled":true}}
+status={"conditions":[{"lastTransitionTime":"2026-12-01T00:00:00Z","message":"","reason":"Reachable","status":"True","type":"Contactable"}]}
+--- after swapping to FINAL CRD
+spec={"agent":{"id":"aa:bb:cc:dd:ee:01"},"bmc":{"credentialsSecretRef":{"name":"c"},"host":"10.0.0.5","tls":{"verificationDisabled":true}},"instance":{"lookupID":"hw01","userData":"#cloud-config\n"},"networkInterfaces":{"aa:bb:cc:dd:ee:01":{"ipam":{"hostname":"n1","ipv4":{"address":"10.0.0.10","gateway":"10.0.0.1","prefix":24},"vlanID":110}}},"platform":{"arch":"x86_64","firmware":"UEFI"},"workflows":{"enrollmentEnabled":true}}
+status={"conditions":[{"lastTransitionTime":"2026-12-01T00:00:00Z","message":"","reason":"Reachable","status":"True","type":"Contactable"}]}
+SSA apply by capt (no force) err: Apply failed with 1 conflict: conflict with "before-first-apply" using tinkerbell.org/v1alpha2: .spec.instance.userData
+managedFields: null

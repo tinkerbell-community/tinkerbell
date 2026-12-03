@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h05-addr-no-prefix"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:05":{"ipam":{"ipv4":{"address":"10.0.0.10"}}}}}}

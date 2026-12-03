@@ -1,0 +1,38 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+)
+
+func main() {
+	cfg := &packages.Config{Mode: packages.LoadAllSyntax, Tests: true, Dir: "."}
+	pkgs, err := packages.Load(cfg, os.Args[1:]...)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range pkgs {
+		if !strings.Contains(p.PkgPath, "tinkerbell/tinkerbell") {
+			continue
+		}
+		for _, e := range p.Errors {
+			s := e.Pos + ": " + e.Msg
+			if seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	for _, s := range out {
+		fmt.Println(s)
+	}
+}

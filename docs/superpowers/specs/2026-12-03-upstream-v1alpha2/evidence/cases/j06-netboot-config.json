@@ -1,0 +1,1 @@
+{"apiVersion":"bmc.tinkerbell.org/v1alpha2","kind":"Job","metadata":{"name":"j06-netboot-config"},"spec":{"hardwareRef":{"name":"h01"},"operations":[{"networkBootConfig":{"pxe":{"enabled":false},"http":{"enabled":true,"url":"https://x/y.efi","tlsMode":"OneWay"}}}]}}

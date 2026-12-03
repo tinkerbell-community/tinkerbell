@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h10-bios-arm64"},"spec":{"platform":{"arch":"arm64","firmware":"BIOS"}}}

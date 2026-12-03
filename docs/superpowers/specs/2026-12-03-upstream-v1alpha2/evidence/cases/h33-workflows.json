@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h33-workflows"},"spec":{"workflows":{"disabled":true,"enrollmentEnabled":true}}}

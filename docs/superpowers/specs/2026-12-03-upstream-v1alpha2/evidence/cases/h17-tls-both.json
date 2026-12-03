@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h17-tls-both"},"spec":{"bmc":{"host":"10.0.0.5","tls":{"verificationDisabled":true,"caBundleConfigMapRef":{"name":"ca","key":"ca.crt"}}}}}

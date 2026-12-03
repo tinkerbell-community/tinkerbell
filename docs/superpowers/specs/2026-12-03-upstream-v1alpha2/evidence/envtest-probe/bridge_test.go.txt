@@ -1,0 +1,107 @@
+package scratchtest
+
+import (
+	"os"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/yaml"
+)
+
+// bridgeCRD relaxes an upstream CRD: no required, no CEL, unknown fields preserved.
+func bridgeCRD(t *testing.T, src, dst string) {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(n any)
+	walk = func(n any) {
+		switch n := n.(type) {
+		case map[string]any:
+			delete(n, "x-kubernetes-validations")
+			delete(n, "required")
+			delete(n, "minProperties")
+			if n["x-kubernetes-list-type"] == "map" {
+				n["x-kubernetes-list-type"] = "atomic"
+				delete(n, "x-kubernetes-list-map-keys")
+			}
+			if n["type"] == "object" && n["additionalProperties"] == nil && n["properties"] != nil {
+				if props, ok := n["properties"].(map[string]any); ok {
+					if _, isRoot := props["spec"]; !isRoot {
+						n["x-kubernetes-preserve-unknown-fields"] = true
+					}
+				}
+			}
+			for _, v := range n {
+				walk(v)
+			}
+		case []any:
+			for _, v := range n {
+				walk(v)
+			}
+		}
+	}
+	walk(m["spec"])
+	out, _ := yaml.Marshal(m)
+	if err := os.WriteFile(dst, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBridgeMigration(t *testing.T) {
+	bridge := scr + "/bridge-workflows.yaml"
+	bridgeCRD(t, scr+"/wt-up/crd/bases/v1alpha2/tinkerbell.org_workflows.yaml", bridge)
+	x := startEnv(t, fkCRDs()...)
+	rep := func(label string, err error) { x.log("%-70s -> %s", label, short(err)) }
+
+	_, err := x.create(gvrWF, obj("Workflow", "inflight", jv(`{
+	  "globals":{"templateMap":{"device_1":"agent1"}},
+	  "references":{"cm":{"name":"x","namespace":"default","resource":"configmaps","version":"v1"}},
+	  "timeoutSeconds":600,
+	  "tasks":[{"agentID":"agent1","taskRef":{"name":"t1","namespace":"default"},
+	    "hardware":{"hardwareRef":{"name":"hw1","namespace":"default"},"bootOptions":{"toggleNetboot":true,"bootMode":"netboot"}}}]}`), nil))
+	rep("fork: create in-flight Workflow", err)
+	u := &unstructured.Unstructured{Object: x.get(gvrWF, "inflight")}
+	u.Object["status"] = jv(`{"metadata":{"workflow":{"state":"Running","agentID":"agent1"},"task":{"id":"01T","name":"install","agentID":"agent1","state":"Running"},"action":{"id":"01A","name":"a1","state":"Running"}},
+	 "globalTimeout":600,"globalExecutionStop":"2026-12-03T10:10:00Z",
+	 "renderedTasks":[{"name":"install","taskMetadata":{"id":"01T","name":"install","agentID":"agent1","state":"Running"},"actions":[{"name":"a1","image":"x","actionMetadata":{"id":"01A","name":"a1","state":"Running"}}]}],
+	 "conditions":[{"type":"TemplateRenderedSuccess","status":"True","reason":"Complete","message":"ok","time":"2026-12-03T10:00:00Z"}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("fork: write in-flight status", err)
+
+	x.swapCRD("workflows.tinkerbell.org", bridge)
+	g := x.get(gvrWF, "inflight")
+	x.log("bridge read: spec=%s status=%s", pj(g["spec"]), pj(g["status"]))
+
+	// migration: write spec, then status, then marker annotation
+	mu := &unstructured.Unstructured{Object: g}
+	mu.Object["spec"] = jv(`{"timeoutSeconds":600,"references":{"cm":{"name":"x","resource":"configmaps","version":"v1"}},"vars":{"device_1":"agent1"},
+	  "tasks":[{"name":"install","target":{"hardwareRef":{"name":"hw1"}},"taskRef":{"name":"t1"},"boot":{"method":"Netboot","netbootPolicy":"EnabledDuringTask"}}]}`)
+	got, err := x.dyn.Resource(gvrWF).Namespace(ns).Update(x.ctx, mu, metav1.UpdateOptions{})
+	rep("bridge: migrate spec (update)", err)
+	if err == nil {
+		got.Object["status"] = jv(`{"startTime":"2026-12-03T10:00:00Z","conditions":[{"type":"Succeeded","status":"Unknown","reason":"Running","message":"r","lastTransitionTime":"2026-12-03T10:00:00Z"}],
+		  "tasks":[{"name":"install","id":"01T","state":"Running","agentID":"agent1","boot":{"netbootEnabledTime":"2026-12-03T10:00:00Z"},"actions":[{"name":"a1","image":"x","id":"01A","state":"Running"}]}]}`)
+		_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, got, metav1.UpdateOptions{})
+		rep("bridge: migrate status (updateStatus)", err)
+	}
+
+	x.swapCRD("workflows.tinkerbell.org", scr+"/wt-up/crd/bases/v1alpha2/tinkerbell.org_workflows.yaml")
+	g = x.get(gvrWF, "inflight")
+	x.log("final read: spec=%s status=%s", pj(g["spec"]), pj(g["status"]))
+	g2 := &unstructured.Unstructured{Object: g}
+	g2.Object["status"] = jv(`{"startTime":"2026-12-03T10:00:00Z","conditions":[{"type":"Succeeded","status":"True","reason":"Succeeded","message":"done","lastTransitionTime":"2026-12-03T10:05:00Z"}],
+		  "tasks":[{"name":"install","id":"01T","state":"Succeeded","agentID":"agent1","actions":[{"name":"a1","image":"x","id":"01A","state":"Succeeded"}]}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, g2, metav1.UpdateOptions{})
+	rep("final: status update on migrated Workflow", err)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "inflight", types.MergePatchType, []byte(`{"metadata":{"annotations":{"x":"y"}}}`), metav1.PatchOptions{})
+	rep("final: metadata patch on migrated Workflow", err)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "inflight", types.MergePatchType, []byte(`{"spec":{"timeoutSeconds":601}}`), metav1.PatchOptions{})
+	rep("final: spec change (must be rejected)", err)
+}

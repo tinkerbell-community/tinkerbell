@@ -1,0 +1,129 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+
+	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
+)
+
+var S = os.Getenv("S")
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	ctx := context.Background()
+	env := &envtest.Environment{CRDDirectoryPaths: []string{S + "/crd-exp-fork.yaml"}, ErrorIfCRDPathMissing: true}
+	cfg, err := env.Start()
+	must(err)
+	defer env.Stop()
+	ext := apiextclient.NewForConfigOrDie(cfg)
+	gvr := schema.GroupVersionResource{Group: "tinkerbell.org", Version: "v1alpha2", Resource: "hardware"}
+	dyn := dynamic.NewForConfigOrDie(cfg).Resource(gvr).Namespace("default")
+
+	obj := map[string]any{}
+	must(json.Unmarshal([]byte(`{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"old1"},"spec":{
+	  "agentID":"aa:bb:cc:dd:ee:01","arch":"x86_64","auto":{"enrollmentEnabled":true},
+	  "bmc":{"bootMode":"UEFI","connection":{"host":"10.0.0.5","port":623,"insecureTLS":true,"credentialsRef":{"name":"c","namespace":"default"},"providerOptions":{"preferredOrder":["gofish"],"redfish":{"port":443}}}},
+	  "instance":{"lookupID":"hw01","userdata":"#cloud-config\n","sshKeys":["ssh-ed25519 AAAA"],"vars":{"a":"b"},"osie":{"kernelURL":"http://x/k"}},
+	  "networkInterfaces":{"aa:bb:cc:dd:ee:01":{"ipam":{"ipv4":{"address":"10.0.0.10","prefix":"24","gateway":"10.0.0.1","hostname":"n1","vlanID":"110","nameservers":["dns.example.com"]}},"dhcp":{"ipv4":{"leaseTimeSeconds":86400}},"netboot":{"rpi":{"serialNum":"abcd1234"}}}}
+	}}`), &obj))
+	u := &unstructured.Unstructured{Object: obj}
+	// Update (not SSA) as manager "capt"
+	_, err = dyn.Create(ctx, u, metav1.CreateOptions{FieldManager: "capt"})
+	must(err)
+	cur, _ := dyn.Get(ctx, "old1", metav1.GetOptions{})
+	cur.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "PowerState", "status": "On", "lastUpdateTime": "2026-12-01T00:00:00Z"}}}
+	_, err = dyn.UpdateStatus(ctx, cur, metav1.UpdateOptions{FieldManager: "rufio"})
+	must(err)
+	fmt.Println("created fork-shape object")
+
+	swap := func(file string) {
+		b, err := os.ReadFile(file)
+		must(err)
+		var want apiextv1.CustomResourceDefinition
+		must(yaml.UnmarshalStrict(b, &want))
+		crds := ext.ApiextensionsV1().CustomResourceDefinitions()
+		cur, err := crds.Get(ctx, want.Name, metav1.GetOptions{})
+		must(err)
+		cur.Spec = want.Spec
+		_, err = crds.Update(ctx, cur, metav1.UpdateOptions{})
+		must(err)
+		must(wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+			c, err := crds.Get(ctx, want.Name, metav1.GetOptions{})
+			if err != nil {
+				return false, err
+			}
+			for _, cond := range c.Status.Conditions {
+				if cond.Type == apiextv1.Established && cond.Status == apiextv1.ConditionTrue {
+					return true, nil
+				}
+			}
+			return false, nil
+		}))
+		time.Sleep(2 * time.Second) // let the handler pick up the new schema
+	}
+	show := func(label string) {
+		g, err := dyn.Get(ctx, "old1", metav1.GetOptions{})
+		if err != nil {
+			fmt.Println(label, "GET error:", err)
+			return
+		}
+		spec, _ := g.Object["spec"].(map[string]any)
+		b, _ := json.Marshal(spec)
+		st, _ := json.Marshal(g.Object["status"])
+		fmt.Printf("--- %s\nspec=%s\nstatus=%s\n", label, b, st)
+	}
+
+	mode := os.Args[1]
+	swap(S + "/" + mode)
+	show("after swapping CRD to " + mode)
+
+	if mode != "crd-exp-final.yaml" {
+		// migrate: PUT a new-shape object (old fields omitted)
+		g, _ := dyn.Get(ctx, "old1", metav1.GetOptions{})
+		g.SetManagedFields([]metav1.ManagedFieldsEntry{{}})
+		g.Object["spec"] = map[string]any{
+			"agent":    map[string]any{"id": "aa:bb:cc:dd:ee:01"},
+			"platform": map[string]any{"arch": "x86_64", "firmware": "UEFI"},
+			"workflows": map[string]any{"enrollmentEnabled": true},
+			"bmc":      map[string]any{"host": "10.0.0.5", "tls": map[string]any{"verificationDisabled": true}, "credentialsSecretRef": map[string]any{"name": "c"}},
+			"instance": map[string]any{"lookupID": "hw01", "userData": "#cloud-config\n"},
+			"networkInterfaces": map[string]any{"aa:bb:cc:dd:ee:01": map[string]any{"ipam": map[string]any{"hostname": "n1", "vlanID": 110, "ipv4": map[string]any{"address": "10.0.0.10", "prefix": 24, "gateway": "10.0.0.1"}}}},
+		}
+		_, err := dyn.Update(ctx, g, metav1.UpdateOptions{FieldManager: "tinkerbell-storage-migration"})
+		fmt.Println("migration PUT err:", err)
+		g, _ = dyn.Get(ctx, "old1", metav1.GetOptions{})
+		g.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Contactable", "status": "True", "reason": "Reachable", "message": "", "lastTransitionTime": "2026-12-01T00:00:00Z"}}}
+		_, err = dyn.UpdateStatus(ctx, g, metav1.UpdateOptions{FieldManager: "tinkerbell-storage-migration"})
+		fmt.Println("migration status PUT err:", err)
+		show("after migration PUT (still transitional CRD)")
+		swap(S + "/crd-exp-final.yaml")
+		show("after swapping to FINAL CRD")
+	}
+	// SSA by capt on new field
+	patch := []byte(`{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"old1"},"spec":{"instance":{"userData":"#cloud-config\n# capt\n"}}}`)
+	_, err = dyn.Patch(ctx, "old1", types.ApplyPatchType, patch, metav1.PatchOptions{FieldManager: "capt", Force: ptrBool(false)})
+	fmt.Println("SSA apply by capt (no force) err:", err)
+	g, _ := dyn.Get(ctx, "old1", metav1.GetOptions{})
+	mf, _ := json.Marshal(g.GetManagedFields())
+	fmt.Println("managedFields:", string(mf))
+}
+
+func ptrBool(b bool) *bool { return &b }

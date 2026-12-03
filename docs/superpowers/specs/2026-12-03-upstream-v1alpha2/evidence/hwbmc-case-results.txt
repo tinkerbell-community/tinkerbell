@@ -1,0 +1,59 @@
+CRDs installed and established OK
+h00-upstream-doc                    accepted
+h01-minimal-capt                    accepted
+h02-gw-outside-subnet-slash32       REJECTED: Hardware.tinkerbell.org "h02-gw-outside-subnet-slash32" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:02].ipam.ipv4: Invalid value: ipv4.gateway must be in the subnet of ipv4.address and ipv4.prefix
+h03-nameserver-hostname             REJECTED: Hardware.tinkerbell.org "h03-nameserver-hostname" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:03].ipam: Invalid value: ipv4.nameservers and ipv4.ntpServers must be IPv4 addresses
+h04-mixed-family-nameservers-in-ipv4 REJECTED: Hardware.tinkerbell.org "h04-mixed-family-nameservers-in-ipv4" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:04].ipam: Invalid value: ipv4.nameservers and ipv4.ntpServers must be IPv4 addresses
+h05-addr-no-prefix                  REJECTED: Hardware.tinkerbell.org "h05-addr-no-prefix" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:05].ipam: Invalid value: ipv4.prefix is required when ipv4.address is set
+h06-ntp-hostname                    REJECTED: Hardware.tinkerbell.org "h06-ntp-hostname" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:06].ipam: Invalid value: ipv4.nameservers and ipv4.ntpServers must be IPv4 addresses
+h07-dhcpv6-inforefresh-300          REJECTED: Hardware.tinkerbell.org "h07-dhcpv6-inforefresh-300" is invalid: spec.networkInterfaces.aa:bb:cc:dd:ee:07.dhcp.ipv6.informationRefreshTimeSeconds: Invalid value: 300: spec.networkInterfaces.aa:bb:cc:dd:ee:07.dhcp.ipv6.informationRefreshTimeSeconds in body should be greater than or equal to 600
+h08-dhcpv6-preferred-gt-default-valid REJECTED: Hardware.tinkerbell.org "h08-dhcpv6-preferred-gt-default-valid" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:08].dhcp.ipv6: Invalid value: preferredLifetimeSeconds must not exceed validLifetimeSeconds
+h09-arch-x86                        REJECTED: Hardware.tinkerbell.org "h09-arch-x86" is invalid: [spec.platform.arch: Unsupported value: "x86": supported values: "x86_64", "amd64", "aarch64", "arm64", <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+h10-bios-arm64                      REJECTED: Hardware.tinkerbell.org "h10-bios-arm64" is invalid: spec.platform: Invalid value: firmware BIOS requires an x86_64 or amd64 arch
+h11-rpi-serial-upper                REJECTED: Hardware.tinkerbell.org "h11-rpi-serial-upper" is invalid: spec.networkInterfaces.aa:bb:cc:dd:ee:11.netboot.rpi.serialNumber: Invalid value: "ABCD1234": spec.networkInterfaces.aa:bb:cc:dd:ee:11.netboot.rpi.serialNumber in body should match '^([0-9a-f]{8}|[0-9a-f]{16})$'
+h12-osie-relative-kernel            REJECTED: Hardware.tinkerbell.org "h12-osie-relative-kernel" is invalid: [spec.osie.initrdURL: Invalid value: "initramfs-${arch}": initrdURL must be a valid http or https URL, spec.osie.kernelURL: Invalid value: "vmlinuz-${arch}": kernelURL must be a valid http or https URL]
+h13-osie-abs-arch-var               accepted
+h14-reference-dash-key              REJECTED: Hardware.tinkerbell.org "h14-reference-dash-key" is invalid: spec.references: Invalid value: references names can contain only letters, digits and underscores, and can't start with a digit
+h15-storage-short-name              REJECTED: Hardware.tinkerbell.org "h15-storage-short-name" is invalid: spec.storageDevices[0].name: Invalid value: "sda": spec.storageDevices[0].name in body should match '^/dev/.+$'
+h16-storage-dup                     REJECTED: Hardware.tinkerbell.org "h16-storage-dup" is invalid: spec.storageDevices[1]: Duplicate value: {"name":"/dev/sda"}
+h17-tls-both                        REJECTED: Hardware.tinkerbell.org "h17-tls-both" is invalid: spec.bmc.tls: Invalid value: caBundleConfigMapRef can't be set when verificationDisabled is true
+I1203 15:58:50.040307  303851 warnings.go:107] "Warning: unknown field \"spec.bmc.bootMode\""
+I1203 15:58:50.040346  303851 warnings.go:107] "Warning: unknown field \"spec.bmc.connection\""
+h18-bmc-fork-shape-raw              REJECTED: Hardware.tinkerbell.org "h18-bmc-fork-shape-raw" is invalid: [spec.bmc.host: Required value, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+h19-bmc-mapped                      accepted
+h20-vlan-int                        accepted
+h21-vlan-4095                       REJECTED: Hardware.tinkerbell.org "h21-vlan-4095" is invalid: spec.networkInterfaces.aa:bb:cc:dd:ee:21.ipam.vlanID: Invalid value: 4095: spec.networkInterfaces.aa:bb:cc:dd:ee:21.ipam.vlanID in body should be less than or equal to 4094
+h22-route-cross-family              REJECTED: Hardware.tinkerbell.org "h22-route-cross-family" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:22].ipam: Invalid value: ipv4.classlessStaticRoutes entries must use IPv4 addresses for both destinationDescriptor and router
+h23-tftp-only                       REJECTED: Hardware.tinkerbell.org "h23-tftp-only" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:23].netboot.ipv4: Invalid value: TFTPServerName and BootFileName must both be specified or both be empty
+h24-hostname-fqdn                   accepted
+h25-ipxe-url-ftp-and-script         REJECTED: Hardware.tinkerbell.org "h25-ipxe-url-ftp-and-script" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:25].netboot.ipxe.url: Invalid value: "ftp://x/y": url must be a valid tftp, http or https URL
+h26-bootfileurl-nonstandard         accepted
+h27-ipv6-gw-outside-subnet          REJECTED: Hardware.tinkerbell.org "h27-ipv6-gw-outside-subnet" is invalid: spec.networkInterfaces[aa:bb:cc:dd:ee:27].ipam.ipv6: Invalid value: ipv6.gateway must be link-local or in the subnet of ipv6.address and ipv6.prefix
+h28-ipv6-prefix-0                   REJECTED: Hardware.tinkerbell.org "h28-ipv6-prefix-0" is invalid: spec.networkInterfaces.aa:bb:cc:dd:ee:28.ipam.ipv6.prefix: Invalid value: 0: spec.networkInterfaces.aa:bb:cc:dd:ee:28.ipam.ipv6.prefix in body should be greater than or equal to 1
+h29-osie-file-contents-null         accepted
+h30-leasetime-0                     accepted
+I1203 15:58:50.056333  303851 warnings.go:107] "Warning: unknown field \"spec.references.net.namespace\""
+h31-ref-ns-field                    accepted
+h32-mac-upper                       accepted
+h33-workflows                       accepted
+h34-serial-console                  REJECTED: Hardware.tinkerbell.org "h34-serial-console" is invalid: spec.bmc.serialConsole.authorizedKeys: Invalid value: 0: spec.bmc.serialConsole.authorizedKeys in body should have at least 1 items
+I1203 15:58:50.060810  303851 warnings.go:107] "Warning: unknown field \"spec.instance.sshKeys\""
+h35-ssh-keys-fork-instance          accepted
+j00-upstream-doc                    accepted
+j01-power-off-on                    accepted
+I1203 15:58:50.073842  303851 warnings.go:107] "Warning: unknown field \"spec.hardwareRef.namespace\""
+j02-hwref-with-namespace            accepted
+j03-vmedia-inserted-no-url          REJECTED: Job.bmc.tinkerbell.org "j03-vmedia-inserted-no-url" is invalid: spec.operations[0].virtualMedia: Invalid value: url is required when state is Inserted and not allowed when state is Ejected
+j04-vmedia-ok                       accepted
+I1203 15:58:50.076896  303851 warnings.go:107] "Warning: unknown field \"spec.hardwareRef.namespace\""
+I1203 15:58:50.076909  303851 warnings.go:107] "Warning: unknown field \"spec.operations[0].powerAction\""
+j05-fork-shape-raw                  REJECTED: Job.bmc.tinkerbell.org "j05-fork-shape-raw" is invalid: spec.operations[0]: Invalid value: exactly one of power, bootDevice, virtualMedia, networkBootConfig, or secureBoot must be specified
+j06-netboot-config                  accepted
+j07-timeout-0                       REJECTED: Job.bmc.tinkerbell.org "j07-timeout-0" is invalid: spec.operations[0].timeoutSeconds: Invalid value: 0: spec.operations[0].timeoutSeconds in body should be greater than or equal to 1
+j08-33-ops                          REJECTED: Job.bmc.tinkerbell.org "j08-33-ops" is invalid: [spec.operations: Too many: 33: must have at most 32 items, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+j09-connection-and-hwref            REJECTED: Job.bmc.tinkerbell.org "j09-connection-and-hwref" is invalid: spec: Invalid value: hardwareRef and connection are mutually exclusive
+j10-securitboot                     accepted
+I1203 15:58:50.082787  303851 warnings.go:107] "Warning: unknown field \"spec.operations[0].bootDevice.efiBoot\""
+I1203 15:58:50.082796  303851 warnings.go:107] "Warning: unknown field \"spec.operations[0].bootDevice.persistent\""
+j11-bootdevice-efiboot-fork         REJECTED: Job.bmc.tinkerbell.org "j11-bootdevice-efiboot-fork" is invalid: [spec.operations[0].bootDevice.name: Unsupported value: "pxe": supported values: "PXE", "Disk", "BIOS", "CDROM", "Safe", "USB", "USBCDROM", "UEFIHTTP", <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+j12-power-status                    REJECTED: Job.bmc.tinkerbell.org "j12-power-status" is invalid: [spec.operations[0].power: Unsupported value: "Status": supported values: "On", "Off", "GracefulShutdown", "ForceRestart", "PowerCycle", <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]

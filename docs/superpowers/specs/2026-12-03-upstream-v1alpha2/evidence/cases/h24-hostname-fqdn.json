@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h24-hostname-fqdn"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:24":{"ipam":{"hostname":"node1.example.com"}}}}}

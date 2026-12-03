@@ -1,0 +1,27 @@
+package inventory
+
+import t "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+
+type (
+	HardwareAttributes = t.HardwareAttributes
+	Attributes         = t.Attributes
+	CPU                = t.CPU
+	CPUSocket          = t.CPUSocket
+	Memory             = t.Memory
+	MemoryModule       = t.MemoryModule
+	BlockDevice        = t.BlockDevice
+	NetworkInterface   = t.AttributeNetworkInterface
+	NetworkPort        = t.NetworkPort
+	LLDPNeighbor       = t.LLDPNeighbor
+	GPUDevice          = t.GPUDevice
+	PCIDevice          = t.PCIDevice
+	Chassis            = t.Chassis
+	Baseboard          = t.Baseboard
+	BIOS               = t.BIOS
+	Product            = t.Product
+	BMC                = t.AttributeBMC
+	PSU                = t.PSU
+	TPM                = t.AttributeTPM
+	StorageController  = t.StorageController
+	ComponentStatus    = t.ComponentStatus
+)

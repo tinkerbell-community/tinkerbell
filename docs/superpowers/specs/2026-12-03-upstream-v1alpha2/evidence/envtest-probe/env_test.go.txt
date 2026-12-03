@@ -1,0 +1,122 @@
+package scratchtest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
+)
+
+var (
+	gvrWF  = schema.GroupVersionResource{Group: "tinkerbell.org", Version: "v1alpha2", Resource: "workflows"}
+	gvrT   = schema.GroupVersionResource{Group: "tinkerbell.org", Version: "v1alpha2", Resource: "tasks"}
+	gvrP   = schema.GroupVersionResource{Group: "tinkerbell.org", Version: "v1alpha2", Resource: "policies"}
+	scr    = os.Getenv("SCR")
+	ns     = "default"
+)
+
+func obj(kind, name string, spec map[string]any, anns map[string]any) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "tinkerbell.org/v1alpha2", "kind": kind,
+		"metadata": map[string]any{"name": name, "namespace": ns},
+		"spec":     spec,
+	}}
+	if anns != nil {
+		u.Object["metadata"].(map[string]any)["annotations"] = anns
+	}
+	return u
+}
+
+func jv(s string) map[string]any {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		panic(fmt.Sprintf("%v: %s", err, s))
+	}
+	return m
+}
+
+type h struct {
+	t   *testing.T
+	ctx context.Context
+	dyn dynamic.Interface
+	ext apiextclient.Interface
+	cfg *rest.Config
+}
+
+func (x *h) create(gvr schema.GroupVersionResource, u *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	return x.dyn.Resource(gvr).Namespace(ns).Create(x.ctx, u, metav1.CreateOptions{})
+}
+
+func (x *h) get(gvr schema.GroupVersionResource, name string) map[string]any {
+	g, err := x.dyn.Resource(gvr).Namespace(ns).Get(x.ctx, name, metav1.GetOptions{})
+	if err != nil {
+		x.t.Fatalf("get %s: %v", name, err)
+	}
+	return g.Object
+}
+
+func short(err error) string {
+	if err == nil {
+		return "OK"
+	}
+	s := err.Error()
+	return strings.ReplaceAll(s, "\n", " ")
+}
+
+func pj(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+func startEnv(t *testing.T, crdFiles ...string) *h {
+	env := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: crdFiles, ErrorIfPathMissing: true}}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	dyn, _ := dynamic.NewForConfig(cfg)
+	ext, _ := apiextclient.NewForConfig(cfg)
+	return &h{t: t, ctx: context.Background(), dyn: dyn, ext: ext, cfg: cfg}
+}
+
+func (x *h) swapCRD(name, file string) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	var want apiextv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(b, &want); err != nil {
+		x.t.Fatal(err)
+	}
+	cur, err := x.ext.ApiextensionsV1().CustomResourceDefinitions().Get(x.ctx, name, metav1.GetOptions{})
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	cur.Spec = want.Spec
+	if _, err := x.ext.ApiextensionsV1().CustomResourceDefinitions().Update(x.ctx, cur, metav1.UpdateOptions{}); err != nil {
+		x.t.Fatalf("swap %s: %v", name, err)
+	}
+	time.Sleep(3 * time.Second)
+}
+
+func mustFile(p string) string {
+	a, _ := filepath.Abs(p)
+	return a
+}
+
+func (x *h) log(format string, a ...any) { x.t.Logf(format, a...) }
+
+var _ = types.MergePatchType

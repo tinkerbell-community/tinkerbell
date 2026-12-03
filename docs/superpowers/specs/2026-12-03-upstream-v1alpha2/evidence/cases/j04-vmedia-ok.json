@@ -1,0 +1,1 @@
+{"apiVersion":"bmc.tinkerbell.org/v1alpha2","kind":"Job","metadata":{"name":"j04-vmedia-ok"},"spec":{"hardwareRef":{"name":"h01"},"operations":[{"virtualMedia":{"kind":"CD","state":"Inserted","url":"http://x/y.iso"}},{"virtualMedia":{"kind":"CD","state":"Ejected"}}]}}

@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h31-ref-ns-field"},"spec":{"references":{"net":{"name":"x","namespace":"other","resource":"secrets","version":"v1"}}}}

@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h34-serial-console"},"spec":{"bmc":{"host":"10.0.0.5","serialConsole":{"authorizedKeys":[]}}}}

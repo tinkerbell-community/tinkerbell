@@ -1,0 +1,122 @@
+=== RUN   TestBigObjects
+    env_test.go:120: create Workflow with 1000 vars, 32 tasks (~31 KB)                      -> OK
+    env_test.go:120:    metadata patch (re-evaluates spec transition rules)                 -> OK
+    env_test.go:120:    status update with 32 tasks x 100 actions                           -> OK
+    env_test.go:120: create Workflow with 10000 vars, 32 tasks (~312 KB)                    -> OK
+    env_test.go:120:    metadata patch (re-evaluates spec transition rules)                 -> OK
+    env_test.go:120:    status update with 32 tasks x 100 actions                           -> OK
+    env_test.go:120: create Workflow with 25000 vars, 32 tasks (~781 KB)                    -> OK
+    env_test.go:120:    metadata patch (re-evaluates spec transition rules)                 -> OK
+    env_test.go:120:    status update with 32 tasks x 100 actions                           -> OK
+--- PASS: TestBigObjects (8.27s)
+=== RUN   TestBridgeMigration
+    env_test.go:120: fork: create in-flight Workflow                                        -> OK
+    env_test.go:120: fork: write in-flight status                                           -> OK
+    env_test.go:120: bridge read: spec={"globals":{"templateMap":{"device_1":"agent1"}},"references":{"cm":{"name":"x","namespace":"default","resource":"configmaps","version":"v1"}},"tasks":[{"agentID":"agent1","hardware":{"bootOptions":{"bootMode":"netboot","toggleNetboot":true},"hardwareRef":{"name":"hw1","namespace":"default"}},"renderPolicy":"OnCreate","taskRef":{"name":"t1","namespace":"default"}}],"timeoutSeconds":600} status={"conditions":[{"message":"ok","reason":"Complete","status":"True","time":"2026-12-03T10:00:00Z","type":"TemplateRenderedSuccess"}],"globalExecutionStop":"2026-12-0
+    env_test.go:120: bridge: migrate spec (update)                                          -> OK
+    env_test.go:120: bridge: migrate status (updateStatus)                                  -> OK
+    env_test.go:120: final read: spec={"references":{"cm":{"name":"x","resource":"configmaps","version":"v1"}},"tasks":[{"boot":{"method":"Netboot","netbootPolicy":"EnabledDuringTask"},"name":"install","renderPolicy":"OnCreate","target":{"hardwareRef":{"name":"hw1"}},"taskRef":{"name":"t1"}}],"timeoutSeconds":600,"vars":{"device_1":"agent1"}} status={"conditions":[{"lastTransitionTime":"2026-12-03T10:00:00Z","message":"r","reason":"Running","status":"Unknown","type":"Succeeded"}],"startTime":"2026-12-03T10:00:00Z","tasks":[{"actions":[{"id":"01A","image":"x","name":"a1","state":"Running"}],"ag
+    env_test.go:120: final: status update on migrated Workflow                              -> OK
+    env_test.go:120: final: metadata patch on migrated Workflow                             -> OK
+    env_test.go:120: final: spec change (must be rejected)                                  -> Workflow.tinkerbell.org "inflight" is invalid: spec: Invalid value: spec can't change after the Workflow is created; create a new Workflow instead
+--- PASS: TestBridgeMigration (11.42s)
+=== RUN   TestMigrationSwap
+    env_test.go:120: fork: create in-flight Workflow                                        -> OK
+    env_test.go:120: fork: write in-flight status                                           -> OK
+    env_test.go:120: fork: create disabled Workflow                                         -> OK
+    env_test.go:120: fork: create Policy                                                    -> OK
+    env_test.go:120: fork: create Task (command sh)                                         -> OK
+    env_test.go:120: ---- CRDs swapped to upstream schema
+    env_test.go:120: read inflight spec={"tasks":[{"renderPolicy":"OnCreate","taskRef":{"name":"t1"}}],"timeoutSeconds":600} status={"conditions":[{"message":"ok","reason":"Complete","status":"True","type":"TemplateRenderedSuccess"}]}
+    env_test.go:120: read inflight-disabled spec={"tasks":[{"renderPolicy":"OnCreate","taskRef":{"name":"t1"}}]} status=null
+    env_test.go:120: read policy spec={}
+    env_test.go:120: read task spec={"actions":[{"command":"sh","image":"x","name":"a","retries":2,"timeoutSeconds":5}]}
+    env_test.go:120: after swap: status update on legacy-shaped stored Workflow             -> Workflow.tinkerbell.org "inflight" is invalid: [spec: Invalid value: "object": no such key: name evaluating rule: spec can't change after the Workflow is created; create a new Workflow instead, spec: Invalid value: "object": no such key: target evaluating rule: tasks[].target.agentID must name an Agent in spec.agents]
+    env_test.go:120: after swap: metadata-only patch on legacy-shaped stored Workflow       -> Workflow.tinkerbell.org "inflight" is invalid: [spec.tasks[0].name: Required value, spec.tasks[0].target: Required value, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+    env_test.go:120: after swap: rewrite spec to upstream shape (merge patch)               -> Workflow.tinkerbell.org "inflight" is invalid: spec: Invalid value: spec can't change after the Workflow is created; create a new Workflow instead
+    env_test.go:120: after swap: rewrite spec of never-started Workflow                     -> Workflow.tinkerbell.org "inflight-disabled" is invalid: spec: Invalid value: spec can't change after the Workflow is created; create a new Workflow instead
+    env_test.go:120: after swap: rewrite Policy to upstream shape                           -> OK
+    env_test.go:120: after swap: rewrite Task command to absolute path                      -> OK
+    env_test.go:120: after swap: metadata patch on Task with command sh (stored invalid)    -> OK
+    env_test.go:120: after swap: delete Workflow                                            -> OK
+--- PASS: TestMigrationSwap (15.17s)
+=== RUN   TestMaxOps
+[controller-runtime] log.SetLogger(...) was never called; logs will not be displayed.
+Detected at:
+	>  goroutine 315 [running]:
+	>  runtime/debug.Stack()
+	>  	/usr/lib/go/src/runtime/debug/stack.go:26 +0x5e
+	>  sigs.k8s.io/controller-runtime/pkg/log.eventuallyFulfillRoot()
+	>  	/home/appkins/go/pkg/mod/sigs.k8s.io/controller-runtime@v0.24.1/pkg/log/log.go:60 +0xcd
+	>  sigs.k8s.io/controller-runtime/pkg/log.(*delegatingLogSink).Enabled(0x36d127ac7380, 0x1)
+	>  	/home/appkins/go/pkg/mod/sigs.k8s.io/controller-runtime@v0.24.1/pkg/log/deleg.go:111 +0x32
+	>  github.com/go-logr/logr.Logger.Info({{0x282d560?, 0x36d127ac7380?}, 0x7ff23642b3a8?}, {0x16120c0, 0x16}, {0x0, 0x0, 0x0})
+	>  	/home/appkins/go/pkg/mod/github.com/go-logr/logr@v1.4.4/logr.go:276 +0x6e
+	>  sigs.k8s.io/controller-runtime/pkg/envtest.(*Environment).Start(0x36d127b72b08)
+	>  	/home/appkins/go/pkg/mod/sigs.k8s.io/controller-runtime@v0.24.1/pkg/envtest/server.go:303 +0x3d2
+	>  github.com/tinkerbell/tinkerbell/scratchtest.startEnv(0x36d127b64488, {0x36d127d12060, 0x3, 0x3})
+	>  	/tmp/claude-1000/-home-appkins-src-sidero-community-cluster-api-bootstrap-provider-talos/dafae8c6-3632-4b7f-acd3-bfc2fd167f52/scratchpad/wt-up/scratchtest/env_test.go:85 +0x85
+	>  github.com/tinkerbell/tinkerbell/scratchtest.TestMaxOps(0x36d127b64488)
+	>  	/tmp/claude-1000/-home-appkins-src-sidero-community-cluster-api-bootstrap-provider-talos/dafae8c6-3632-4b7f-acd3-bfc2fd167f52/scratchpad/wt-up/scratchtest/ops_test.go:9 +0x173
+	>  testing.tRunner(0x36d127b64488, 0x2832b08)
+	>  	/usr/lib/go/src/testing/testing.go:2195 +0xea
+	>  created by testing.(*T).Run in goroutine 1
+	>  	/usr/lib/go/src/testing/testing.go:2260 +0x4d4
+    env_test.go:120: 32 tasks x (32 pre + 32 post) ops -> OK
+    env_test.go:120: customBoot ops -> OK
+    env_test.go:120: isoBoot with templated url (format uri) -> OK
+    env_test.go:120: isoBoot plain -> OK
+    env_test.go:120: customBoot virtualMedia url templated -> Workflow.tinkerbell.org "ops5" is invalid: [spec.tasks[0].boot.customBoot.preOperations[0].virtualMedia.url: Invalid value: "{{ .x }}": spec.tasks[0].boot.customBoot.preOperations[0].virtualMedia.url in body must be of type uri: "{{ .x }}", <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+--- PASS: TestMaxOps (7.04s)
+=== RUN   TestUpstreamCRD
+    env_test.go:120: W1 fork-native Workflow (CAPT task path, fork shape)         -> Workflow.tinkerbell.org "fork-native" is invalid: [spec.tasks[0].name: Required value, spec.tasks[0].target: Required value, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+    env_test.go:120: W2 fork compat-mode Workflow (conversion output)             -> Workflow.tinkerbell.org "fork-compat" is invalid: [spec.tasks[0].name: Required value, spec.tasks[0].target: Required value, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+    env_test.go:120: W3 upstream-shaped CAPT-like Workflow                        -> OK
+    env_test.go:120: W4 task with neither taskRef nor boot                        -> Workflow.tinkerbell.org "up-hwonly" is invalid: spec.tasks[0]: Invalid value: at least one of taskRef or boot must be specified
+    env_test.go:120: W5 task with boot{netbootPolicy:Unchanged} only (compat marker) -> OK
+    env_test.go:120: W6 Policy-created, hardware-less enrolled agent (target.agentID, no spec.agents) -> Workflow.tinkerbell.org "up-agent-noagents" is invalid: spec: Invalid value: tasks[].target.agentID must name an Agent in spec.agents
+    env_test.go:120: W7 Workflow-scoped agent with wireguard key                  -> OK
+    env_test.go:120: W8 boot on agentID target                                    -> Workflow.tinkerbell.org "up-boot-agent" is invalid: spec.tasks[0]: Invalid value: boot requires target.hardwareRef
+    env_test.go:120: W9 duplicate task names                                      -> Workflow.tinkerbell.org "up-dupname" is invalid: spec.tasks[1]: Duplicate value: {"name":"a"}
+    env_test.go:120: W10 task name 'Install OS' (template task name)              -> Workflow.tinkerbell.org "up-badname" is invalid: spec.tasks[0].name: Invalid value: "Install OS": spec.tasks[0].name in body should match '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+    env_test.go:120: W11 target with both agentID and hardwareRef (fork per-task shape) -> Workflow.tinkerbell.org "up-agentid-hw" is invalid: [spec: Invalid value: tasks[].target.agentID must name an Agent in spec.agents, spec.tasks[0].target: Invalid value: exactly one of hardwareRef or agentID must be specified]
+    env_test.go:120: W12 timeoutSeconds 0 (fork: zero means none)                 -> Workflow.tinkerbell.org "up-notask" is invalid: spec.timeoutSeconds: Invalid value: 0: spec.timeoutSeconds in body should be greater than or equal to 1
+    env_test.go:120: W13 empty spec (compat Workflow without hardware)            -> OK
+    env_test.go:120: W14 33 tasks (MaxItems 32)                                   -> Workflow.tinkerbell.org "up-33" is invalid: [spec.tasks: Too many: 33: must have at most 32 items, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+    env_test.go:120: S1 fork-shaped status write (metadata/renderedTasks/conditions[time]) -> Workflow.tinkerbell.org "up-ok" is invalid: [status.conditions[0].lastTransitionTime: Required value, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+    env_test.go:120:    status now: null
+    env_test.go:120: S2 upstream condition without lastTransitionTime             -> Workflow.tinkerbell.org "up-ok" is invalid: [status.conditions[0].lastTransitionTime: Required value, <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+    env_test.go:120: S3 upstream-shaped status                                    -> OK
+    env_test.go:120: S4 condition with empty reason                               -> Workflow.tinkerbell.org "up-ok" is invalid: status.conditions[0].reason: Invalid value: "": conditions[0].reason in body should be at least 1 chars long
+    env_test.go:120: S5 task state 'Timeout' (not in enum)                        -> Workflow.tinkerbell.org "up-ok" is invalid: [status.tasks[0].state: Unsupported value: "Timeout": supported values: "Pending", "Preparing", "WaitingForAgent", "Running", "Finishing", "Succeeded", "Failed", <nil>: Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation]
+    env_test.go:120: S6 duplicate action names in status                          -> Workflow.tinkerbell.org "up-ok" is invalid: status.tasks[0].actions[1]: Duplicate value: {"name":"a"}
+    env_test.go:120: S7 status action with non-absolute command (is Task pattern enforced in status?) -> Workflow.tinkerbell.org "up-ok" is invalid: status.tasks[0].actions[0].command: Invalid value: "sh": tasks[0].actions[0].command in body should match '^(/[^/ ]*)+$'
+    env_test.go:120: S8 status task named for a template task ('Install OS', not in spec) -> OK
+    env_test.go:120: I1 change spec.timeoutSeconds                                -> Workflow.tinkerbell.org "up-ok" is invalid: spec: Invalid value: spec can't change after the Workflow is created; create a new Workflow instead
+    env_test.go:120: I2 add tinkerbell.org/disabled annotation                    -> OK
+    env_test.go:120: I3 remove annotation                                         -> OK
+    env_test.go:120: I4 change spec.vars                                          -> Workflow.tinkerbell.org "up-ok" is invalid: spec: Invalid value: spec can't change after the Workflow is created; create a new Workflow instead
+    env_test.go:120: T1 upstream Task                                             -> OK
+    env_test.go:120: T2 command 'sh' (PATH lookup, fork allows ^\S+$)             -> Task.tinkerbell.org "t-sh" is invalid: spec.actions[0].command: Invalid value: "sh": spec.actions[0].command in body should match '^(/[^/ ]*)+$'
+    env_test.go:120: T3 templated command with spaces                             -> Task.tinkerbell.org "t-tpl" is invalid: spec.actions[0].command: Invalid value: "/bin/{{ .workflow.spec.vars.sh }}": spec.actions[0].command in body should match '^(/[^/ ]*)+$'
+    env_test.go:120: T4 templated command without spaces/slash                    -> Task.tinkerbell.org "t-tpl2" is invalid: spec.actions[0].command: Invalid value: "{{.x}}": spec.actions[0].command in body should match '^(/[^/ ]*)+$'
+    env_test.go:120: T5 duplicate action names                                    -> Task.tinkerbell.org "t-dup" is invalid: spec.actions[1]: Duplicate value: {"name":"a"}
+    env_test.go:120: T6 empty action name                                         -> Task.tinkerbell.org "t-noname" is invalid: spec.actions[0].name: Invalid value: "": spec.actions[0].name in body should be at least 1 chars long
+    env_test.go:120: T7 Task reference with namespace (pruned silently?)          -> OK
+    env_test.go:120:    T7 stored: {"actions":[{"image":"x","name":"a"}],"references":{"c":{"name":"n","resource":"configmaps","version":"v1"}}}
+    env_test.go:120: T8 timeoutSeconds 0 (fork: 0 = none)                         -> Task.tinkerbell.org "t-retries0" is invalid: spec.actions[0].timeoutSeconds: Invalid value: 0: spec.actions[0].timeoutSeconds in body should be greater than or equal to 1
+    env_test.go:120: T9 empty actions list                                        -> OK
+    env_test.go:120: T10 action name with space                                   -> OK
+    env_test.go:120: P1 fork-shaped Policy (spec.rules...) - accepted+pruned?     -> OK
+    env_test.go:120:    P1 stored: {}
+    env_test.go:120: P2 upstream Policy with fork-style pattern paths             -> OK
+    env_test.go:120: P3 attributesPattern not an object                           -> Policy.tinkerbell.org "p-badpat" is invalid: spec.workflowAutoCreation.rules[0].attributesPattern: Invalid value: "array": spec.workflowAutoCreation.rules[0].attributesPattern in body must be of type object: "array"
+    env_test.go:120: P4 empty attributesPattern + no tasks                        -> OK
+    env_test.go:120: P5 reference access rule                                     -> OK
+    env_test.go:120: P6 reference access rule with empty match (MinProperties)    -> Policy.tinkerbell.org "p-ra-empty" is invalid: [spec.referenceAccess.rules[0].source.match: Invalid value: 0: spec.referenceAccess.rules[0].source.match in body should have at least 1 properties, spec.referenceAccess.rules[0].reference.match: Invalid value: 0: spec.referenceAccess.rules[0].reference.match in body should have at least 1 properties]
+    env_test.go:120: P7 config.namespace (fork deprecated field) stored?          -> OK
+    env_test.go:120:    P7 stored: {"workflowAutoCreation":{"rules":[{"attributesPattern":{"a":["b"]},"config":{"tasks":[{"name":"t","taskRef":{"name":"t"}}]},"name":"r"}]}}
+    env_test.go:120: P8 rule name 'Rule_1'                                        -> Policy.tinkerbell.org "p-name" is invalid: spec.workflowAutoCreation.rules[0].name: Invalid value: "Rule_1": spec.workflowAutoCreation.rules[0].name in body should match '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+--- PASS: TestUpstreamCRD (5.83s)
+PASS
+ok  	github.com/tinkerbell/tinkerbell/scratchtest	47.738s

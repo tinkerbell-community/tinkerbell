@@ -1,0 +1,56 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+)
+
+func main() {
+	env := &envtest.Environment{CRDDirectoryPaths: []string{os.Args[1]}, ErrorIfCRDPathMissing: true}
+	cfg, err := env.Start()
+	if err != nil {
+		fmt.Println("START FAILED", err)
+		os.Exit(2)
+	}
+	defer env.Stop()
+	gvr := schema.GroupVersionResource{Group: "tinkerbell.org", Version: "v1alpha2", Resource: "hardware"}
+	dyn := dynamic.NewForConfigOrDie(cfg).Resource(gvr).Namespace("default")
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "tinkerbell.org/v1alpha2", "kind": "Hardware", "metadata": map[string]any{"name": "s1"}, "spec": map[string]any{}}}
+	if _, err := dyn.Create(context.Background(), u, metav1.CreateOptions{}); err != nil {
+		fmt.Println("create", err)
+		return
+	}
+	cases := map[string]string{
+		"fork-conditions-PowerState-On": `[{"type":"PowerState","status":"On","message":"","lastUpdateTime":"2026-12-01T00:00:00Z","observedGeneration":1}]`,
+		"fork-conditions-Contactable-True-noReason": `[{"type":"Contactable","status":"True","lastUpdateTime":"2026-12-01T00:00:00Z"}]`,
+		"metav1-conditions-ok": `[{"type":"Contactable","status":"True","reason":"Reachable","lastTransitionTime":"2026-12-01T00:00:00Z","message":""}]`,
+		"metav1-PowerState-On-as-reason": `[{"type":"PoweredOn","status":"True","reason":"On","lastTransitionTime":"2026-12-01T00:00:00Z"}]`,
+		"duplicate-type": `[{"type":"Contactable","status":"True","reason":"A","lastTransitionTime":"2026-12-01T00:00:00Z"},{"type":"Contactable","status":"False","reason":"B","lastTransitionTime":"2026-12-01T00:00:00Z"}]`,
+		"healthy-lower-reason": `[{"type":"Healthy","status":"False","reason":"critical component","lastTransitionTime":"2026-12-01T00:00:00Z"}]`,
+	}
+	for name, conds := range cases {
+		var cs []any
+		_ = json.Unmarshal([]byte(conds), &cs)
+		cur, _ := dyn.Get(context.Background(), "s1", metav1.GetOptions{})
+		cur.Object["status"] = map[string]any{"conditions": cs}
+		_, err := dyn.UpdateStatus(context.Background(), cur, metav1.UpdateOptions{})
+		if err != nil {
+			fmt.Printf("%-45s REJECTED: %v\n", name, err)
+		} else {
+			fmt.Printf("%-45s accepted\n", name)
+		}
+	}
+	// attributes
+	cur, _ := dyn.Get(context.Background(), "s1", metav1.GetOptions{})
+	cur.Object["status"] = map[string]any{"attributes": map[string]any{"outOfBand": map[string]any{"cpu": map[string]any{"totalCores": 64, "sockets": []any{map[string]any{"slot": "CPU1", "clockSpeedMHz": 2400}}}, "memory": map[string]any{"totalBytes": 137438953472}}}}
+	_, err = dyn.UpdateStatus(context.Background(), cur, metav1.UpdateOptions{})
+	fmt.Println("attributes update:", err)
+}

@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h08-dhcpv6-preferred-gt-default-valid"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:08":{"dhcp":{"ipv6":{"preferredLifetimeSeconds":900000}}}}}}

@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h15-storage-short-name"},"spec":{"storageDevices":[{"name":"sda"}]}}

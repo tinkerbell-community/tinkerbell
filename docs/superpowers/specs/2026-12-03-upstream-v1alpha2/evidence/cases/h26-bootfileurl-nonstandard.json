@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h26-bootfileurl-nonstandard"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:26":{"netboot":{"ipv6":{"bootFileURL":"tftp://[2001:db8::1]/bootx64.efi"}}}}}}

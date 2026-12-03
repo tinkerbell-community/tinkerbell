@@ -1,0 +1,34 @@
+package scratchtest
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestMaxOps(t *testing.T) {
+	x := startEnv(t, upCRDs()...)
+	var ops []any
+	for i := 0; i < 32; i++ {
+		ops = append(ops, map[string]any{"virtualMedia": map[string]any{"kind": "CD", "state": "Inserted", "url": "https://e.com/x.iso"}, "timeoutSeconds": 5})
+	}
+	var tasks []any
+	for i := 0; i < 32; i++ {
+		tasks = append(tasks, map[string]any{"name": fmt.Sprintf("t%d", i), "target": map[string]any{"hardwareRef": map[string]any{"name": "h"}},
+			"boot": map[string]any{"method": "CustomBoot", "customBoot": map[string]any{"preOperations": ops, "postOperations": ops}}})
+	}
+	_, err := x.create(gvrWF, obj("Workflow", "maxops", map[string]any{"tasks": tasks}, nil))
+	x.log("32 tasks x (32 pre + 32 post) ops -> %s", short(err))
+	// fork-valued ops translated: power On etc.
+	_, err = x.create(gvrWF, obj("Workflow", "ops2", map[string]any{"tasks": []any{map[string]any{"name": "t", "target": map[string]any{"hardwareRef": map[string]any{"name": "h"}},
+		"boot": map[string]any{"method": "CustomBoot", "customBoot": map[string]any{"preOperations": []any{map[string]any{"power": "Off", "timeoutSeconds": 30}, map[string]any{"bootDevice": map[string]any{"name": "PXE", "override": "Once", "mode": "UEFI"}}}}}}}}, nil))
+	x.log("customBoot ops -> %s", short(err))
+	_, err = x.create(gvrWF, obj("Workflow", "ops3", map[string]any{"tasks": []any{map[string]any{"name": "t", "target": map[string]any{"hardwareRef": map[string]any{"name": "h"}},
+		"boot": map[string]any{"method": "ISOBoot", "isoBoot": map[string]any{"url": "https://x/{{ .hardware.spec.agentID }}.iso"}}}}}, nil))
+	x.log("isoBoot with templated url (format uri) -> %s", short(err))
+	_, err = x.create(gvrWF, obj("Workflow", "ops4", map[string]any{"tasks": []any{map[string]any{"name": "t", "target": map[string]any{"hardwareRef": map[string]any{"name": "h"}},
+		"boot": map[string]any{"method": "ISOBoot", "isoBoot": map[string]any{"url": "https://x/a.iso"}}, "taskRef": map[string]any{"name": "t"}}}}, nil))
+	x.log("isoBoot plain -> %s", short(err))
+	_, err = x.create(gvrWF, obj("Workflow", "ops5", map[string]any{"tasks": []any{map[string]any{"name": "t", "target": map[string]any{"hardwareRef": map[string]any{"name": "h"}},
+		"boot": map[string]any{"method": "CustomBoot", "customBoot": map[string]any{"preOperations": []any{map[string]any{"virtualMedia": map[string]any{"kind": "CD", "state": "Inserted", "url": "{{ .x }}"}}}}}}}}, nil))
+	x.log("customBoot virtualMedia url templated -> %s", short(err))
+}

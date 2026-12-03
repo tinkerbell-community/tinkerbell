@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h30-leasetime-0"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:30":{"dhcp":{"ipv4":{"leaseTimeSeconds":0}}}}}}

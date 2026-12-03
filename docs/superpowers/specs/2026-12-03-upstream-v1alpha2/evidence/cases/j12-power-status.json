@@ -1,0 +1,1 @@
+{"apiVersion":"bmc.tinkerbell.org/v1alpha2","kind":"Job","metadata":{"name":"j12-power-status"},"spec":{"hardwareRef":{"name":"h01"},"operations":[{"power":"Status"}]}}

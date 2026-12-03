@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h11-rpi-serial-upper"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:11":{"netboot":{"rpi":{"serialNumber":"ABCD1234"}}}}}}

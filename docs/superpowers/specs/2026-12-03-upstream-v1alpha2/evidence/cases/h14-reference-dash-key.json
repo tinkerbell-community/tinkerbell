@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h14-reference-dash-key"},"spec":{"references":{"my-ref":{"name":"x","resource":"secrets","version":"v1"}}}}

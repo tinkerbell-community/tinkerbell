@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h35-ssh-keys-fork-instance"},"spec":{"instance":{"sshKeys":["ssh-ed25519 AAAA x"]}}}

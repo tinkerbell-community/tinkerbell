@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h18-bmc-fork-shape-raw"},"spec":{"bmc":{"bootMode":"UEFI","connection":{"host":"10.0.0.5","port":623,"insecureTLS":true,"credentialsRef":{"name":"c","namespace":"default"}}}}}

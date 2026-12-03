@@ -1,0 +1,170 @@
+package scratchtest
+
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+func upCRDs() []string {
+	b := scr + "/wt-up/crd/bases/v1alpha2/"
+	return []string{b + "tinkerbell.org_workflows.yaml", b + "tinkerbell.org_tasks.yaml", b + "tinkerbell.org_policies.yaml"}
+}
+
+func TestUpstreamCRD(t *testing.T) {
+	x := startEnv(t, upCRDs()...)
+	rep := func(label string, err error) { x.log("%-60s -> %s", label, short(err)) }
+
+	// ---- Workflows the fork runtime / CAPT write today (fork shape)
+	_, err := x.create(gvrWF, obj("Workflow", "fork-native", jv(`{
+	  "globals":{"templateMap":{"device_1":"agent1","machine_name":"m"}},
+	  "references":{"cm":{"name":"x","namespace":"tink","resource":"configmaps","version":"v1"}},
+	  "vars":{"a":"b"},
+	  "tasks":[{"agentID":"agent1","taskRef":{"name":"t1","namespace":"tink"},
+	    "hardware":{"hardwareRef":{"name":"hw1","namespace":"tink"},"bootOptions":{"toggleNetboot":true,"bootMode":"netboot"}}}]}`), nil))
+	rep("W1 fork-native Workflow (CAPT task path, fork shape)", err)
+
+	_, err = x.create(gvrWF, obj("Workflow", "fork-compat", jv(`{
+	  "globals":{"templateMap":{"device_1":"agent1"}},
+	  "tasks":[{"hardware":{"hardwareRef":{"name":"hw1","namespace":"default"},"bootOptions":{"toggleNetboot":true}}}]}`),
+		map[string]any{"tinkerbell.org/v1alpha1-template": "tpl"}))
+	rep("W2 fork compat-mode Workflow (conversion output)", err)
+
+	// ---- Upstream-shaped equivalents
+	_, err = x.create(gvrWF, obj("Workflow", "up-ok", jv(`{
+	  "references":{"cm":{"name":"x","resource":"configmaps","version":"v1"}},
+	  "vars":{"a":"b","device_1":"agent1"},
+	  "timeoutSeconds":600,
+	  "tasks":[{"name":"install","target":{"hardwareRef":{"name":"hw1"}},"taskRef":{"name":"t1"},
+	    "boot":{"method":"Netboot","netbootPolicy":"EnabledDuringTask"}}]}`), nil))
+	rep("W3 upstream-shaped CAPT-like Workflow", err)
+
+	// compat-mode equivalent without boot: only hardwareRef
+	_, err = x.create(gvrWF, obj("Workflow", "up-hwonly", jv(`{"tasks":[{"name":"t","target":{"hardwareRef":{"name":"hw1"}}}]}`), nil))
+	rep("W4 task with neither taskRef nor boot", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-noop-boot", jv(`{"tasks":[{"name":"t","target":{"hardwareRef":{"name":"hw1"}},"boot":{"netbootPolicy":"Unchanged"}}]}`), nil))
+	rep("W5 task with boot{netbootPolicy:Unchanged} only (compat marker)", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-agent-noagents", jv(`{"tasks":[{"name":"t","target":{"agentID":"agent1"},"taskRef":{"name":"t1"}}]}`), nil))
+	rep("W6 Policy-created, hardware-less enrolled agent (target.agentID, no spec.agents)", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-agent-ok", jv(`{"agents":[{"id":"agent1","authentication":{"wireguard":{"publicKey":"q4Hc8Q2rG0b1m9q2Wc7gB2sGq0bR3iX9Uo8nKp1vT0E="}}}],"tasks":[{"name":"t","target":{"agentID":"agent1"},"taskRef":{"name":"t1"}}]}`), nil))
+	rep("W7 Workflow-scoped agent with wireguard key", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-boot-agent", jv(`{"agents":[{"id":"agent1","authentication":{"wireguard":{"publicKey":"q4Hc8Q2rG0b1m9q2Wc7gB2sGq0bR3iX9Uo8nKp1vT0E="}}}],"tasks":[{"name":"t","target":{"agentID":"agent1"},"boot":{"method":"Netboot"}}]}`), nil))
+	rep("W8 boot on agentID target", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-dupname", jv(`{"tasks":[{"name":"a","target":{"hardwareRef":{"name":"h"}},"taskRef":{"name":"t"}},{"name":"a","target":{"hardwareRef":{"name":"h"}},"taskRef":{"name":"t"}}]}`), nil))
+	rep("W9 duplicate task names", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-badname", jv(`{"tasks":[{"name":"Install OS","target":{"hardwareRef":{"name":"h"}},"taskRef":{"name":"t"}}]}`), nil))
+	rep("W10 task name 'Install OS' (template task name)", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-agentid-hw", jv(`{"tasks":[{"name":"t","target":{"agentID":"a","hardwareRef":{"name":"h"}},"taskRef":{"name":"t"}}]}`), nil))
+	rep("W11 target with both agentID and hardwareRef (fork per-task shape)", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-notask", jv(`{"timeoutSeconds":0}`), nil))
+	rep("W12 timeoutSeconds 0 (fork: zero means none)", err)
+	_, err = x.create(gvrWF, obj("Workflow", "up-empty", jv(`{}`), nil))
+	rep("W13 empty spec (compat Workflow without hardware)", err)
+
+	// 33 tasks
+	var tasks []any
+	for i := 0; i < 33; i++ {
+		tasks = append(tasks, map[string]any{"name": "t" + string(rune('a'+i%26)) + string(rune('a'+i/26)), "target": map[string]any{"hardwareRef": map[string]any{"name": "h"}}, "taskRef": map[string]any{"name": "t"}})
+	}
+	_, err = x.create(gvrWF, obj("Workflow", "up-33", map[string]any{"tasks": tasks}, nil))
+	rep("W14 33 tasks (MaxItems 32)", err)
+
+	// ---- status writes on an upstream-valid object
+	g := x.get(gvrWF, "up-ok")
+	st := jv(`{"metadata":{"workflow":{"state":"Running"}},"globalTimeout":600,"renderedTasks":[{"name":"Install OS","taskMetadata":{"id":"01H","name":"Install OS","agentID":"agent1","state":"Running"},"actions":[{"name":"a1","image":"x","actionMetadata":{"id":"02H","name":"a1","state":"Running"}}]}],
+	  "conditions":[{"type":"TemplateRenderedSuccess","status":"True","reason":"Complete","message":"template rendered successfully","time":"2026-12-03T10:00:00Z"}]}`)
+	u := &unstructured.Unstructured{Object: g}
+	u.Object["status"] = st
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("S1 fork-shaped status write (metadata/renderedTasks/conditions[time])", err)
+	g = x.get(gvrWF, "up-ok")
+	x.log("   status now: %s", pj(g["status"]))
+
+	u = &unstructured.Unstructured{Object: x.get(gvrWF, "up-ok")}
+	u.Object["status"] = jv(`{"conditions":[{"type":"Succeeded","status":"Unknown","reason":"Running","message":"running"}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("S2 upstream condition without lastTransitionTime", err)
+	u = &unstructured.Unstructured{Object: x.get(gvrWF, "up-ok")}
+	u.Object["status"] = jv(`{"startTime":"2026-12-03T10:00:00Z","conditions":[{"type":"Succeeded","status":"Unknown","reason":"Running","message":"running","lastTransitionTime":"2026-12-03T10:00:00Z"}],
+	 "tasks":[{"name":"install","id":"01H","state":"Running","agentID":"agent1","actions":[{"name":"a1","image":"x","id":"02H","state":"Running"}]}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("S3 upstream-shaped status", err)
+	// bad: reason with space / reason empty
+	u = &unstructured.Unstructured{Object: x.get(gvrWF, "up-ok")}
+	u.Object["status"] = jv(`{"conditions":[{"type":"Succeeded","status":"False","reason":"","message":"x","lastTransitionTime":"2026-12-03T10:00:00Z"}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("S4 condition with empty reason", err)
+	u = &unstructured.Unstructured{Object: x.get(gvrWF, "up-ok")}
+	u.Object["status"] = jv(`{"tasks":[{"name":"install","state":"Timeout"}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("S5 task state 'Timeout' (not in enum)", err)
+	u = &unstructured.Unstructured{Object: x.get(gvrWF, "up-ok")}
+	u.Object["status"] = jv(`{"tasks":[{"name":"install","state":"Running","actions":[{"name":"a","image":"i","state":"Running"},{"name":"a","image":"i","state":"Pending"}]}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("S6 duplicate action names in status", err)
+	u = &unstructured.Unstructured{Object: x.get(gvrWF, "up-ok")}
+	u.Object["status"] = jv(`{"tasks":[{"name":"install","state":"Running","actions":[{"name":"a","image":"i","state":"Running","command":"sh"}]}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("S7 status action with non-absolute command (is Task pattern enforced in status?)", err)
+	u = &unstructured.Unstructured{Object: x.get(gvrWF, "up-ok")}
+	u.Object["status"] = jv(`{"tasks":[{"name":"Install OS","state":"Running"}]}`)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).UpdateStatus(x.ctx, u, metav1.UpdateOptions{})
+	rep("S8 status task named for a template task ('Install OS', not in spec)", err)
+
+	// ---- immutability / annotation
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "up-ok", types.MergePatchType, []byte(`{"spec":{"timeoutSeconds":700}}`), metav1.PatchOptions{})
+	rep("I1 change spec.timeoutSeconds", err)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "up-ok", types.MergePatchType, []byte(`{"metadata":{"annotations":{"tinkerbell.org/disabled":"hold"}}}`), metav1.PatchOptions{})
+	rep("I2 add tinkerbell.org/disabled annotation", err)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "up-ok", types.MergePatchType, []byte(`{"metadata":{"annotations":{"tinkerbell.org/disabled":null}}}`), metav1.PatchOptions{})
+	rep("I3 remove annotation", err)
+	_, err = x.dyn.Resource(gvrWF).Namespace(ns).Patch(x.ctx, "up-ok", types.MergePatchType, []byte(`{"spec":{"vars":{"a":"c"}}}`), metav1.PatchOptions{})
+	rep("I4 change spec.vars", err)
+
+	// ---- Tasks
+	_, err = x.create(gvrT, obj("Task", "t-ok", jv(`{"actions":[{"name":"a","image":"alpine","command":"/bin/sh","args":["-c","echo"],"retries":3,"timeoutSeconds":10,"namespaces":{"network":"host","pid":"host","mount":"host","ipc":"host"},"privilegedModeDisabled":false,"background":false}]}`), nil))
+	rep("T1 upstream Task", err)
+	_, err = x.create(gvrT, obj("Task", "t-sh", jv(`{"actions":[{"name":"a","image":"alpine","command":"sh"}]}`), nil))
+	rep("T2 command 'sh' (PATH lookup, fork allows ^\\S+$)", err)
+	_, err = x.create(gvrT, obj("Task", "t-tpl", jv(`{"actions":[{"name":"a","image":"alpine","command":"/bin/{{ .workflow.spec.vars.sh }}"}]}`), nil))
+	rep("T3 templated command with spaces", err)
+	_, err = x.create(gvrT, obj("Task", "t-tpl2", jv(`{"actions":[{"name":"a","image":"alpine","command":"{{.x}}"}]}`), nil))
+	rep("T4 templated command without spaces/slash", err)
+	_, err = x.create(gvrT, obj("Task", "t-dup", jv(`{"actions":[{"name":"a","image":"alpine"},{"name":"a","image":"alpine"}]}`), nil))
+	rep("T5 duplicate action names", err)
+	_, err = x.create(gvrT, obj("Task", "t-noname", jv(`{"actions":[{"name":"","image":"alpine"}]}`), nil))
+	rep("T6 empty action name", err)
+	_, err = x.create(gvrT, obj("Task", "t-ref-ns", jv(`{"actions":[{"name":"a","image":"x"}],"references":{"c":{"name":"n","namespace":"o","resource":"configmaps","version":"v1"}}}`), nil))
+	rep("T7 Task reference with namespace (pruned silently?)", err)
+	x.log("   T7 stored: %s", pj(x.get(gvrT, "t-ref-ns")["spec"]))
+	_, err = x.create(gvrT, obj("Task", "t-retries0", jv(`{"actions":[{"name":"a","image":"x","retries":0,"timeoutSeconds":0}]}`), nil))
+	rep("T8 timeoutSeconds 0 (fork: 0 = none)", err)
+	_, err = x.create(gvrT, obj("Task", "t-noactions", jv(`{"actions":[]}`), nil))
+	rep("T9 empty actions list", err)
+	_, err = x.create(gvrT, obj("Task", "t-ptpl", jv(`{"actions":[{"name":"a b","image":"x","volumes":["/a:/b"],"if":"{{ eq .hardware.spec.platform.arch \"x86_64\" }}"}]}`), nil))
+	rep("T10 action name with space", err)
+
+	// ---- Policies
+	_, err = x.create(gvrP, obj("Policy", "p-fork", jv(`{"rules":{"workflowAutoCreation":[{"rules":[{"networkInterfaces":{"mac":[{"wildcard":"*"}]}}],"config":{"addAttributes":true,"globals":{"templateMap":{"k":"v"}},"tasks":[{"taskRef":{"name":"t","namespace":"default"}}]}}]}}`), nil))
+	rep("P1 fork-shaped Policy (spec.rules...) - accepted+pruned?", err)
+	x.log("   P1 stored: %s", pj(x.get(gvrP, "p-fork")["spec"]))
+	_, err = x.create(gvrP, obj("Policy", "p-up", jv(`{"workflowAutoCreation":{"rules":[{"name":"r","priority":5,"attributesPattern":{"networkInterfaces":{"mac":[{"wildcard":"*"}]}},"config":{"addAttributes":true,"tasks":[{"name":"t","taskRef":{"name":"t"}}]}}]}}`), nil))
+	rep("P2 upstream Policy with fork-style pattern paths", err)
+	_, err = x.create(gvrP, obj("Policy", "p-badpat", jv(`{"workflowAutoCreation":{"rules":[{"name":"r","attributesPattern":[1],"config":{}}]}}`), nil))
+	rep("P3 attributesPattern not an object", err)
+	_, err = x.create(gvrP, obj("Policy", "p-emptypat", jv(`{"workflowAutoCreation":{"rules":[{"name":"r","attributesPattern":{},"config":{"tasks":[]}}]}}`), nil))
+	rep("P4 empty attributesPattern + no tasks", err)
+	_, err = x.create(gvrP, obj("Policy", "p-ra", jv(`{"referenceAccess":{"rules":[{"name":"a","effect":"Allow","source":{"kind":"Task","match":{"namePattern":["x"]}},"reference":{"version":"v1","resource":"secrets","match":{"labelSelector":{}}}}]}}`), nil))
+	rep("P5 reference access rule", err)
+	_, err = x.create(gvrP, obj("Policy", "p-ra-empty", jv(`{"referenceAccess":{"rules":[{"name":"a","effect":"Allow","source":{"kind":"Task","match":{}},"reference":{"version":"v1","resource":"secrets","match":{}}}]}}`), nil))
+	rep("P6 reference access rule with empty match (MinProperties)", err)
+	_, err = x.create(gvrP, obj("Policy", "p-ns", jv(`{"workflowAutoCreation":{"rules":[{"name":"r","attributesPattern":{"a":["b"]},"config":{"tasks":[{"name":"t","taskRef":{"name":"t"}}],"namespace":"other"}}]}}`), nil))
+	rep("P7 config.namespace (fork deprecated field) stored?", err)
+	x.log("   P7 stored: %s", pj(x.get(gvrP, "p-ns")["spec"]))
+	_, err = x.create(gvrP, obj("Policy", "p-name", jv(`{"workflowAutoCreation":{"rules":[{"name":"Rule_1","attributesPattern":{"a":["b"]},"config":{}}]}}`), nil))
+	rep("P8 rule name 'Rule_1'", err)
+
+	_ = metav1.Now
+}

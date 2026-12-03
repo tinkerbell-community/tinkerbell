@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h32-mac-upper"},"spec":{"networkInterfaces":{"AA:BB:CC:DD:EE:32":{}}}}

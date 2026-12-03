@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h09-arch-x86"},"spec":{"platform":{"arch":"x86"}}}

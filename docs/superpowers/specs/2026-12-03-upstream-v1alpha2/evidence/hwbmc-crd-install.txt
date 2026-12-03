@@ -1,0 +1,8 @@
+crds-head/128          CRDs installed and established OK 
+crds-head/256          CRDs installed and established OK 
+crds-head/512          CRDs installed and established OK 
+crds-head/1024         CRDs installed and established OK 
+crds-head/4096         CRD INSTALL / START FAILED: unable to install CRDs onto control plane: unable to create CRD instances: unable to create CRD "hardware.tinkerbell.org": CustomResourceDefinition.apiextensions.k8s.io "hardware.tinkerbell.org" is invalid: [spec.validation.openAPIV3Schema.properties[spec].properties[networkInterfaces].additionalProperties.properties[ipam].x-kubernetes-validations[0].rule: Forbidden: es 
+crds-fk                CRDs installed and established OK 
+crds-up                CRDs installed and established OK 
+crds-combined          CRDs installed and established OK 

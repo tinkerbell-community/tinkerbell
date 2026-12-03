@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h28-ipv6-prefix-0"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:28":{"ipam":{"ipv6":{"address":"2001:db8:1::10","prefix":0}}}}}}

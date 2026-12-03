@@ -1,0 +1,1 @@
+{"apiVersion":"tinkerbell.org/v1alpha2","kind":"Hardware","metadata":{"name":"h23-tftp-only"},"spec":{"networkInterfaces":{"aa:bb:cc:dd:ee:23":{"netboot":{"ipv4":{"tftpServerName":"10.0.0.2"}}}}}}
