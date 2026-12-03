@@ -14,13 +14,13 @@ When an Agent connects to the Tink Server:
 1. Check if there is a Hardware object with the `spec.agentID` that matches the Agent ID.
 1. If no workflow exists for the Agent, and auto enrollment is enabled and no Hardware object exists or `Hardware.spec.auto.enrollmentEnabled=true`, Tink server:
    1. Iterates through the WorkflowRuleSets and checks for a rule that matches the Agent's attributes. If a Hardware object exists, only WorkflowRuleSets in its namespace are considered; with auto discovery, that is the auto discovery namespace.
-   1. Creates a Workflow for the Agent based on the matched WorkflowRuleSet.
+   1. Creates a Workflow for the Agent based on the matched WorkflowRuleSet. See [Choosing between matching WorkflowRuleSets](#choosing-between-matching-workflowrulesets) for which one is used when several match.
 1. The Tink Controller reconciles the new Workflow, and the Agent receives the first Workflow Action on its next poll.
 1. The Agent executes the Workflow Actions.
 
 > [!NOTE]  
 > As Auto Enrollment requires the Tink Agent to connect to the Tink Server and the expectation is that no Hardware object exists, it is generally required that the `--dhcp-mode-v4` CLI flag or the `TINKERBELL_DHCP_MODE_V4` environment variable be set to `auto-proxy`.
-> `auto-proxy` mode will get a Machine into HookOS and running the Tink Agent without needing a pre-existing Hardware object. See the [DHCP Boot Modes documentation](./DHCP_BOOT_MODES.md) for more details on the `auto-proxy` mode.
+> `auto-proxy` mode will get a Machine into the OSIE (CaptainOS or HookOS) and running the Tink Agent without needing a pre-existing Hardware object. See the [DHCP Boot Modes documentation](./DHCP_BOOT_MODES.md) for more details on the `auto-proxy` mode.
 
 > [!Note]
 > To create a Workflow object in Kubernetes using the Agent ID, we must follow the Kubernetes naming conventions. This means that the Workflow object name might be modified to fit the requirements, such as replacing invalid characters or truncating the name if it exceeds the maximum length. If the Agent ID is a MAC address, colon characters (`:`) will be replaced with dashes (`-`) to ensure the name is valid.
@@ -81,6 +81,15 @@ spec:
     - **agentValue [string]**: A value used in the referenced Template for the `Task[].worker` value. For example: "`device_id`" or "`worker_id`".
     - **kvs [map]**: Key-value pairs usable in the referenced Template.
     - **ref [string]**: The name of a Template object used in the created Workflow.
+
+### Choosing between matching WorkflowRuleSets
+
+When more than one WorkflowRuleSet matches an Agent, Tink Server uses the one with the most rules that match the Agent's attributes.
+If several WorkflowRuleSets match the same number of rules, the first one in alphabetical order of namespace, then name, is used.
+
+This makes a catch-all WorkflowRuleSet possible. For example, given a WorkflowRuleSet named `server` with a rule that matches the MAC addresses of a set of servers, and a WorkflowRuleSet named `zzz-default` in the same namespace with a rule that matches any MAC address, each matches one rule for those servers, so `server` is used for them and `zzz-default` for every other Agent.
+
+The `workflowAutoCreation` rules of v1alpha2 Policies take part in the same choice. Tink Server evaluates the WorkflowRuleSets first and the Policies after them, each in namespace and name order, and a later one replaces the current choice only when it matches more rules. A WorkflowRuleSet that the Tink Controller has translated to a Policy is evaluated as that Policy, not twice. See the [v1alpha2 migration](v1alpha2/MIGRATION.md).
 
 ## How to discover Agent attributes
 

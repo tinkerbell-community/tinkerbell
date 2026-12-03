@@ -86,7 +86,9 @@ func (b *Backend) BMCConnection(ctx context.Context, hw *v1alpha2.Hardware) (*bm
 	if err != nil {
 		return nil, err
 	}
-	conn, err := conversion.MachineConnectionToV1Alpha2(machine.Spec.Connection)
+	// A Secret reference without a namespace refers to a Secret in the
+	// Machine's namespace. Hardware's own spec.bmc.connection always names one.
+	conn, err := conversion.MachineConnectionToV1Alpha2InNamespace(machine.Spec.Connection, machine.Namespace)
 	if err != nil {
 		return nil, fmt.Errorf("bmc machine %s/%s: %w", machine.Namespace, machine.Name, err)
 	}

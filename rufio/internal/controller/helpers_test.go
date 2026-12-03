@@ -17,11 +17,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/serializer"
-	k8stesting "k8s.io/client-go/testing"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // This source file is currently a bucket of stuff. If it grows too big, consider breaking it
@@ -46,79 +42,52 @@ func newScheme() *runtime.Scheme {
 }
 
 // newClientBuilder creates a fake kube client builder loaded with Rufio's and Kubernetes'
-// corev1 schemes. It uses a basic ObjectTracker to avoid managed fields issues with
-// controller-runtime v0.22+.
+// corev1 schemes, with a status subresource for each kind Rufio writes the status of, so status
+// patches behave as they do against an API server.
 func newClientBuilder() *fake.ClientBuilder {
-	scheme := newScheme()
-
-	ensureTypeMeta := func(obj client.Object) {
-		if obj != nil {
-			gvks, _, _ := scheme.ObjectKinds(obj)
-			if len(gvks) > 0 {
-				obj.GetObjectKind().SetGroupVersionKind(gvks[0])
-			}
-		}
-	}
-
-	// Use a basic ObjectTracker that does NOT do managed fields tracking.
-	// controller-runtime v0.22+ uses FieldManagedObjectTracker by default which causes issues
-	// with MergeFrom patches when TypeMeta is not properly set.
-	// Note: WithObjectTracker is incompatible with WithStatusSubresource, so tests using
-	// newClientBuilder() must NOT chain WithStatusSubresource. Tests that need WithStatusSubresource
-	// (like those in tink/controller/internal/workflow) should create their own fake client builder.
-	codecs := serializer.NewCodecFactory(scheme)
-	tracker := k8stesting.NewObjectTracker(scheme, codecs.UniversalDecoder())
-
 	return fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjectTracker(tracker).
+		WithScheme(newScheme()).
+		WithStatusSubresource(&bmc.Job{}, &bmc.Machine{}, &bmc.Task{}, &bmcv2.Job{}, &v1alpha2.Hardware{}).
 		WithIndex(&v1alpha2.Hardware{}, controller.HardwareBMCRefIndexKey, controller.HardwareBMCRefIndexFunc).
 		WithIndex(&v1alpha2.Hardware{}, controller.HardwareMachineIndexKey, controller.HardwareMachineIndexFunc).
-		WithIndex(&bmc.Task{}, ".metadata.controller", controller.TaskOwnerIndexFunc).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				err := c.Get(ctx, key, obj, opts...)
-				ensureTypeMeta(obj)
-				return err
-			},
-			SubResourceGet: func(ctx context.Context, c client.Client, subResource string, obj client.Object, subResourceObj client.Object, opts ...client.SubResourceGetOption) error {
-				err := c.SubResource(subResource).Get(ctx, obj, subResourceObj, opts...)
-				ensureTypeMeta(obj)
-				ensureTypeMeta(subResourceObj)
-				return err
-			},
-			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-				ensureTypeMeta(obj)
-				return c.Update(ctx, obj, opts...)
-			},
-			// SubResourcePatch and SubResourceUpdate use direct Update since we're using a basic
-			// ObjectTracker without status subresource support. As a result, the patch parameter
-			// provided to SubResourcePatch is intentionally ignored and a full update is performed
-			// instead; tests relying on real patch semantics should not use this helper.
-			SubResourcePatch: func(ctx context.Context, c client.Client, _ string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				ensureTypeMeta(obj)
-				return c.Update(ctx, obj)
-			},
-			SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, obj client.Object, _ ...client.SubResourceUpdateOption) error {
-				ensureTypeMeta(obj)
-				return c.Update(ctx, obj)
-			},
-		})
+		WithIndex(&bmc.Task{}, ".metadata.controller", controller.TaskOwnerIndexFunc)
 }
 
 type testProvider struct {
-	PName                 string
-	Proto                 string
-	Powerstate            string
-	PowerSetOK            bool
-	BootdeviceOK          bool
-	VirtualMediaOK        bool
-	ErrOpen               error
-	ErrClose              error
-	ErrPowerStateGet      error
-	ErrPowerStateSet      error
-	ErrBootDeviceSet      error
-	ErrVirtualMediaInsert error
+	PName                          string
+	Proto                          string
+	Powerstate                     string
+	PowerSetOK                     bool
+	BootdeviceOK                   bool
+	VirtualMediaOK                 bool
+	SecureBootEnabled              bool
+	ErrOpen                        error
+	ErrClose                       error
+	ErrPowerStateGet               error
+	ErrPowerStateSet               error
+	ErrBootDeviceSet               error
+	ErrVirtualMediaInsert          error
+	ErrSetSecureBoot               error
+	ErrResetSecureBootKeys         error
+	ErrResetSecureBootDatabaseKeys error
+	ErrImportSecureBootCertificate error
+	ErrAllowCustomSecureBootKeys   error
+
+	// AllowCustomSecureBootKeysCalledWith records the value passed to the last
+	// AllowCustomSecureBootKeys call, or nil if it wasn't called.
+	AllowCustomSecureBootKeysCalledWith *bool
+
+	// ResetSecureBootKeysCalledWith records the resetType passed to the last
+	// ResetSecureBootKeys call, so tests can assert it was forwarded correctly.
+	ResetSecureBootKeysCalledWith string
+
+	// ResetSecureBootDatabaseKeysCalledWith records the database/resetType passed
+	// to the last ResetSecureBootDatabaseKeys call.
+	ResetSecureBootDatabaseKeysCalledWith [2]string
+
+	// ImportSecureBootCertificateCalledWith records the database/certificatePEM
+	// passed to the last ImportSecureBootCertificate call.
+	ImportSecureBootCertificateCalledWith [2]string
 
 	// InventoryDevice and ErrInventory control the Inventory() implementation
 	// below, used to test BMC inventory collection without a live BMC or a
@@ -212,6 +181,11 @@ func (t *testProvider) Features() registrar.Features {
 		providers.FeatureSetHTTPBootURI,
 		providers.FeatureSetNetworkBootEnabled,
 		providers.FeatureSetHTTPBootTLSMode,
+		providers.FeatureSetSecureBoot,
+		providers.FeatureResetSecureBootKeys,
+		providers.FeatureResetSecureBootDatabaseKeys,
+		providers.FeatureImportSecureBootCertificate,
+		providers.FeatureAllowCustomSecureBootKeys,
 	}
 }
 
@@ -291,6 +265,33 @@ func fmtBoolPtr(b *bool) string {
 		return "nil"
 	}
 	return fmt.Sprint(*b)
+}
+
+func (t *testProvider) SetSecureBoot(_ context.Context, enable bool) error {
+	if t.ErrSetSecureBoot == nil {
+		t.SecureBootEnabled = enable
+	}
+	return t.ErrSetSecureBoot
+}
+
+func (t *testProvider) AllowCustomSecureBootKeys(_ context.Context, enable bool) (rebootRequired bool, err error) {
+	t.AllowCustomSecureBootKeysCalledWith = &enable
+	return false, t.ErrAllowCustomSecureBootKeys
+}
+
+func (t *testProvider) ResetSecureBootKeys(_ context.Context, resetType bmclibbmc.ResetSecureBootKeysType) error {
+	t.ResetSecureBootKeysCalledWith = string(resetType)
+	return t.ErrResetSecureBootKeys
+}
+
+func (t *testProvider) ResetSecureBootDatabaseKeys(_ context.Context, database bmclibbmc.SecureBootDatabase, resetType bmclibbmc.ResetSecureBootDatabaseKeysType) error {
+	t.ResetSecureBootDatabaseKeysCalledWith = [2]string{string(database), string(resetType)}
+	return t.ErrResetSecureBootDatabaseKeys
+}
+
+func (t *testProvider) ImportSecureBootCertificate(_ context.Context, database bmclibbmc.SecureBootDatabase, certificatePEM string) error {
+	t.ImportSecureBootCertificateCalledWith = [2]string{string(database), certificatePEM}
+	return t.ErrImportSecureBootCertificate
 }
 
 // newMockBMCClientFactoryFunc returns a new BMCClientFactoryFunc.

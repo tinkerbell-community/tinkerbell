@@ -74,6 +74,7 @@ type WorkflowSpec struct {
 	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`
 
 	// Tasks that are run as part of the Workflow.
+	// +kubebuilder:validation:MaxItems=32
 	Tasks []WorkflowTask `json:"tasks,omitempty"`
 
 	// Vars are custom variables that can be filled with arbitrary key-value pairs.
@@ -165,10 +166,12 @@ type BootOptions struct {
 type Customboot struct {
 	// PreOperations are the BMC operations that will be run before any Task Actions.
 	// In most cases these operations should get a machine into a state where a Tink Agent is running.
+	// +kubebuilder:validation:MaxItems=32
 	PreOperations []bmc.Operations `json:"preOperations,omitempty"`
 	// PostOperations are the BMC operations that will be run after all Task Actions have completed.
 	// In most cases these operations should get a machine into a state where it can be powered off or rebooted and remove any mounted virtual media.
 	// These operations will be run only if all the associated Task Actions complete successfully.
+	// +kubebuilder:validation:MaxItems=32
 	PostOperations []bmc.Operations `json:"postOperations,omitempty"`
 }
 

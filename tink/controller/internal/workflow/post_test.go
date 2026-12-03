@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/cenkalti/backoff/v5"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
@@ -167,6 +166,8 @@ func TestPostActions(t *testing.T) {
 					},
 				},
 			},
+			// A fresh Workflow's first reconcile only cleans up any leftover Job; creation
+			// happens on the next one.
 			wantWorkflow: &v1alpha1.Workflow{
 				Status: v1alpha1.WorkflowStatus{
 					CurrentState: &v1alpha1.CurrentState{
@@ -174,14 +175,8 @@ func TestPostActions(t *testing.T) {
 						State:    v1alpha1.WorkflowStateSuccess,
 					},
 					BootOptions: v1alpha1.BootOptionsStatus{
-						Jobs: map[string]v1alpha1.JobStatus{},
-					},
-					Conditions: []v1alpha1.WorkflowCondition{
-						{
-							Type:    v1alpha1.BootJobSetupComplete,
-							Status:  metav1.ConditionTrue,
-							Reason:  reasonCreated,
-							Message: messageJobCreated,
+						Jobs: map[string]v1alpha1.JobStatus{
+							"iso-eject-test-workflow": {ExistingJobDeleted: true},
 						},
 					},
 				},
@@ -310,6 +305,7 @@ func TestPostActions(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-workflow",
 					Namespace: "default",
+					UID:       "test-workflow-uid",
 				},
 				Spec: v1alpha1.WorkflowSpec{
 					HardwareRef: "test-hardware",
@@ -344,6 +340,13 @@ func TestPostActions(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      fmt.Sprintf("%s-test-workflow", jobNameCustombootPost),
 					Namespace: "default",
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: v1alpha1.GroupVersion.String(),
+						Kind:       "Workflow",
+						Name:       "test-workflow",
+						UID:        "test-workflow-uid",
+						Controller: valueToPointer(true),
+					}},
 				},
 				Spec:   bmc.JobSpec{},
 				Status: bmc.JobStatus{},
@@ -427,6 +430,9 @@ func TestPostActions(t *testing.T) {
 			},
 		},
 		"customboot no post actions": {
+			// Unlike v1alpha1, the engine does not enter the Job handling at all without post
+			// operations (engine.Boot.Post), so there is no leftover Job cleanup to record or requeue
+			// for: nothing creates or tracks a Job here.
 			wantResult: reconcile.Result{
 				Requeue: false,
 			},
@@ -527,7 +533,6 @@ func TestPostActions(t *testing.T) {
 			s := &state{
 				workflow: wf,
 				client:   c,
-				backoff:  backoff.NewExponentialBackOff(),
 				render:   func(context.Context, int) (*v1alpha2.Workflow, error) { return wf, nil },
 			}
 			ctx := context.Background()

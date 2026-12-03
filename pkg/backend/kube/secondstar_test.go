@@ -97,6 +97,17 @@ func TestFilterBMCMachineFromMachine(t *testing.T) {
 			})},
 			want: machineBMC(0, "", key1),
 		},
+		"Secret reference without a namespace": {
+			// A Secret reference without a namespace refers to a Secret in the
+			// Machine's namespace.
+			hw: hardwareWithBMCRef("bmc1", key1),
+			objs: []client.Object{func() *bmc.Machine {
+				m := bmcMachineV1Alpha1("bmc1", nil)
+				m.Spec.Connection.AuthSecretRef.Namespace = ""
+				return m
+			}()},
+			want: machineBMC(0, "", key1),
+		},
 		"no bmcRef": {
 			hw:      hardwareWithBMCRef(""),
 			objs:    []client.Object{bmcMachineV1Alpha1("bmc1", nil)},

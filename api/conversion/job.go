@@ -141,6 +141,9 @@ func actionsToOperations(actions []bmcv1.Action) []bmcv2.Operations {
 				HTTPBootURL: copyPtr(n.HTTPBootURL), HTTPBootTLSMode: copyPtr(n.HTTPBootTLSMode),
 			}})
 		}
+		if sb := a.SecureBoot; sb != nil {
+			out = append(out, bmcv2.Operations{SecureBoot: SecureBootToV1Alpha2(sb)})
+		}
 	}
 	return out
 }
@@ -165,8 +168,48 @@ func operationsToActions(ops []bmcv2.Operations) []bmcv1.Action {
 				HTTPBootURL: copyPtr(n.HTTPBootURL), HTTPBootTLSMode: copyPtr(n.HTTPBootTLSMode),
 			}
 		}
+		if sb := o.SecureBoot; sb != nil {
+			a.SecureBoot = secureBootToV1Alpha1(sb)
+		}
 		if !reflect.DeepEqual(a, bmcv1.Action{}) {
 			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// SecureBootToV1Alpha2 converts a v1alpha1 Secure Boot action to v1alpha2. It is the one operation of
+// the Job or Task that holds the action.
+func SecureBootToV1Alpha2(in *bmcv1.SecureBootAction) *bmcv2.SecureBootAction {
+	out := &bmcv2.SecureBootAction{Enable: copyPtr(in.Enable), AllowCustomKeys: copyPtr(in.AllowCustomKeys)}
+	if r := in.ResetKeys; r != nil {
+		out.ResetKeys = &bmcv2.SecureBootResetKeysAction{ResetType: r.ResetType}
+	}
+	if d := in.DatabaseResetKeys; d != nil {
+		out.DatabaseResetKeys = &bmcv2.SecureBootDatabaseResetKeysAction{Database: d.Database, ResetType: d.ResetType}
+	}
+	if c := in.CertificateImport; c != nil {
+		out.CertificateImport = &bmcv2.SecureBootCertificateImportAction{
+			Database:                   c.Database,
+			CertificatePEMConfigMapRef: bmcv2.ConfigMapKeyReference{Name: c.CertificatePEMConfigMapRef.Name, Key: c.CertificatePEMConfigMapRef.Key},
+		}
+	}
+	return out
+}
+
+// secureBootToV1Alpha1 converts a v1alpha2 Secure Boot action to v1alpha1.
+func secureBootToV1Alpha1(in *bmcv2.SecureBootAction) *bmcv1.SecureBootAction {
+	out := &bmcv1.SecureBootAction{Enable: copyPtr(in.Enable), AllowCustomKeys: copyPtr(in.AllowCustomKeys)}
+	if r := in.ResetKeys; r != nil {
+		out.ResetKeys = &bmcv1.SecureBootResetKeysAction{ResetType: r.ResetType}
+	}
+	if d := in.DatabaseResetKeys; d != nil {
+		out.DatabaseResetKeys = &bmcv1.SecureBootDatabaseResetKeysAction{Database: d.Database, ResetType: d.ResetType}
+	}
+	if c := in.CertificateImport; c != nil {
+		out.CertificateImport = &bmcv1.SecureBootCertificateImportAction{
+			Database:                   c.Database,
+			CertificatePEMConfigMapRef: bmcv1.ConfigMapKeyReference{Name: c.CertificatePEMConfigMapRef.Name, Key: c.CertificatePEMConfigMapRef.Key},
 		}
 	}
 	return out

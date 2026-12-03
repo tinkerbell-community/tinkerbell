@@ -1,0 +1,49 @@
+suite: image references
+set:
+  trustedProxies: [127.0.0.1/24]
+  publicIP: 1.1.1.1
+tests:
+  - it: renders the Tinkerbell and CaptainOS images from an IPv6 registry
+    template: templates/deployment.yaml
+    set:
+      deployment.image: "[2001:db8::7]:5000/tinkerbell/tinkerbell"
+      deployment.imageTag: v1.0.0
+      deployment.captainImage: "[2001:db8::7]:5000/tinkerbell/captain/artifacts"
+      deployment.captainImageTag: v1.0.0
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "tinkerbell")].image
+          value: "[2001:db8::7]:5000/tinkerbell/tinkerbell:v1.0.0"
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == "captain-artifacts")].image.reference
+          value: "[2001:db8::7]:5000/tinkerbell/captain/artifacts:v1.0.0"
+
+  - it: defaults to the fork's images
+    template: templates/deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[?(@.name == "tinkerbell")].image
+          pattern: '^ghcr\.io/tinkerbell-community/tinkerbell:'
+      - matchRegex:
+          path: spec.template.spec.volumes[?(@.name == "captain-artifacts")].image.reference
+          pattern: '^ghcr\.io/tinkerbell-community/captain/artifacts:'
+
+  - it: renders the kube-vip image from an IPv6 registry
+    template: templates/kube-vip/daemonset.yaml
+    set:
+      optional.kubevip.enabled: true
+      optional.kubevip.image: "[2001:db8::7]:5000/kube-vip/kube-vip:v1.0.0"
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: "[2001:db8::7]:5000/kube-vip/kube-vip:v1.0.0"
+
+  - it: passes the agent image from an IPv6 registry to the OSIE kernel arguments
+    template: templates/configmap.yaml
+    set:
+      deployment.agentImage: "[2001:db8::7]:5000/tinkerbell/tink-agent"
+      deployment.agentImageTag: v1.0.0
+    asserts:
+      - matchRegex:
+          path: data.TINKERBELL_IPXE_HTTP_SCRIPT_EXTRA_KERNEL_ARGS_V4
+          pattern: 'tink_worker_image=\[2001:db8::7\]:5000/tinkerbell/tink-agent:v1.0.0'

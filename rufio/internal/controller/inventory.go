@@ -19,6 +19,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"sort"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/avast/retry-go/v4"
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
+	bmclibErrs "github.com/bmc-toolbox/bmclib/v2/errors"
 	common "github.com/bmc-toolbox/common"
 	"github.com/ccoveille/go-safecast/v2"
 	"github.com/go-logr/logr"
@@ -147,26 +149,37 @@ func outOfBandAttributes(hw *v1alpha2.Hardware) *inventory.Attributes {
 // source (the Machine, or the Hardware itself) after a successful inventory
 // collection, so a manually-requested refresh doesn't keep forcing collection on
 // every reconcile if the caller forgets to remove the annotation themselves.
-func clearRefreshInventoryAnnotation(ctx context.Context, c ctrlclient.Client, recorder events.EventRecorder, logger logr.Logger, source ctrlclient.Object) {
+func clearRefreshInventoryAnnotation(ctx context.Context, c ctrlclient.Client, recorder events.EventRecorder, logger logr.Logger, source ctrlclient.Object, timer retry.Timer) {
 	if source.GetAnnotations()[refreshInventoryAnnotation] != trueString {
 		return
 	}
-	patch := ctrlclient.MergeFrom(source.DeepCopyObject().(ctrlclient.Object)) //nolint:forcetypeassert // a client.Object's deep copy is one.
-	annotations := source.GetAnnotations()
+	// Patch a copy: Patch writes the server's response into the object it's given, and that
+	// response holds the status from before this reconcile. Patching source would wipe the status
+	// this reconcile set on it, before it is sent. source drops the annotation only after the
+	// server has.
+	m := source.DeepCopyObject().(ctrlclient.Object)                      //nolint:forcetypeassert // a client.Object's deep copy is one.
+	patch := ctrlclient.MergeFrom(m.DeepCopyObject().(ctrlclient.Object)) //nolint:forcetypeassert // a client.Object's deep copy is one.
+	annotations := m.GetAnnotations()
 	delete(annotations, refreshInventoryAnnotation)
-	source.SetAnnotations(annotations)
+	m.SetAnnotations(annotations)
 	// Retried: dueForInventoryRefresh treats refreshInventoryAnnotation as an
 	// unconditional override, so an un-retried, transiently-failed Patch here
 	// would leave it set on the server and force a full (5-30s) BMC inventory
 	// collection on every subsequent reconcile — at the powerCheckInterval
 	// cadence, not inventoryRefreshInterval — until some later attempt
 	// happens to succeed.
+	opts := []retry.Option{retry.Attempts(3), retry.Delay(500 * time.Millisecond), retry.Context(ctx)}
+	if timer != nil {
+		opts = append(opts, retry.WithTimer(timer))
+	}
 	if err := retry.Do(func() error {
-		return c.Patch(ctx, source, patch)
-	}, retry.Attempts(3), retry.Delay(500*time.Millisecond), retry.Context(ctx)); err != nil {
+		return c.Patch(ctx, m, patch)
+	}, opts...); err != nil {
 		logger.Error(err, "failed to clear refresh-inventory annotation after successful collection")
 		recorder.Eventf(source, nil, corev1.EventTypeWarning, "ClearRefreshAnnotationFailed", "ClearRefreshInventoryAnnotation", "clear refresh-inventory annotation: %v", err)
+		return
 	}
+	delete(source.GetAnnotations(), refreshInventoryAnnotation)
 }
 
 // findLinkedHardware returns the Hardware object whose v1alpha1 spec.bmcRef
@@ -194,6 +207,14 @@ func findLinkedHardware(ctx context.Context, c ctrlclient.Client, namespace, mac
 // opened) and writes it to the Hardware's status.
 func reconcileInventory(ctx context.Context, c ctrlclient.Client, logger logr.Logger, bmcClient *bmclib.Client, hw *v1alpha2.Hardware) error {
 	device, err := bmcClient.Inventory(ctx)
+	if errors.Is(err, bmclibErrs.ErrProviderImplementation) {
+		// No provider for this BMC implements inventory (e.g. IPMI-only or
+		// homeassistant). That is permanent, not a failure: record the attempt
+		// so the next one waits a full refresh interval instead of warning on
+		// every power-poll reconcile.
+		logger.V(1).Info("BMC providers do not support inventory collection", "reason", err.Error())
+		return applyOutOfBandAttributes(ctx, c, logger, hw, nil, "")
+	}
 	if err != nil {
 		return fmt.Errorf("get BMC inventory: %w", err)
 	}

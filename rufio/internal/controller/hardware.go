@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avast/retry-go/v4"
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
@@ -49,6 +50,9 @@ type HardwareReconciler struct {
 	// machines is whether bmc Machines are served. Once their CRD is removed,
 	// a connection translated from a Machine is polled like any other.
 	machines bool
+	// retryTimer, if set, replaces the timer that clearRefreshInventoryAnnotation's retries wait
+	// on, so tests don't sleep.
+	retryTimer retry.Timer
 }
 
 // NewHardwareReconciler returns a new HardwareReconciler. Its intervals and the
@@ -168,7 +172,7 @@ func (r *HardwareReconciler) reconcileInventoryIfDue(ctx context.Context, logger
 		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "InventoryUnreachable", "GetInventory", "get BMC inventory: %v", err)
 		return
 	}
-	clearRefreshInventoryAnnotation(ctx, r.client, r.recorder, logger, hw)
+	clearRefreshInventoryAnnotation(ctx, r.client, r.recorder, logger, hw, r.retryTimer)
 }
 
 // machineConditions returns the conditions of hw, whose connection was

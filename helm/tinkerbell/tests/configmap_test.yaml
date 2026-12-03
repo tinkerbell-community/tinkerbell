@@ -1,0 +1,44 @@
+suite: configmap environment
+templates:
+  - templates/configmap.yaml
+set:
+  trustedProxies: [127.0.0.1/24]
+  publicIP: 1.1.1.1
+tests:
+  - it: renders the top-level publicIP and trustedProxies
+    asserts:
+      - equal:
+          path: data.TINKERBELL_PUBLIC_IP_V4
+          value: "1.1.1.1"
+      - equal:
+          path: data.TINKERBELL_TRUSTED_PROXIES
+          value: "127.0.0.1/24"
+
+  - it: sets the IPv4 bind address under its current name
+    set:
+      deployment.envs.globals.bindAddress: 192.0.2.10
+    asserts:
+      - equal:
+          path: data.TINKERBELL_BIND_ADDRESS_V4
+          value: "192.0.2.10"
+      - notExists:
+          path: data.TINKERBELL_BIND_ADDRESS
+
+  - it: renames a deprecated environment variable derived from a value key
+    set:
+      deployment.envs.dhcp.mode: proxy
+    asserts:
+      - equal:
+          path: data.TINKERBELL_DHCP_MODE_V4
+          value: "proxy"
+      - notExists:
+          path: data.TINKERBELL_DHCP_MODE
+
+  - it: keeps the kernel and initrd names the CaptainOS image ships
+    asserts:
+      - equal:
+          path: data.TINKERBELL_IPXE_HTTP_SCRIPT_KERNEL_NAME
+          value: "vmlinuz"
+      - equal:
+          path: data.TINKERBELL_IPXE_HTTP_SCRIPT_INITRD_NAME
+          value: "initramfs"

@@ -4,7 +4,9 @@ This Helm chart deploys Tinkerbell, the bare metal provisioning engine that supp
 
 ## Prerequisites
 
-- Kubernetes 1.19+
+- Kubernetes 1.35+, or an older cluster with the `ImageVolume` feature gate enabled. Tinkerbell
+  serves the CaptainOS OSIE from an OCI image that the pod mounts as an image volume. See
+  [CaptainOS](#captainos).
 - Helm 3.2.0+
 
 ## Installation
@@ -17,9 +19,6 @@ TRUSTED_PROXIES=$(kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}' | tr 
 
 # Set the LoadBalancer IP for Tinkerbell services
 LB_IP=192.168.2.116
-
-# Set the artifacts file server URL for HookOS
-ARTIFACTS_FILE_SERVER=http://192.168.2.117:7173
 
 helm upgrade --install tinkerbell . \
   --create-namespace \
@@ -45,9 +44,6 @@ TRUSTED_PROXIES=$(kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}' | tr 
 # Set the LoadBalancer IP for Tinkerbell services
 LB_IP=192.168.2.116
 
-# Set the artifacts file server URL for HookOS
-ARTIFACTS_FILE_SERVER=http://192.168.2.117:7173
-
 # Specify the Tinkerbell Helm chart version, here we use the latest release.
 TINKERBELL_CHART_VERSION=$(basename $(curl -Ls -o /dev/null -w %{url_effective} https://github.com/tinkerbell-community/tinkerbell/releases/latest))
 
@@ -62,18 +58,29 @@ helm install tinkerbell oci://ghcr.io/tinkerbell-community/charts/tinkerbell \
 
 ### Optional Components
 
-#### HookOS
+#### CaptainOS
 
-The HookOS section provides downloading and file serving of HookOS artifacts.
+[CaptainOS](https://github.com/tinkerbell/captain) is the OSIE (the in-memory operating system
+that provisions the machine). Tinkerbell serves its kernel and initramfs itself, from an OCI
+image that the pod mounts as an image volume at `deployment.envs.osie.imagePath`. There is no
+separate artifacts file server, so nothing like `artifactsFileServer` is needed. The image volume
+needs the `ImageVolume` Kubernetes feature, which is enabled by default in Kubernetes 1.35+ and
+needs its feature gate on the kubelet and API server in 1.31 to 1.34.
 
 ```yaml
-optional:
-  hookos:
-    enabled: true
-    kernelVersion: both  # 5.10, 6.6, both
-    arch: both  # x86_64, aarch64, both
-    downloadURL: https://github.com/tinkerbell/hook/releases/download/v0.10.0
+deployment:
+  captainImage: ghcr.io/tinkerbell-community/captain/artifacts
+  captainImageTag: v0.0.0-d1fdd9d-trixie
+  envs:
+    ipxe:
+      httpScriptKernelName: vmlinuz    # served as vmlinuz-<arch>
+      httpScriptInitrdName: initramfs  # served as initramfs-<arch>
 ```
+
+The kernel and initramfs names must match the files in `captainImage`. The chart does not
+derive them from a flavor, so set both when you use an image that names its files differently.
+Other OSIEs, such as HookOS, are not deployed by this chart: serve them from your own file server
+and point `deployment.envs.ipxe.httpScriptOsieUrl` at it.
 
 #### Kube-vip
 
@@ -83,7 +90,7 @@ The Kube-vip section provides a Kubernetes LoadBalancer implementation. A LoadBa
 optional:
   kubevip:
     enabled: true
-    image: ghcr.io/kube-vip/kube-vip:v0.9.1
+    image: ghcr.io/kube-vip/kube-vip:v1.0.0
 ```
 
 ## Required Values

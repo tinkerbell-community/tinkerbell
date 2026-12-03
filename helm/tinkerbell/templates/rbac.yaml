@@ -94,7 +94,9 @@ subjects:
     namespace: {{ include "tinkerbell.namespace" . }}
 {{- if .Values.rbac.secrets.enabled }}
 ---
-# Secrets ClusterRole / Role — grants read-only access to Secrets
+# Secrets ClusterRole / Role — grants read-only access to Secrets, and to the ConfigMaps
+# a Job's Secure Boot certificate imports can reference (certificatePEMConfigMapRef),
+# which Rufio reads one at a time without watching them
 apiVersion: rbac.authorization.k8s.io/v1
 kind: {{ .Values.rbac.type }}
 metadata:
@@ -108,6 +110,9 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]
 ---
 # Secrets ClusterRoleBinding / RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1

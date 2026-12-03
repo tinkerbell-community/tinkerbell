@@ -62,6 +62,7 @@ type JobSpec struct {
 	// If a single operation fails, job execution stops and sets condition Failed.
 	// Condition Completed is set only if all the operations were successful.
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:UniqueItems=false
 	Operations []Operations `json:"operations"`
 }

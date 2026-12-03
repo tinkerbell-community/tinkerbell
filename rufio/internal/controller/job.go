@@ -41,7 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// Index key for Job Owner Name.
+// Index key for Job Owner UID.
 const jobOwnerKey = ".metadata.controller"
 
 // machineKind is the kind a Hardware's v1alpha1 bmcRef names for a bmc Machine.
@@ -79,6 +79,7 @@ func NewJobReconciler(c client.Client, reader client.Reader, bmcClientFactory Cl
 //+kubebuilder:rbac:groups=bmc.tinkerbell.org,resources=tasks,verbs=get;list;watch
 //+kubebuilder:rbac:groups=bmc.tinkerbell.org,resources=machines,verbs=get;list;watch
 //+kubebuilder:rbac:groups=tinkerbell.org,resources=hardware,verbs=get;list;watch
+//+kubebuilder:rbac:groups="",resources=configmaps,verbs=get
 
 // Reconcile runs a Job: it performs its operations against the BMC in order,
 // one at a time.
@@ -119,7 +120,9 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	before := job.DeepCopy()
 	result, err := r.run(ctx, logger, job)
 	if !equality.Semantic.DeepEqual(before.Status, job.Status) {
-		if patchErr := r.client.Status().Patch(ctx, job, client.MergeFrom(before)); patchErr != nil {
+		// A Job deleted while it was reconciled (a Workflow's cleanup deletes its Jobs) has no status to
+		// update, and its cache can lag behind: NotFound is not an error.
+		if patchErr := client.IgnoreNotFound(r.client.Status().Patch(ctx, job, client.MergeFrom(before))); patchErr != nil {
 			// Not terminal, whatever err is: the status must still be written.
 			if err != nil {
 				logger.Error(err, "Job step failed and its status could not be recorded")
@@ -164,6 +167,18 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 		}
 	}
 
+	// Resolve what the operations still to run need from the cluster before connecting to the BMC,
+	// so a bad reference is retried instead of failing the Job after earlier operations have
+	// already changed the machine.
+	next := completed
+	if performed {
+		next++
+	}
+	certs, err := resolveCertificates(ctx, r.client, job.Namespace, ops, next)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("job %s/%s: %w", job.Namespace, job.Name, err)
+	}
+
 	conn, err := r.connection(ctx, job)
 	if err != nil {
 		if errors.Is(err, errNoBMC) {
@@ -199,7 +214,7 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 		if !performed {
 			oplog.Info("performing operation")
 			opCtx, cancel := context.WithTimeout(ctx, operationTimeout(op))
-			err := runOperation(opCtx, oplog, op, bmcClient)
+			err := runOperation(opCtx, oplog, op, bmcClient, certs[completed])
 			cancel()
 			if err != nil {
 				md := bmcClient.GetMetadata()
@@ -274,8 +289,10 @@ func (r *JobReconciler) takeOverV1Alpha1Tasks(ctx context.Context, job *bmc.Job)
 	if !r.tasks {
 		return false, nil
 	}
+	// List the Tasks the Job owns. Match the owner's UID, not its name: Tasks left by a deleted Job
+	// of the same name belong to that Job, not to this one.
 	tasks := &bmcv1.TaskList{}
-	if err := r.client.List(ctx, tasks, client.MatchingFields{jobOwnerKey: job.Name}, client.InNamespace(job.Namespace)); err != nil {
+	if err := r.client.List(ctx, tasks, client.MatchingFields{jobOwnerKey: string(job.UID)}, client.InNamespace(job.Namespace)); err != nil {
 		return false, fmt.Errorf("failed to list owned Tasks for Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 
@@ -338,7 +355,7 @@ func machineConnection(ctx context.Context, c client.Client, namespace, name str
 	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, machine); err != nil {
 		return nil, fmt.Errorf("failed to get Machine %s/%s: %w", namespace, name, err)
 	}
-	return conversion.MachineConnectionToV1Alpha2(machine.Spec.Connection)
+	return conversion.MachineConnectionToV1Alpha2InNamespace(machine.Spec.Connection, machine.Namespace)
 }
 
 // closeBMC closes a BMC session, logging the outcome.
@@ -386,7 +403,7 @@ func (r *JobReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, 
 	).Complete(r)
 }
 
-// TaskOwnerIndexFunc is Indexer func which returns the owner name for obj.
+// TaskOwnerIndexFunc is Indexer func which returns the owner UID for obj.
 func TaskOwnerIndexFunc(obj client.Object) []string {
 	task, ok := obj.(*bmcv1.Task)
 	if !ok {
@@ -403,5 +420,5 @@ func TaskOwnerIndexFunc(obj client.Object) []string {
 		return nil
 	}
 
-	return []string{owner.Name}
+	return []string{string(owner.UID)}
 }

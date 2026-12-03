@@ -20,6 +20,10 @@ deployment:
   # It is not set because in the deployment.yaml a coalesce is used with this value
   # and the .Chart.AppVersion. This allows CI and the release process to set the value properly.
   agentImageTag:
+  # CaptainOS, the OSIE, is always served by the Tinkerbell pod itself from an OCI
+  # image mounted with an image volume (deployment.envs.osie.imagePath), so the
+  # cluster needs the Kubernetes ImageVolume feature (on by default in 1.35+).
+  # There is no separate OSIE Deployment, Service or HookOS download.
   captainImage: ghcr.io/tinkerbell-community/captain/artifacts
   captainImageTag: v0.0.0-d1fdd9d-trixie
   annotations: {}
@@ -381,14 +385,6 @@ optional:
   # https://github.com/tinkerbell/tinkerbell/blob/main/docs/technical/HELM_VALUES_MIGRATION.md
   migration:
     enabled: false
-
-  # captainos objects enable downloading and serving CaptainOS artifacts.
-  # Optional, disabled by default.
-  # Can be enabled together with hookos.
-  captainos:
-    enabled: false
-    image: ghcr.io/tinkerbell/captain/artifacts:v0.1.0
-    pullPolicy: IfNotPresent
 
   # kubevip objects are used to provide a LoadBalancer IP for the Tinkerbell services.
   # Optional, enabled by default.

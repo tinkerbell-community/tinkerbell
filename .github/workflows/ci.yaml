@@ -18,20 +18,45 @@ env:
   CGO_ENABLED: 0
   GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
 
+# Actions are pinned by commit SHA, with the version in a comment, so a moved
+# tag cannot change what runs next to the publishing and signing credentials.
+# Dependabot updates the pins.
+#
+# What runs when:
+#
+#   job                            PR   main   v* tag
+#   lint, generate, validation     x    x      x
+#   validate-helm-chart            x    x      x
+#   version                        x    x      x
+#   build-publish-container-images x    x*     x
+#   package-publish-helm-chart          x*     x
+#   sign-helm-chart                     x*     x
+#
+#   * Unless the commit carries a release tag: the run of that tag publishes it
+#     (script/publish-version.sh), so the main run builds without publishing.
+#
+# GoReleaser pushes the images and signs them with cosign, keyless, from the
+# build-publish-container-images job. The chart is pushed by
+# package-publish-helm-chart, which outputs its digest, and signed by
+# sign-helm-chart, the only job that holds an OIDC token and runs nothing but
+# checkout, cosign and the signing script. Both signatures carry the identity
+# of this workflow: ci.yaml@refs/tags/<tag> for a release,
+# ci.yaml@refs/heads/main for a main build.
+# See docs/technical/VERIFYING_ARTIFACTS.md.
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
+          go-version-file: .go-version
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           args: --timeout=10m
           version-file: .tool-versions
@@ -45,15 +70,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
+          go-version-file: .go-version
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           install-only: true
           version-file: .tool-versions
@@ -83,15 +108,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
+          go-version-file: .go-version
 
       - name: Run Tests
         if: always()
@@ -112,7 +137,7 @@ jobs:
 
       - name: Upload coverage report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
           path: |
@@ -122,12 +147,12 @@ jobs:
 
       - name: Upload test results to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/test-results-action@v1
+        uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3 # v1.2.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: upload to codecov
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
@@ -135,51 +160,81 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: install helm
-        uses: Azure/setup-helm@v5
+        uses: Azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.1
 
-      - name: Lint and template Helm chart
-        run: make helm-lint helm-template
+      - name: Lint, template and test the Helm chart
+        run: make helm-lint helm-template helm-test
+
+  # Decides, once per run, the version the publishing jobs publish and whether
+  # they publish (script/publish-version.sh). A tag run fails unless the
+  # version is the tag that triggered it.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+
+      - name: Decide the version to publish
+        id: version
+        run: ./script/publish-version.sh
 
   build-publish-container-images:
     runs-on: ubuntu-latest
     needs:
       - lint
       - validation
+      - version
     permissions:
       contents: read
       packages: write
       id-token: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         if: |
           github.ref == 'refs/heads/main' ||
           startsWith(github.ref, 'refs/tags/v')
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: |
           github.ref == 'refs/heads/main' ||
           startsWith(github.ref, 'refs/tags/v')
 
+      # A release tag builds with a cold Go cache, so a cache written by another
+      # run cannot end up in the signed images.
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
+          go-version-file: .go-version
+          cache: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Login to ghcr.io
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: |
           github.ref == 'refs/heads/main' ||
           startsWith(github.ref, 'refs/tags/v')
@@ -192,24 +247,30 @@ jobs:
         if: |
           github.ref == 'refs/heads/main' ||
           startsWith(github.ref, 'refs/tags/v')
-        uses: sigstore/cosign-installer@v4.0.0
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
 
+      # A main run of a commit that carries a release tag only builds: the run
+      # of that tag publishes it (see the table at the top).
       - name: Set up GoReleaser environment variables
         id: goreleaser-env
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "args=release --clean" >> "$GITHUB_OUTPUT"
             echo "IS_RELEASE=true" >> "$GITHUB_ENV"
-          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+          elif [[ "$GITHUB_REF" == refs/heads/main && "$PUBLISH" == "true" ]]; then
             echo "args=release --clean --skip=validate" >> "$GITHUB_OUTPUT"
             echo "IS_RELEASE=false" >> "$GITHUB_ENV"
           else
             echo "args=build --clean --skip=validate" >> "$GITHUB_OUTPUT"
             echo "IS_RELEASE=false" >> "$GITHUB_ENV"
           fi
+        env:
+          PUBLISH: ${{ needs.version.outputs.publish }}
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
         with:
           version: latest
           args: "${{ steps.goreleaser-env.outputs.args }}"
@@ -217,7 +278,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tinkerbell
           path: dist/*
@@ -225,38 +286,81 @@ jobs:
   package-publish-helm-chart:
     runs-on: ubuntu-latest
     if: |
-      github.ref == 'refs/heads/main' ||
-      startsWith(github.ref, 'refs/tags/v')
+      needs.version.outputs.publish == 'true' && (
+        github.ref == 'refs/heads/main' ||
+        startsWith(github.ref, 'refs/tags/v'))
     needs:
+      - version
       - validate-helm-chart
       - build-publish-container-images
     permissions:
       contents: read
       packages: write
-      id-token: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: 'go.mod'
-
       - name: Login to ghcr.io
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: install helm
-        uses: Azure/setup-helm@v5
+        uses: Azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.1
 
+      # helm push prints the pushed reference and digest on stdout. pipefail
+      # (from shell: bash) keeps a failed push fatal.
       - name: Package and publish the Helm chart
-        run: make helm-publish
+        id: publish
+        shell: bash
+        run: |
+          mkdir -p out
+          make helm-publish | tee out/helm-push.txt
+          digest=$(./script/helm-push-digest.sh out/helm-push.txt "${HELM_REPO_NAME}/tinkerbell")
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          HELM_REPO_NAME: ${{ env.REGISTRY }}/${{ github.repository_owner }}/charts
+
+  # Holds the OIDC token that signs the chart as this workflow. It runs
+  # checkout, cosign-installer and cosign, and signs only the digest from the
+  # publishing job's outputs.
+  sign-helm-chart:
+    runs-on: ubuntu-latest
+    needs:
+      - package-publish-helm-chart
+    permissions:
+      contents: read
+      # cosign pushes the signature next to the chart.
+      packages: write
+      # Keyless cosign signing: the job's OIDC token identifies the workflow.
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+
+      - name: Login to ${{ env.REGISTRY }}
+        run: cosign login "${REGISTRY}" --username "${GITHUB_REPOSITORY_OWNER}" --password-stdin <<<"${TOKEN}"
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sign the Helm chart
+        run: ./script/sign-chart.sh "${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/charts/tinkerbell" "${DIGEST}"
+        env:
+          DIGEST: ${{ needs.package-publish-helm-chart.outputs.digest }}

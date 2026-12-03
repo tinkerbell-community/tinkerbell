@@ -193,6 +193,31 @@ func MachineConnectionToV1Alpha2(c bmcv1.Connection) (*bmcv2.Connection, error) 
 	return out, nil
 }
 
+// MachineConnectionToV1Alpha2InNamespace is MachineConnectionToV1Alpha2 for a
+// connection that belongs to an object in namespace: a Secret reference (the
+// credentials, and the RPC provider's HMAC secrets) without a namespace refers
+// to a Secret in namespace, as it does for a v1alpha1 Machine or Task.
+// v1alpha2 has no such default, and requires a name and a namespace together.
+func MachineConnectionToV1Alpha2InNamespace(c bmcv1.Connection, namespace string) (*bmcv2.Connection, error) {
+	out, err := MachineConnectionToV1Alpha2(c)
+	if err != nil {
+		return nil, err
+	}
+	if out.CredentialsRef.Name != "" && out.CredentialsRef.Namespace == "" {
+		out.CredentialsRef.Namespace = namespace
+	}
+	if po := out.ProviderOptions; po != nil && po.RPC != nil && po.RPC.HMAC != nil {
+		for _, refs := range po.RPC.HMAC.Secrets {
+			for i := range refs {
+				if refs[i].Namespace == "" {
+					refs[i].Namespace = namespace
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
 func copyMap(in map[string]string) map[string]string {
 	if in == nil {
 		return nil

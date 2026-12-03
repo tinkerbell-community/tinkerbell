@@ -116,7 +116,7 @@ func (r *MachineTranslationReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		return ctrl.Result{}, fmt.Errorf("failed to get Machine %s: %w", machine, err)
 	}
-	conn, err := conversion.MachineConnectionToV1Alpha2(m.Spec.Connection)
+	conn, err := conversion.MachineConnectionToV1Alpha2InNamespace(m.Spec.Connection, m.Namespace)
 	if err != nil {
 		return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("translating Machine %s: %w", machine, err))
 	}

@@ -274,3 +274,57 @@ func TestEnrollPolicyDisabledHardware(t *testing.T) {
 		t.Fatalf("err = %v, created = %v; want enrollment refused", err, src.created)
 	}
 }
+
+// TestEnrollPolicyOrder verifies the Policy that enrolls an Agent does not depend on the order the
+// backend lists Policies in: of several matching the same number of patterns, the first by namespace and
+// name wins, and one matching more patterns wins over a first name.
+func TestEnrollPolicyOrder(t *testing.T) {
+	serial := `{"chassis":{"serial":["12345"]}}`
+	anyMAC := `{"networkInterfaces":{"mac":[{"wildcard":"*"}]}}`
+	tests := map[string]struct {
+		policies  func(t *testing.T) []v1alpha2.Policy
+		wantOwner string
+	}{
+		"tie goes to the first name": {
+			policies: func(t *testing.T) []v1alpha2.Policy {
+				t.Helper()
+				return []v1alpha2.Policy{serialPolicy(t, "zzz-default", "tink", anyMAC), serialPolicy(t, "server", "tink", serial)}
+			},
+			wantOwner: "tink/server",
+		},
+		"tie goes to the first namespace": {
+			policies: func(t *testing.T) []v1alpha2.Policy {
+				t.Helper()
+				return []v1alpha2.Policy{serialPolicy(t, "a", "zone-b", serial), serialPolicy(t, "z", "zone-a", serial)}
+			},
+			wantOwner: "zone-a/z",
+		},
+		"more matching patterns win over a first name": {
+			policies: func(t *testing.T) []v1alpha2.Policy {
+				t.Helper()
+				return []v1alpha2.Policy{serialPolicy(t, "zzz-default", "tink", anyMAC, serial), serialPolicy(t, "server", "tink", serial)}
+			},
+			wantOwner: "tink/zzz-default",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The result must not depend on the order the backend lists the Policies in.
+			for _, policies := range [][]v1alpha2.Policy{tt.policies(t), {tt.policies(t)[1], tt.policies(t)[0]}} {
+				src := &enrollmentSources{policies: policies}
+				attr := convert(&proto.AgentAttributes{
+					Chassis: &proto.Chassis{Serial: toPtr("12345")},
+					Network: []*proto.Network{{Mac: toPtr("de:ad:be:ef:00:00")}},
+				})
+				_ = src.handler().enroll(context.Background(), "agent-1", attr, nil)
+				if src.created == nil {
+					t.Fatal("no Workflow created")
+				}
+				if got := src.created.Namespace + "/" + src.created.OwnerReferences[0].Name; got != tt.wantOwner {
+					t.Fatalf("Workflow created from Policy %q, want %q (listed as %v/%v, %v/%v)", got, tt.wantOwner,
+						policies[0].Namespace, policies[0].Name, policies[1].Namespace, policies[1].Name)
+				}
+			}
+		})
+	}
+}

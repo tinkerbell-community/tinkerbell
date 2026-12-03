@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/avast/retry-go/v4"
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
@@ -43,6 +44,9 @@ type MachineReconciler struct {
 	powerCheckInterval         time.Duration
 	inventoryRefreshInterval   time.Duration
 	inventoryCollectionEnabled bool
+	// retryTimer, if set, replaces the timer that clearRefreshInventoryAnnotation's retries wait
+	// on, so tests don't sleep.
+	retryTimer retry.Timer
 }
 
 const (
@@ -110,7 +114,7 @@ func (r *MachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 }
 
 func (r *MachineReconciler) doReconcile(ctx context.Context, bm *bmc.Machine, bmPatch client.Patch, logger logr.Logger) (ctrl.Result, error) {
-	conn, err := conversion.MachineConnectionToV1Alpha2(bm.Spec.Connection)
+	conn, err := conversion.MachineConnectionToV1Alpha2InNamespace(bm.Spec.Connection, bm.Namespace)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("machine %s/%s connection: %w", bm.Namespace, bm.Name, err)
 	}
@@ -195,10 +199,9 @@ func (r *MachineReconciler) updatePowerState(ctx context.Context, bm *bmc.Machin
 // BMC connection of its own (not one translated from this Machine) is skipped:
 // the Hardware controller polls that connection and collects its inventory.
 // Failures are logged and evented but never block Machine reconciliation —
-// Hardware and Machine are reconciled independently, and an unreachable/
-// unsupported inventory source (e.g. IPMI-only BMCs, which bmclib cannot collect
-// inventory from at all) is an expected, permanent state for some fleets, not a
-// fatal error.
+// Hardware and Machine are reconciled independently. A BMC without any
+// inventory-capable provider (e.g. IPMI-only) is not a failure: reconcileInventory
+// records the attempt without an event, so it is retried once per refresh interval.
 func (r *MachineReconciler) reconcileInventoryIfDue(ctx context.Context, logger logr.Logger, bmcClient *bmclib.Client, bm *bmc.Machine) {
 	if !r.inventoryCollectionEnabled {
 		return
@@ -217,7 +220,7 @@ func (r *MachineReconciler) reconcileInventoryIfDue(ctx context.Context, logger 
 		r.recorder.Eventf(bm, nil, corev1.EventTypeWarning, "InventoryUnreachable", "GetInventory", "get BMC inventory: %v", err)
 		return
 	}
-	clearRefreshInventoryAnnotation(ctx, r.client, r.recorder, logger, bm)
+	clearRefreshInventoryAnnotation(ctx, r.client, r.recorder, logger, bm, r.retryTimer)
 }
 
 // hasOwnBMCConnection reports whether hw has a BMC connection that Rufio polls

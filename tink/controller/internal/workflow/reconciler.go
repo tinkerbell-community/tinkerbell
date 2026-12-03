@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/cenkalti/backoff/v5"
 	"github.com/go-logr/logr"
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
@@ -61,7 +60,6 @@ type backend interface {
 type Reconciler struct {
 	client      ctrlclient.Client
 	nowFunc     func() time.Time
-	backoff     *backoff.ExponentialBackOff
 	references  backend
 	metadataURL string
 	recorder    events.EventRecorder
@@ -86,14 +84,10 @@ func WithEventRecorder(rec events.EventRecorder) Option {
 }
 
 // TODO(jacobweinstock): add functional arguments to the signature.
-// TODO(jacobweinstock): write functional argument for customizing the backoff.
 func NewReconciler(client ctrlclient.Client, references backend, opts ...Option) *Reconciler {
-	bo := backoff.NewExponentialBackOff()
-	bo.MaxInterval = 5 * time.Second // this should keep all NextBackOff's under 10 seconds
 	r := &Reconciler{
 		client:     client,
 		nowFunc:    time.Now,
-		backoff:    bo,
 		references: references,
 	}
 	for _, opt := range opts {
@@ -108,6 +102,8 @@ func (r *Reconciler) SetupWithManager(mgr manager.Manager, opts controller.Optio
 		NewControllerManagedBy(mgr).
 		WithOptions(opts).
 		For(&v1alpha2.Workflow{}).
+		// A Workflow is the controller owner of the bmc Jobs it creates: a change in a Job's status
+		// (Completed, Failed) reconciles the Workflow right away instead of on its next requeue.
 		Owns(&bmcv1alpha2.Job{}).
 		Complete(r)
 }
@@ -115,7 +111,6 @@ func (r *Reconciler) SetupWithManager(mgr manager.Manager, opts controller.Optio
 type state struct {
 	client   ctrlclient.Client
 	workflow *v1alpha2.Workflow
-	backoff  *backoff.ExponentialBackOff
 	// render returns the Workflow with its templates rendered for task j,
 	// for boot options that are templated.
 	render func(ctx context.Context, j int) (*v1alpha2.Workflow, error)
@@ -125,7 +120,6 @@ func (r *Reconciler) newState(wf *v1alpha2.Workflow) *state {
 	return &state{
 		client:   r.client,
 		workflow: wf,
-		backoff:  r.backoff,
 		render: func(ctx context.Context, j int) (*v1alpha2.Workflow, error) {
 			return r.renderedWorkflowFor(ctx, wf, j)
 		},

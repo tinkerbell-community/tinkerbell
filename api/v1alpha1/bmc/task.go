@@ -64,6 +64,10 @@ type Action struct {
 	// legacy PXE) in BIOS/UEFI firmware, and/or sets the URL UEFI HTTP Boot fetches its boot
 	// image from. Support for the specific BMC vendor is implemented in bmclib.
 	NetworkBootConfig *NetworkBootConfig `json:"networkBootConfig,omitempty"`
+
+	// SecureBoot represents a UEFI Secure Boot operation: enabling or disabling Secure Boot,
+	// resetting its key databases, or importing a certificate into one.
+	SecureBoot *SecureBootAction `json:"secureBoot,omitempty"`
 }
 
 // TaskStatus defines the observed state of Task.
@@ -151,7 +155,7 @@ func (t *Task) HasCondition(cType TaskConditionType, cStatus ConditionStatus) bo
 
 // Task is the Schema for the Task API.
 type Task struct {
-	metav1.TypeMeta   `json:""`
+	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	Spec   TaskSpec   `json:"spec,omitempty"`
@@ -162,7 +166,7 @@ type Task struct {
 
 // TaskList contains a list of Task.
 type TaskList struct {
-	metav1.TypeMeta `json:""`
+	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []Task `json:"items"`
 }

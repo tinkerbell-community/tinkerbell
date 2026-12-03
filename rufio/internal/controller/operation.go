@@ -11,6 +11,7 @@ import (
 	"github.com/go-logr/logr"
 	bmcv1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -43,14 +44,50 @@ func describeOperation(op bmc.Operations) string {
 		return "virtualMediaAction " + op.VirtualMediaAction.Kind.String()
 	case op.NetworkBootConfig != nil:
 		return "networkBootConfig"
+	case op.SecureBoot != nil:
+		return "secureBoot " + secureBootOperation(op.SecureBoot)
 	default:
 		return "no operation"
 	}
 }
 
+// certificateImport returns the Secure Boot certificate import in op, or nil if it has none.
+func certificateImport(op bmc.Operations) *bmc.SecureBootCertificateImportAction {
+	if op.SecureBoot == nil {
+		return nil
+	}
+
+	return op.SecureBoot.CertificateImport
+}
+
+// resolveCertificates returns the certificate each Secure Boot certificateImport operation among
+// ops[from:] imports, read from its ConfigMap in namespace, by the index of the operation in ops. It
+// fails before anything is sent to a BMC if a certificate cannot be read, so that a bad reference
+// is retried instead of failing a Job after earlier operations already changed the machine.
+func resolveCertificates(ctx context.Context, c client.Client, namespace string, ops []bmc.Operations, from int) (map[int]string, error) {
+	var certs map[int]string
+	for i := from; i < len(ops); i++ {
+		ci := certificateImport(ops[i])
+		if ci == nil {
+			continue
+		}
+		pem, err := resolveCertificatePEM(ctx, c, namespace, ci.CertificatePEMConfigMapRef)
+		if err != nil {
+			return nil, fmt.Errorf("operation %d: resolving certificatePEMConfigMapRef: %w", i+1, err)
+		}
+		if certs == nil {
+			certs = map[int]string{}
+		}
+		certs[i] = pem
+	}
+
+	return certs, nil
+}
+
 // runOperation performs op on the BMC. These are the bmclib calls bmc Tasks have
-// always made for the equivalent v1alpha1 action.
-func runOperation(ctx context.Context, logger logr.Logger, op bmc.Operations, bmcClient *bmclib.Client) error {
+// always made for the equivalent v1alpha1 action. certificatePEM is the certificate a
+// Secure Boot certificateImport operation imports, already resolved by the caller.
+func runOperation(ctx context.Context, logger logr.Logger, op bmc.Operations, bmcClient *bmclib.Client, certificatePEM string) error {
 	if op.PowerAction != nil {
 		ok, err := bmcClient.SetPowerState(ctx, op.PowerAction.String())
 		if err != nil {
@@ -86,6 +123,10 @@ func runOperation(ctx context.Context, logger logr.Logger, op bmc.Operations, bm
 
 	if op.NetworkBootConfig != nil {
 		return runNetworkBootConfig(ctx, logger, op.NetworkBootConfig, bmcClient)
+	}
+
+	if op.SecureBoot != nil {
+		return runSecureBoot(ctx, logger, op.SecureBoot, bmcClient, certificatePEM)
 	}
 
 	logger.Info("no action specified, nothing to do", "operation", op)
@@ -127,6 +168,65 @@ func runNetworkBootConfig(ctx context.Context, logger logr.Logger, cfg *bmc.Netw
 		}
 		md := bmcClient.GetMetadata()
 		logger.Info("http boot url set successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "ok", ok)
+	}
+
+	return nil
+}
+
+// secureBootOperation names the one operation a SecureBootAction performs.
+func secureBootOperation(sb *bmc.SecureBootAction) string {
+	switch {
+	case sb.Enable != nil:
+		return "enable"
+	case sb.AllowCustomKeys != nil:
+		return "allowCustomKeys"
+	case sb.ResetKeys != nil:
+		return "resetKeys"
+	case sb.DatabaseResetKeys != nil:
+		return "databaseResetKeys"
+	case sb.CertificateImport != nil:
+		return "certificateImport"
+	default:
+		return "no operation"
+	}
+}
+
+// runSecureBoot performs the single UEFI Secure Boot operation set in a SecureBootAction.
+func runSecureBoot(ctx context.Context, logger logr.Logger, sb *bmc.SecureBootAction, bmcClient *bmclib.Client, certificatePEM string) error {
+	switch {
+	case sb.Enable != nil:
+		if err := bmcClient.SetSecureBoot(ctx, *sb.Enable); err != nil {
+			return fmt.Errorf("failed to perform SetSecureBoot: %w", err)
+		}
+		md := bmcClient.GetMetadata()
+		logger.Info("secure boot state set successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "enable", *sb.Enable)
+	case sb.AllowCustomKeys != nil:
+		rebootRequired, err := bmcClient.AllowCustomSecureBootKeys(ctx, *sb.AllowCustomKeys)
+		if err != nil {
+			return fmt.Errorf("failed to perform AllowCustomSecureBootKeys: %w", err)
+		}
+		md := bmcClient.GetMetadata()
+		logger.Info("custom secure boot keys acceptance set successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "allowCustomKeys", *sb.AllowCustomKeys, "rebootRequired", rebootRequired)
+	case sb.ResetKeys != nil:
+		if err := bmcClient.ResetSecureBootKeys(ctx, bmclibbmc.ResetSecureBootKeysType(sb.ResetKeys.ResetType)); err != nil {
+			return fmt.Errorf("failed to perform ResetSecureBootKeys: %w", err)
+		}
+		md := bmcClient.GetMetadata()
+		logger.Info("secure boot keys reset successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "resetType", sb.ResetKeys.ResetType)
+	case sb.DatabaseResetKeys != nil:
+		if err := bmcClient.ResetSecureBootDatabaseKeys(ctx, bmclibbmc.SecureBootDatabase(sb.DatabaseResetKeys.Database), bmclibbmc.ResetSecureBootDatabaseKeysType(sb.DatabaseResetKeys.ResetType)); err != nil {
+			return fmt.Errorf("failed to perform ResetSecureBootDatabaseKeys: %w", err)
+		}
+		md := bmcClient.GetMetadata()
+		logger.Info("secure boot database keys reset successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "database", sb.DatabaseResetKeys.Database, "resetType", sb.DatabaseResetKeys.ResetType)
+	case sb.CertificateImport != nil:
+		if err := bmcClient.ImportSecureBootCertificate(ctx, bmclibbmc.SecureBootDatabase(sb.CertificateImport.Database), certificatePEM); err != nil {
+			return fmt.Errorf("failed to perform ImportSecureBootCertificate: %w", err)
+		}
+		md := bmcClient.GetMetadata()
+		logger.Info("secure boot certificate imported successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "database", sb.CertificateImport.Database)
+	default:
+		return errors.New("no secure boot operation specified, nothing to do")
 	}
 
 	return nil

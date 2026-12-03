@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -400,6 +401,15 @@ func TestApplyOutOfBandAttributesUnchangedAdvancesTimestamp(t *testing.T) {
 	}
 }
 
+// noWaitTimer is a retry.Timer that fires at once, so retries don't sleep.
+type noWaitTimer struct{}
+
+func (noWaitTimer) After(time.Duration) <-chan time.Time {
+	c := make(chan time.Time, 1)
+	c <- time.Now()
+	return c
+}
+
 // TestClearRefreshInventoryAnnotationRetries is a regression test: a
 // transiently-failing Patch must be retried rather than silently leaving
 // refreshInventoryAnnotation set on the server, which would otherwise force a
@@ -432,13 +442,65 @@ func TestClearRefreshInventoryAnnotationRetries(t *testing.T) {
 		}).
 		Build()
 
-	clearRefreshInventoryAnnotation(context.Background(), fakeClient, events.NewFakeRecorder(2), logr.Discard(), bm)
+	clearRefreshInventoryAnnotation(context.Background(), fakeClient, events.NewFakeRecorder(2), logr.Discard(), bm, noWaitTimer{})
 
 	if attempts != 3 {
 		t.Errorf("Patch called %d times, want 3 (2 injected failures then a success)", attempts)
 	}
 	if _, ok := bm.Annotations[refreshInventoryAnnotation]; ok {
 		t.Error("refresh-inventory annotation still present after retries succeeded, want it cleared")
+	}
+}
+
+// TestClearRefreshInventoryAnnotationGivesUp covers a Patch that fails on every attempt: the Machine
+// keeps the annotation, in memory as on the server, and a warning event says so.
+func TestClearRefreshInventoryAnnotationGivesUp(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := bmc.AddToScheme(scheme); err != nil {
+		t.Fatalf("failed to build scheme: %v", err)
+	}
+	bm := &bmc.Machine{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test-bm",
+			Namespace:   "test-namespace",
+			Annotations: map[string]string{refreshInventoryAnnotation: trueString},
+		},
+	}
+
+	var attempts int
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(bm).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				attempts++
+				return errors.New("injected failure")
+			},
+		}).
+		Build()
+
+	// Room for more events than expected, so an extra one fails the test instead of blocking it.
+	recorder := events.NewFakeRecorder(10)
+	clearRefreshInventoryAnnotation(context.Background(), fakeClient, recorder, logr.Discard(), bm, noWaitTimer{})
+
+	if attempts != 3 {
+		t.Errorf("Patch called %d times, want 3", attempts)
+	}
+	if bm.Annotations[refreshInventoryAnnotation] != trueString {
+		t.Error("refresh-inventory annotation removed from the Machine although every Patch failed")
+	}
+	var stored bmc.Machine
+	if err := fakeClient.Get(context.Background(), client.ObjectKeyFromObject(bm), &stored); err != nil {
+		t.Fatalf("failed to get Machine: %v", err)
+	}
+	if stored.Annotations[refreshInventoryAnnotation] != trueString {
+		t.Error("refresh-inventory annotation removed from the stored Machine although every Patch failed")
+	}
+	if n := len(recorder.Events); n != 1 {
+		t.Fatalf("recorded %d events, want 1", n)
+	}
+	if e := <-recorder.Events; !strings.HasPrefix(e, "Warning ClearRefreshAnnotationFailed ") {
+		t.Errorf("event = %q, want a ClearRefreshAnnotationFailed warning", e)
 	}
 }
 

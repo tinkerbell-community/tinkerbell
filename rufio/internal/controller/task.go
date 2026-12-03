@@ -81,14 +81,16 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 
 	// Create a patch from the initial Task object
 	// Patch is used to update Status after reconciliation
-	taskPatch := client.MergeFrom(task.DeepCopy())
+	// The optimistic lock keeps a reconcile that outlives its Task, deleted and replaced by one of the
+	// same name, from patching the replacement's status.
+	taskPatch := client.MergeFromWithOptions(task.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	logger = logger.WithValues("action", task.Spec.Task, "host", task.Spec.Connection.Host)
 
 	return r.doReconcile(ctx, task, taskPatch, logger)
 }
 
 func (r *TaskReconciler) doReconcile(ctx context.Context, task *bmc.Task, taskPatch client.Patch, logger logr.Logger) (ctrl.Result, error) {
-	conn, err := conversion.MachineConnectionToV1Alpha2(task.Spec.Connection)
+	conn, err := conversion.MachineConnectionToV1Alpha2InNamespace(task.Spec.Connection, task.Namespace)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("task %s/%s connection: %w", task.Namespace, task.Name, err)
 	}
@@ -114,6 +116,17 @@ func (r *TaskReconciler) doReconcile(ctx context.Context, task *bmc.Task, taskPa
 			}
 
 			return ctrl.Result{}, timeOutErr
+		}
+	}
+
+	// Resolve what the action needs from the cluster before connecting to the BMC, so a bad
+	// reference is retried instead of failing the Task. Only needed for a new run.
+	var certificatePEM string
+	if ci := certificateImport(actionOperation(task.Spec.Task)); ci != nil && !started {
+		var err error
+		certificatePEM, err = resolveCertificatePEM(ctx, r.client, task.Namespace, ci.CertificatePEMConfigMapRef)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("resolving certificatePEMConfigMapRef for task %s/%s: %w", task.Namespace, task.Name, err)
 		}
 	}
 
@@ -175,7 +188,7 @@ func (r *TaskReconciler) doReconcile(ctx context.Context, task *bmc.Task, taskPa
 	now := metav1.Now()
 	task.Status.StartTime = &now
 	// run the specified Task in Task
-	if err := r.runTask(ctx, logger, task.Spec.Task, bmcClient); err != nil {
+	if err := r.runTask(ctx, logger, task.Spec.Task, bmcClient, certificatePEM); err != nil {
 		md := bmcClient.GetMetadata()
 		logger.Info("failed to perform action", "providersAttempted", md.ProvidersAttempted, "action", task.Spec.Task)
 		// Set Task Condition Failed True
@@ -195,8 +208,9 @@ func (r *TaskReconciler) doReconcile(ctx context.Context, task *bmc.Task, taskPa
 	return ctrl.Result{}, nil
 }
 
-// runTask executes the defined Task in a Task.
-func (r *TaskReconciler) runTask(ctx context.Context, logger logr.Logger, task bmc.Action, bmcClient *bmclib.Client) error {
+// runTask executes the defined Task in a Task. certificatePEM is the certificate a Secure Boot
+// certificateImport action imports, already resolved by the caller.
+func (r *TaskReconciler) runTask(ctx context.Context, logger logr.Logger, task bmc.Action, bmcClient *bmclib.Client, certificatePEM string) error {
 	if task.PowerAction == nil && task.OneTimeBootDeviceAction != nil { //nolint:staticcheck // oneTimeBootDeviceAction is deprecated but still supported for backward compatibility. We will remove in a future release.
 		// OneTimeBootDeviceAction currently sets the first boot device from Devices.
 		// setPersistent is false.
@@ -213,7 +227,7 @@ func (r *TaskReconciler) runTask(ctx context.Context, logger logr.Logger, task b
 		return nil
 	}
 
-	return runOperation(ctx, logger, actionOperation(task), bmcClient)
+	return runOperation(ctx, logger, actionOperation(task), bmcClient, certificatePEM)
 }
 
 // actionOperation returns the Job operation that performs a v1alpha1 action, other
@@ -231,6 +245,8 @@ func actionOperation(a bmc.Action) bmcv2.Operations {
 	case a.NetworkBootConfig != nil:
 		cfg := bmcv2.NetworkBootConfig(*a.NetworkBootConfig)
 		return bmcv2.Operations{NetworkBootConfig: &cfg}
+	case a.SecureBoot != nil:
+		return bmcv2.Operations{SecureBoot: conversion.SecureBootToV1Alpha2(a.SecureBoot)}
 	default:
 		return bmcv2.Operations{}
 	}
@@ -253,8 +269,7 @@ func (r *TaskReconciler) checkTaskStatus(ctx context.Context, log logr.Logger, t
 
 // patchStatus patches the specified patch on the Task.
 func (r *TaskReconciler) patchStatus(ctx context.Context, task *bmc.Task, patch client.Patch) error {
-	err := r.client.Status().Patch(ctx, task, patch)
-	if err != nil {
+	if err := client.IgnoreNotFound(r.client.Status().Patch(ctx, task, patch)); err != nil {
 		return fmt.Errorf("failed to patch Task %s/%s status: %w", task.Namespace, task.Name, err)
 	}
 

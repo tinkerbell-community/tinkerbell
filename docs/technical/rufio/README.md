@@ -28,7 +28,7 @@ spec:
     insecureTLS: false
 ```
 
-The `connection` object contains the required fields for establishing a BMC connection. Fields `host`, `port` represent the BMC IP for the physical machine and `insecureTLS` instructs weather to use insecure TLS connectivity for performing BMC API calls. Field `authSecretRef` is a `SecretReference` which points to a kubernetes secret that contains the username/password for authenticating BMC API calls.
+The `connection` object contains the required fields for establishing a BMC connection. Fields `host`, `port` represent the BMC IP for the physical machine and `insecureTLS` instructs weather to use insecure TLS connectivity for performing BMC API calls. Field `authSecretRef` is a `SecretReference` which points to a kubernetes secret that contains the username/password for authenticating BMC API calls. If `authSecretRef.namespace` is empty, the secret is looked up in the namespace of the Machine. The same goes for the Secret references of the `rpc` provider's `hmac.secrets`. `v1alpha2` has no such default: a reference there names its namespace, so Rufio spells it out when it translates a Machine's connection into `Hardware.spec.bmc.connection`, and when a Job runs against a Machine's connection.
 
 ### Machine controller
 
@@ -64,6 +64,10 @@ The `machineRef` points to the Machine object on the cluster, for which the job 
 Jobs are stored as `bmc.tinkerbell.org/v1alpha2`, where `tasks` are `operations` (see [Moving from v1alpha1 to v1alpha2](../v1alpha2/MIGRATION.md)); `v1alpha1` Jobs, like the one above, are the same objects. The job controller runs the operations of a Job against its BMC in order, one at a time, over one BMC connection where it can. A power action that turns the machine on or off is done once the BMC reports that power state; the controller checks again every few seconds until then. Each operation may take up to its `timeoutSeconds` (default 10 minutes). The first operation that fails fails the Job.
 
 The status records the progress: `completedOperations` counts the operations that are done, and the conditions are `Running`, then `Completed` or `Failed`, as for `v1alpha1` Jobs. The job controller does not create Task objects.
+
+An operation can also manage UEFI Secure Boot (`secureBoot`): enable or disable it, allow custom keys, reset the key databases or one of them, or import a certificate into one. One `secureBoot` operation does one of these; use one operation each to run several, in the order they are listed. The certificate of an import is read from a key of a ConfigMap in the namespace of the Job (`certificatePEMConfigMapRef`) and checked to be a PEM-encoded certificate before anything is sent to the BMC: the controller checks every import of the operations still to run before it connects, and retries instead of failing the Job when a reference cannot be read. Rufio reads ConfigMaps straight from the API server, so it needs `get` on the referenced ConfigMap only. See [boot modes](../BOOT_MODES.md) for examples.
+
+A power action is done once the BMC reports the power state it asked for. A state in transition, such as Redfish's `PoweringOn` and `PoweringOff`, is not that state: the controller keeps checking.
 
 The BMC connection of a Job is, in order: its `connection`; the `spec.bmc.connection` of the Hardware its `hardwareRef` names; for Jobs created through `v1alpha1`, the connection of the Machine their `machineRef` names.
 
@@ -113,6 +117,8 @@ spec:
     powerAction: "on"
 ```
 
+If a secret reference in the `connection` of a Task has no namespace, the secret is looked up in the namespace of the Task. A Job does not create Tasks; one that runs against a Machine's connection looks up the references of that connection that have no namespace in the Machine's namespace.
+
 ### Task controller
 
 The Task controller watches for Task objects on the cluster. When a new Task is created, the controller executes the corresponding action. Once the action is completed, the controller reconciles to check for the state of the physical machine. This ensures the action was completed successdully and marks the `status` as `Completed/Failed` accordingly.
@@ -126,6 +132,8 @@ Options per provider can be defined in the `spec.connection.providerOptions` fie
     2. under the hood, no other providers will be tried/used.
 
 `Machine` CR example:
+
+> Note: `redfish.disableEtagMatch: true` stops the Redfish provider from sending a resource's ETag in an `If-Match` header on PATCH and POST requests, for BMCs that reject their own ETag with `412 Precondition Failed`. It is available in `v1alpha1` and `v1alpha2` connections alike.
 
 > Note: The provider options below are not comprehensive. See the [spec](/api/v1alpha1/) for all available options.
 

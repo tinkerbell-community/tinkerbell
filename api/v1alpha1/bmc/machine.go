@@ -102,7 +102,8 @@ type Connection struct {
 
 	// AuthSecretRef is the SecretReference that contains authentication information of the Machine.
 	// The Secret must contain username and password keys. This is optional as it is not required when using
-	// the RPC provider.
+	// the RPC provider. If its namespace is empty, the Secret is in the namespace of the Machine or Task that
+	// holds this Connection.
 	// +optional
 	AuthSecretRef corev1.SecretReference `json:"authSecretRef"`
 
@@ -193,7 +194,7 @@ func WithMachineConditionMessage(m string) MachineSetConditionOption {
 
 // Machine is the Schema for the machines API.
 type Machine struct {
-	metav1.TypeMeta   `json:""`
+	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	Spec   MachineSpec   `json:"spec,omitempty"`
@@ -204,7 +205,7 @@ type Machine struct {
 
 // MachineList contains a list of Machines.
 type MachineList struct {
-	metav1.TypeMeta `json:""`
+	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []Machine `json:"items"`
 }

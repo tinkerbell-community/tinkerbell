@@ -119,6 +119,20 @@ func TestBMCJobV1Alpha2(t *testing.T) {
 	}
 }
 
+func TestDescribeSecureBootOperation(t *testing.T) {
+	enable, allow := true, false
+	ops := []bmcv1alpha2.Operations{
+		{SecureBoot: &bmcv1alpha2.SecureBootAction{Enable: &enable}},
+		{SecureBoot: &bmcv1alpha2.SecureBootAction{AllowCustomKeys: &allow, ResetKeys: &bmcv1alpha2.SecureBootResetKeysAction{ResetType: "ResetAllKeysToDefault"}}},
+	}
+	if kind, details := describeOperation(ops[0]); kind != "Secure Boot" || details != "on" {
+		t.Errorf("describeOperation = %q, %q", kind, details)
+	}
+	if want := "secure boot on, secure boot custom keys off, reset keys ResetAllKeysToDefault"; operationsSummary(ops) != want {
+		t.Errorf("operationsSummary = %q, want %q", operationsSummary(ops), want)
+	}
+}
+
 func TestHandleBMCJobDetailV1Alpha2(t *testing.T) {
 	kubeClient := newFakeKubeClient(newTestNamespace("default"), newHardwareJob())
 	c, w := setupTestContext("/bmc/jobs/default/provision", kubeClient)

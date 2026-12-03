@@ -1,11 +1,13 @@
 package grpc
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
@@ -64,6 +66,15 @@ func (h *Handler) enroll(ctx context.Context, agentID string, attr *data.AgentAt
 		journal.Log(ctx, "error getting workflow rules", "error", err)
 		return errors.Join(ErrBackendRead, status.Errorf(codes.Internal, "error getting workflow rules: %v", err))
 	}
+	// The backend lists WorkflowRuleSets and Policies in no particular order. Sort them by namespace,
+	// then name, so that when several match the same number of patterns, the first of them always wins:
+	// the rule sets first, then the Policies.
+	slices.SortFunc(wrs, func(a, b tinkerbell.WorkflowRuleSet) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+	slices.SortFunc(policies, func(a, b v1alpha2.Policy) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
 	name, err := makeValidName(agentID, workflowPrefix)
 	if err != nil {
 		journal.Log(ctx, "error making agentID a valid Kubernetes name", "error", err)
@@ -203,6 +214,8 @@ func ruleSetWorkflow(name, agentID string, wrs tinkerbell.WorkflowRuleSet, hardw
 			Labels: map[string]string{
 				"tinkerbell.org/auto-enrollment": "true",
 			},
+			// Not wrs.APIVersion and wrs.Kind: only a cache fills in TypeMeta, so a
+			// WorkflowRuleSet read any other way would give the Workflow an owner reference with neither.
 			OwnerReferences: []metav1.OwnerReference{
 				{
 					APIVersion: tinkerbell.GroupVersion.String(),

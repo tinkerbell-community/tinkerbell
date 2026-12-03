@@ -17,6 +17,7 @@ HELM_REPO_NAME ?= ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts
 ########### Tools variables ###########
 # Tool versions
 GOLANGCI_LINT_VERSION  := v2.15.0
+HELM_UNITTEST_VERSION  := v1.2.1
 
 GORELEASER_VER := v2.12.2
 GORELEASER_BIN := goreleaser
@@ -110,6 +111,20 @@ helm-lint: ## Lint the Helm chart
 helm-template: ## Helm template for Tinkerbell
 	helm template test helm/tinkerbell --set "trustedProxies={127.0.0.1/24}" --set "publicIP=1.1.1.1" --set "artifactsFileServer=http://2.2.2.2" 2>&1 >/dev/null
 	helm template test helm/tinkerbell --set "trustedProxies={127.0.0.1/24}" --set "publicIP=1.1.1.1" --set "artifactsFileServer=http://2.2.2.2" --set "deployment.envs.globals.bindAddress=192.0.2.10" | grep -F -q 'TINKERBELL_BIND_ADDRESS_V4: "192.0.2.10"'
+
+HELM_PLUGINS_DIR ?= $(CURDIR)/out/helm-plugins
+# Helm 4 verifies plugin signatures by default, which git installs do not support.
+HELM_PLUGIN_VERIFY_FLAG = $(if $(filter v3.%,$(shell helm version --template '{{.Version}}')),,--verify=false)
+
+$(HELM_PLUGINS_DIR)/.helm-unittest-$(HELM_UNITTEST_VERSION).stamp:
+	mkdir -p $(HELM_PLUGINS_DIR)
+	HELM_PLUGINS=$(HELM_PLUGINS_DIR) helm plugin uninstall unittest >/dev/null 2>&1 || true
+	HELM_PLUGINS=$(HELM_PLUGINS_DIR) helm plugin install https://github.com/helm-unittest/helm-unittest.git --version $(HELM_UNITTEST_VERSION) $(HELM_PLUGIN_VERIFY_FLAG)
+	touch $@
+
+.PHONY: helm-test
+helm-test: $(HELM_PLUGINS_DIR)/.helm-unittest-$(HELM_UNITTEST_VERSION).stamp ## Run the Helm chart unit tests in helm/tinkerbell/tests
+	HELM_PLUGINS=$(HELM_PLUGINS_DIR) helm unittest --strict helm/tinkerbell
 
 ######### Helm charts - end   #########
 

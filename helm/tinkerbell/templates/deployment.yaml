@@ -50,7 +50,7 @@ spec:
     spec:
       containers:
         - name: tinkerbell
-          image: {{ .Values.deployment.image }}:{{ coalesce .Values.deployment.imageTag .Chart.AppVersion }}
+          image: "{{ .Values.deployment.image }}:{{ coalesce .Values.deployment.imageTag .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.deployment.imagePullPolicy }}
           {{- range .Values.deployment.additionalArgs }}
           args:
@@ -201,7 +201,7 @@ spec:
       volumes:
       - name: captain-artifacts
         image:
-          reference: {{ .Values.deployment.captainImage }}:{{ .Values.deployment.captainImageTag }}
+          reference: "{{ .Values.deployment.captainImage }}:{{ .Values.deployment.captainImageTag }}"
           pullPolicy: IfNotPresent
       {{- with .Values.deployment.volumes }}
       {{- toYaml . | nindent 6 }}

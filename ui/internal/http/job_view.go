@@ -72,8 +72,31 @@ func describeOperation(op bmcv1alpha2.Operations) (kind, details string) {
 			parts = append(parts, "HTTP boot TLS "+*n.HTTPBootTLSMode)
 		}
 		return "Network Boot", strings.Join(parts, ", ")
+	case op.SecureBoot != nil:
+		return "Secure Boot", describeSecureBoot(op.SecureBoot)
 	}
 	return "Unknown", ""
+}
+
+// describeSecureBoot names what a SecureBoot operation changes.
+func describeSecureBoot(s *bmcv1alpha2.SecureBootAction) string {
+	var parts []string
+	if s.Enable != nil {
+		parts = append(parts, onOff(*s.Enable))
+	}
+	if s.AllowCustomKeys != nil {
+		parts = append(parts, "custom keys "+onOff(*s.AllowCustomKeys))
+	}
+	if s.ResetKeys != nil {
+		parts = append(parts, "reset keys "+s.ResetKeys.ResetType)
+	}
+	if s.DatabaseResetKeys != nil {
+		parts = append(parts, "reset "+s.DatabaseResetKeys.Database+" keys "+s.DatabaseResetKeys.ResetType)
+	}
+	if s.CertificateImport != nil {
+		parts = append(parts, "import certificate into "+s.CertificateImport.Database)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func onOff(b bool) string {

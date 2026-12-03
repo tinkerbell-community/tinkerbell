@@ -45,8 +45,6 @@ ui/
 │   ├── scripts.templ    # JavaScript functionality
 │   ├── tables.templ     # Table components
 │   └── types.go         # Template data types
-├── Makefile             # UI-specific build targets (included by top-level)
-├── package.json         # Bun dependencies (Tailwind CSS)
 └── ui.go               # Main UI entry point
 ```
 
@@ -64,7 +62,7 @@ ui/
 ### Modifying Templates
 
 1. Edit `.templ` files in the `templates/` directory
-2. Run `make ui-generate` to compile templates and CSS
+2. Run `go generate ./ui/...` to compile templates (templ, pinned in `go.mod`) and CSS
 3. Restart Tinkerbell to see changes
 
 ### Template Syntax
@@ -92,4 +90,4 @@ templ MyComponent(title string, items []string) {
 ### Modifying Styles
 
 1. Edit `assets/css/input.css` for Tailwind configuration or custom CSS
-2. Run `make ui-css` to rebuild, or `make ui-css-watch` for auto-rebuild
+2. Run `go generate ./ui/assets/...` to rebuild the CSS, or `go run ./script/tailwindcss --cwd . -i ui/assets/css/input.css -o ui/assets/css/output.css --watch` for auto-rebuild
