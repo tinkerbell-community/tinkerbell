@@ -86,7 +86,7 @@ kubectl annotate hardware <name> bmc.tinkerbell.org/reboot=hard   # power off, t
 kubectl annotate hardware <name> bmc.tinkerbell.org/reboot=soft   # an orderly shutdown, then on
 ```
 
-Rufio removes the annotation, then runs the reboot as a Job named `<hardware>-reboot-<unix time>` that references the Hardware, so the Job is the record of it. Removing the annotation first means one request never reboots the machine twice. A value that is neither, or a Hardware without a BMC connection, gets a Warning event and nothing else.
+Rufio runs the reboot as a Job named `<hardware>-reboot-<time>` that references the Hardware and is deleted with it, so the Job is the record of it. It swaps the request for an internal `bmc.tinkerbell.org/reboot-job` marker naming the Job before creating it, so a request reboots the machine exactly once, even when creating the Job fails and is retried. A value that is neither, or a Hardware without a BMC connection, gets a Warning event and nothing else.
 
 #### Certificate verification
 

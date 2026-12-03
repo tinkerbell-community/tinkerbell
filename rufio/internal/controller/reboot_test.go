@@ -2,6 +2,9 @@ package controller_test
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	"k8s.io/client-go/tools/events"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
@@ -129,5 +133,63 @@ func TestHardwareReportsComponentHealth(t *testing.T) {
 	healthy := condition(getHardware(t, cl, hw).Status.Conditions, bmcv2.ConditionTypeHealthy)
 	if healthy == nil || healthy.Status != bmcv2.ConditionStatusFalse || healthy.Message == "" {
 		t.Errorf("Healthy = %+v, want False naming the PSU", healthy)
+	}
+}
+
+func TestHardwareRebootSurvivesAFailedJobCreate(t *testing.T) {
+	hw := hardwareWithConnection()
+	hw.Annotations = map[string]string{controller.RebootAnnotation: "hard"}
+
+	base := rebootTestClient(t, hw, createSecret())
+	var failCreate atomic.Bool
+	failCreate.Store(true)
+	cl := interceptor.NewClient(base.(ctrlclient.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			if _, isJob := obj.(*bmcv2.Job); isJob && failCreate.Load() {
+				return errors.New("webhook timeout")
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	r := controller.NewHardwareReconciler(cl, events.NewFakeRecorder(8), newTestClient(&testProvider{Powerstate: "on"}), time.Minute, 0, false)
+
+	if _, err := r.Reconcile(context.Background(), hardwareRequest(hw)); err == nil {
+		t.Fatal("a failed Job create must be retried, so Reconcile returns an error")
+	}
+	if len(rebootJobs(t, cl)) != 0 {
+		t.Fatal("no Job yet")
+	}
+
+	failCreate.Store(false)
+	if _, err := r.Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
+		t.Fatalf("retry: Reconcile() error = %v", err)
+	}
+	if got := len(rebootJobs(t, cl)); got != 1 {
+		t.Fatalf("got %d Jobs after the retry, want exactly 1", got)
+	}
+
+	// Once done, nothing is left to retry.
+	if _, err := r.Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	if got := len(rebootJobs(t, cl)); got != 1 {
+		t.Fatalf("got %d Jobs, want still 1", got)
+	}
+	for key := range getHardware(t, cl, hw).Annotations {
+		if strings.HasPrefix(key, "bmc.tinkerbell.org/reboot") {
+			t.Errorf("annotation %s left on the Hardware", key)
+		}
+	}
+}
+
+func TestHardwareRebootJobIsOwnedByTheHardware(t *testing.T) {
+	hw := hardwareWithConnection()
+	hw.UID = "hw-uid"
+	hw.Annotations = map[string]string{controller.RebootAnnotation: "hard"}
+	cl, _ := reconcileReboot(t, hw)
+
+	jobs := rebootJobs(t, cl)
+	if len(jobs) != 1 || len(jobs[0].OwnerReferences) != 1 || jobs[0].OwnerReferences[0].Name != hw.Name || jobs[0].OwnerReferences[0].Kind != "Hardware" {
+		t.Errorf("want one Job owned by the Hardware, got %+v", jobs)
 	}
 }

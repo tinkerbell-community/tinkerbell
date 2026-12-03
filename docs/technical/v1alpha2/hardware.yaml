@@ -9,7 +9,7 @@ metadata:
     # Cluster API Provider Tinkerbell never selects Hardware carrying it for a new machine.
     tinkerbell.org/disabled: "hardware is under maintenance"
     # Reboots the Hardware through its BMC: "hard" (or empty) or "soft". Rufio removes the
-    # annotation and runs the reboot as a bmc Job named <hardware>-reboot-<unix time>.
+    # annotation and runs the reboot as a bmc Job named <hardware>-reboot-<time>.
     # bmc.tinkerbell.org/reboot: "hard"
 spec:
   agentID: "1234"

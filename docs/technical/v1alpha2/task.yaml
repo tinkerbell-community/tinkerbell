@@ -26,7 +26,8 @@ spec:
       # Runs the Action up to 4 times until it succeeds; 0 and 1 both mean once.
       retries: 4
       # Bounds all the tries together. Leave it unset for no limit of the Action's own; the Task
-      # and Workflow timeouts still apply.
+      # and Workflow timeouts still apply. Agents older than this behaviour (pinned HookOS or
+      # CaptainOS images) time an Action without it out at once, so set it for them.
       timeoutSeconds: 120
       background: false
     - name: "action 2"
@@ -50,7 +51,8 @@ spec:
       # Runs the Action up to 4 times until it succeeds; 0 and 1 both mean once.
       retries: 4
       # Bounds all the tries together. Leave it unset for no limit of the Action's own; the Task
-      # and Workflow timeouts still apply.
+      # and Workflow timeouts still apply. Agents older than this behaviour (pinned HookOS or
+      # CaptainOS images) time an Action without it out at once, so set it for them.
       timeoutSeconds: 120
       background: false
   env:
