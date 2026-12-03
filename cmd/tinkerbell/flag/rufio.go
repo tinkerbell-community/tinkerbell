@@ -18,6 +18,8 @@ func RegisterRufioFlags(fs *Set, t *RufioConfig) {
 	fs.Register(RufioInventoryRefreshInterval, ffval.NewValueDefault(&t.Config.InventoryRefreshInterval, t.Config.InventoryRefreshInterval))
 	fs.Register(RufioEnableInventoryCollection, ffval.NewValueDefault(&t.Config.EnableInventoryCollection, t.Config.EnableInventoryCollection))
 	fs.Register(RufioMaxConcurrentReconciles, ffval.NewValueDefault(&t.Config.MaxConcurrentReconciles, t.Config.MaxConcurrentReconciles))
+	fs.Register(RufioVerifyBMCTLS, ffval.NewValueDefault(&t.Config.VerifyBMCTLS, t.Config.VerifyBMCTLS))
+	fs.Register(RufioBMCCAFile, ffval.NewValueDefault(&t.Config.BMCCAFile, t.Config.BMCCAFile))
 	fs.Register(RufioLogLevel, ffval.NewValueDefault(&t.LogLevel, t.LogLevel))
 }
 
@@ -49,6 +51,16 @@ var RufioInventoryRefreshInterval = Config{
 var RufioEnableInventoryCollection = Config{
 	Name:  "rufio-enable-inventory-collection",
 	Usage: "enable out-of-band BMC hardware inventory collection; individual Hardware objects can additionally opt out via the tinkerbell.org/disable-outofband-inventory annotation",
+}
+
+var RufioVerifyBMCTLS = Config{
+	Name:  "rufio-verify-bmc-tls",
+	Usage: "verify the TLS certificate of every BMC whose connection does not set insecureTLS; set insecureTLS: true on BMCs with self-signed certificates, or give their CA with --rufio-bmc-ca-file, before enabling",
+}
+
+var RufioBMCCAFile = Config{
+	Name:  "rufio-bmc-ca-file",
+	Usage: "PEM file of certificate authorities BMC certificates may chain to, in addition to the system ones; used with --rufio-verify-bmc-tls",
 }
 
 var RufioLogLevel = Config{

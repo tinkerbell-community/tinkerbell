@@ -79,6 +79,8 @@ deployment:
       logLevel: 0
       maxConcurrentReconciles: 1
       powerCheckInterval: "30m0s"
+      verifyBmcTls: false # verify BMC TLS certificates unless a connection sets insecureTLS: true; see docs/technical/rufio/BMC_TLS.md before enabling
+      bmcCaFile: "" # PEM file, inside the container, of CAs BMC certificates may chain to; used with verifyBmcTls
     secondstar:
       port: 2222
       hostKey: ""

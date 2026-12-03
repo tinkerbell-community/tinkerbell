@@ -18,7 +18,7 @@ import (
 // conn: the username and password from its credentials Secret or, for the RPC
 // provider, which needs no credentials, its HMAC secrets.
 func bmcCredentials(ctx context.Context, c client.Client, conn *bmc.Connection) (username, password string, opts *BMCOptions, err error) {
-	opts = &BMCOptions{ProviderOptions: conn.ProviderOptions}
+	opts = &BMCOptions{ProviderOptions: conn.ProviderOptions, insecureTLS: conn.InsecureTLS}
 	if po := conn.ProviderOptions; po != nil && po.RPC != nil {
 		if po.RPC.HMAC != nil && len(po.RPC.HMAC.Secrets) > 0 {
 			se, err := retrieveHMACSecrets(ctx, c, po.RPC.HMAC.Secrets)

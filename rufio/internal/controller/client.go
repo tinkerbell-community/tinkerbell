@@ -19,8 +19,10 @@ import (
 type ClientFunc func(ctx context.Context, log logr.Logger, hostIP, username, password string, opts *BMCOptions) (*bmclib.Client, error)
 
 // NewClientFunc returns a new BMCClientFactoryFunc. The timeout parameter determines the
-// maximum time to probe for compatible interfaces.
-func NewClientFunc(timeout time.Duration) ClientFunc {
+// maximum time to probe for compatible interfaces; tls whether BMC certificates are verified.
+func NewClientFunc(timeout time.Duration, tls TLSVerification) ClientFunc {
+	warner := &tlsWarner{}
+
 	// Initializes a bmclib client based on input host and credentials
 	// Establishes a connection with the bmc with client.Open
 	// Returns a bmclib.Client.
@@ -31,6 +33,12 @@ func NewClientFunc(timeout time.Duration) ClientFunc {
 		}
 		log = log.WithValues("host", hostIP, "username", username)
 		o = append(o, bmclib.WithLogger(log))
+		switch {
+		case tls.verify(opts):
+			o = append(o, bmclib.WithSecureTLS(tls.RootCAs))
+		case opts == nil || !opts.insecureTLS:
+			warner.warn(log, hostIP)
+		}
 		client := bmclib.NewClient(hostIP, username, password, o...)
 
 		ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -55,6 +63,8 @@ func NewClientFunc(timeout time.Duration) ClientFunc {
 type BMCOptions struct {
 	*bmc.ProviderOptions
 	rpcSecrets map[rpc.Algorithm][]string
+	// insecureTLS is the connection's insecureTLS: its certificate is never verified.
+	insecureTLS bool
 }
 
 func (b BMCOptions) Translate(host string) []bmclib.Option {
