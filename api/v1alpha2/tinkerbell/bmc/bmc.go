@@ -79,9 +79,13 @@ type ConditionStatus string
 const (
 	ConditionTypeBMCContactable ConditionType = "Contactable"
 	ConditionTypeBMCPowerState  ConditionType = "PowerState"
-	ConditionTypeCompleted      ConditionType = "Completed"
-	ConditionTypeFailed         ConditionType = "Failed"
-	ConditionTypeRunning        ConditionType = "Running"
+	// ConditionTypeHealthy summarizes the health the BMC reports for the machine's components in
+	// its out-of-band inventory: True when all report OK, False when any reports a warning or is
+	// critical. It is absent when the BMC reports no component health.
+	ConditionTypeHealthy   ConditionType = "Healthy"
+	ConditionTypeCompleted ConditionType = "Completed"
+	ConditionTypeFailed    ConditionType = "Failed"
+	ConditionTypeRunning   ConditionType = "Running"
 
 	ConditionStatusTrue    ConditionStatus = "True"
 	ConditionStatusFalse   ConditionStatus = "False"

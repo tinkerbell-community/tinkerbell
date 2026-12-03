@@ -218,7 +218,7 @@ func TestHardwareRefreshInventoryAnnotation(t *testing.T) {
 	if _, ok := got.Annotations["tinkerbell.org/refresh-inventory"]; ok {
 		t.Error("refresh-inventory annotation still present after a successful collection")
 	}
-	if len(got.Status.Conditions) != 2 {
+	if condition(got.Status.Conditions, bmcv2.ConditionTypeBMCContactable) == nil || condition(got.Status.Conditions, bmcv2.ConditionTypeBMCPowerState) == nil {
 		t.Errorf("conditions = %v, want Contactable and PowerState", conditionSummary(got.Status.Conditions))
 	}
 }

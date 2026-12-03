@@ -7,6 +7,7 @@ import (
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	bmcv2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	"k8s.io/client-go/tools/events"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -115,5 +116,18 @@ func TestHardwareBMCChangedLetsRebootRequestsThrough(t *testing.T) {
 	newer.Annotations = map[string]string{controller.RebootAnnotation: "hard"}
 	if !controller.HardwareBMCChanged.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: newer}) {
 		t.Error("a reboot request must reach the reconciler")
+	}
+}
+
+func TestHardwareReportsComponentHealth(t *testing.T) {
+	hw := hardwareWithConnection()
+	hw.Status.Attributes = &inventory.HardwareAttributes{OutOfBand: &inventory.Attributes{
+		PSUs: []inventory.PSU{{Model: "PWS-1K", Status: &inventory.ComponentStatus{Health: "Critical"}}},
+	}}
+	cl, _ := reconcileReboot(t, hw)
+
+	healthy := condition(getHardware(t, cl, hw).Status.Conditions, bmcv2.ConditionTypeHealthy)
+	if healthy == nil || healthy.Status != bmcv2.ConditionStatusFalse || healthy.Message == "" {
+		t.Errorf("Healthy = %+v, want False naming the PSU", healthy)
 	}
 }

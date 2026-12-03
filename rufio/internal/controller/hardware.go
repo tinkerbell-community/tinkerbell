@@ -151,6 +151,9 @@ func (r *HardwareReconciler) poll(ctx context.Context, logger logr.Logger, hw *v
 	// Failures never affect the conditions or the result.
 	r.reconcileInventoryIfDue(ctx, logger, bmcClient, hw)
 
+	// From the inventory as stored: one collected just now shows on the next poll.
+	conditions = r.healthCondition(conditions, hw)
+
 	return conditions, ctrl.Result{RequeueAfter: r.powerCheckInterval}, nil
 }
 
@@ -239,7 +242,7 @@ func (r *HardwareReconciler) patchConditions(ctx context.Context, before *v1alph
 func withoutBMCConditions(conditions []bmc.Condition) []bmc.Condition {
 	var out []bmc.Condition
 	for _, c := range conditions {
-		if c.Type != bmc.ConditionTypeBMCContactable && c.Type != bmc.ConditionTypeBMCPowerState {
+		if c.Type != bmc.ConditionTypeBMCContactable && c.Type != bmc.ConditionTypeBMCPowerState && c.Type != bmc.ConditionTypeHealthy {
 			out = append(out, c)
 		}
 	}
