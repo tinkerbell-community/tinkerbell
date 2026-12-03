@@ -114,13 +114,14 @@ type Action struct {
 	Namespaces Namespaces `json:"namespaces,omitempty,omitzero" yaml:"namespaces,omitempty,omitzero"`
 
 	// Retries is the number of times the Action should be run until completed successfully.
-	// Zero value means no retries.
+	// Zero and one both mean it is run once.
 	// +kubebuilder:validation:Minimum=0
 	Retries int `json:"retries,omitempty,omitzero" yaml:"retries,omitempty,omitzero"`
 
 	// TimeoutSeconds is the total number of seconds the Action is allowed to run without completing
 	// before marking it as timed out.
-	// This includes all retries.
+	// This includes all retries. Unset or zero means the Action has no timeout of its own; the
+	// Task and Workflow timeouts still apply.
 	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty,omitzero" yaml:"timeoutSeconds,omitempty,omitzero"`
 
 	// Background or Detach indicates that the Action should be run in the background and not block the execution of other Actions.

@@ -82,7 +82,7 @@ spec:
 
 At render time each object is evaluated against its JSON representation, so every path segment is a **key lookup using the JSON field name**, not the Go struct field name:
 
-- Paths use the lowercase/camelCase JSON names, e.g. `.hardware.spec.attributes.arch`, not `.Hardware.Spec.Attributes.Arch`.
+- Paths use the lowercase/camelCase JSON names, e.g. `.hardware.spec.arch`, not `.Hardware.Spec.Arch`.
 - Lookups are **case-sensitive**. `.task.spec.env.one` matches the key `one`; it will not match `One` or `ONE`.
 - Dot access only works for keys that are valid template identifiers (letters, digits, `_`, not starting with a digit). For any other key — MAC addresses, keys containing `.` or `-`, etc. — use the `index` function:
 
@@ -159,7 +159,7 @@ When a task sets `spec.tasks[].hardware.hardwareRef`, `.hardware` provides acces
 The Workflow is rendered for each of its tasks, with that task's Hardware. For a task without a `hardwareRef` (for example one run by an administrative Agent), it is rendered with the Hardware of the first task that has one, so every task sees the same rendering. A Workflow can only use Hardware in its own namespace.
 
 ```gotemplate
-{{ .hardware.spec.attributes.arch }}
+{{ .hardware.spec.arch }}
 ```
 
 ## Task templating
@@ -183,10 +183,10 @@ If the `Workflow` that uses the `Task` sets `spec.tasks[].hardware.hardwareRef`,
 
 ```gotemplate
 # Access hardware attributes
-{{ .hardware.spec.attributes.arch }}
+{{ .hardware.spec.arch }}
 
 # Conditional on a hardware attribute
-{{ eq .hardware.spec.attributes.arch "amd64" }}
+{{ eq .hardware.spec.arch "amd64" }}
 
 # Access a map-keyed network interface field
 {{ (index .hardware.spec.networkInterfaces "52:54:00:41:05:c6").ipam.ipv4.gateway }}
@@ -269,7 +269,7 @@ Each Action has an optional `if` field that determines whether the Action runs. 
 ```yaml
 actions:
   - name: "only on amd64"
-    if: '{{ eq .hardware.spec.attributes.arch "amd64" }}'
+    if: '{{ eq .hardware.spec.arch "amd64" }}'
     image: "alpine"
 ```
 
@@ -324,7 +324,7 @@ To express a conditional, keep the branching **inside** a single field's value r
 ```yaml
 # Works: the conditional resolves to a string value within one field.
 env:
-  IMAGE: '{{ if regexMatch "a(arch|rm)" (lower .hardware.spec.attributes.arch) }}alpine:latest{{ else }}quay.io/tinkerbell/actions/kexec:latest{{ end }}'
+  IMAGE: '{{ if regexMatch "a(arch|rm)" (lower .hardware.spec.arch) }}alpine:latest{{ else }}quay.io/tinkerbell/actions/kexec:latest{{ end }}'
 ```
 
 ```yaml

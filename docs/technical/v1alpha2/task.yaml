@@ -7,7 +7,7 @@ metadata:
 spec:
   actions:
     - name: "action 1"
-      if: '{{ eq .hardware.spec.attributes.arch "amd64" }}'
+      if: '{{ eq .hardware.spec.arch "amd64" }}'
       image: "alpine"
       command: "/bin/sleep"
       args:
@@ -17,17 +17,20 @@ spec:
         # Reference templating: access a referenced ConfigMap's data
         REGISTRY_URL: "{{ .references.clusterConfig.data.registryURL }}"
         # Hardware templating: access fields from the Hardware object
-        DEVICE_ARCH: "{{ .hardware.spec.attributes.arch }}"
+        DEVICE_ARCH: "{{ .hardware.spec.arch }}"
       volumes:
         - "/var/data:/var-data:ro"
       namespaces:
         network: "host"
         pid: "host"
+      # Runs the Action up to 4 times until it succeeds; 0 and 1 both mean once.
       retries: 4
+      # Bounds all the tries together. Leave it unset for no limit of the Action's own; the Task
+      # and Workflow timeouts still apply.
       timeoutSeconds: 120
       background: false
     - name: "action 2"
-      if: '{{ eq .hardware.spec.attributes.arch "amd64" }}'
+      if: '{{ eq .hardware.spec.arch "amd64" }}'
       image: "alpine"
       command: "/bin/sh"
       args:
@@ -38,13 +41,16 @@ spec:
         # Reference templating: access a referenced ConfigMap's data
         REGISTRY_URL: "{{ .references.clusterConfig.data.registryURL }}"
         # Hardware templating: access fields from the Hardware object
-        DEVICE_ARCH: "{{ .hardware.spec.attributes.arch }}"
+        DEVICE_ARCH: "{{ .hardware.spec.arch }}"
       volumes:
         - "/var/data:/var-data:ro"
       namespaces:
         network: "host"
         pid: "host"
+      # Runs the Action up to 4 times until it succeeds; 0 and 1 both mean once.
       retries: 4
+      # Bounds all the tries together. Leave it unset for no limit of the Action's own; the Task
+      # and Workflow timeouts still apply.
       timeoutSeconds: 120
       background: false
   env:

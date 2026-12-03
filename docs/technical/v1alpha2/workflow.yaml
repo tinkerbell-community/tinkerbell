@@ -5,6 +5,7 @@ metadata:
   name: example
   namespace: tinkerbell
   annotations:
+    # Only a human-readable reason: spec.disabled below is what pauses the Workflow.
     tinkerbell.org/disabled: "waiting for hardware readiness"
 spec:
   # Disabled pauses the Workflow without deleting it. The tinkerbell.org/disabled

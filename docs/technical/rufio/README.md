@@ -73,6 +73,25 @@ A `v1alpha2` Hardware can hold its BMC connection itself, in `spec.bmc.connectio
 
 A Hardware created through `v1alpha1` whose `bmcRef` names a Machine gets that Machine's connection as `spec.bmc.connection`, with the annotation `bmc.tinkerbell.org/machine: <namespace>/<name>`. While the annotation is there, the connection follows the Machine, and the Hardware conditions show the Machine's state: the machine controller keeps polling the Machine, and the BMC is not polled a second time. A connection without the annotation is never changed; remove the annotation to manage the connection on the Hardware.
 
+#### Health
+
+When the out-of-band inventory holds the health the BMC reports for components (Redfish `Status.Health`), the Hardware also gets a `Healthy` condition: `True` when every component that reports a health reports `OK`, `False` when any does not, with the components named in the message, for example `psus[1] (PWS-1K): Critical`. A BMC that reports no component health gives no condition. The condition follows the stored inventory, so it changes on the poll after a new collection.
+
+#### Reboot requests
+
+Annotate a Hardware to reboot it through its BMC:
+
+```sh
+kubectl annotate hardware <name> bmc.tinkerbell.org/reboot=hard   # power off, then on; also the default for an empty value
+kubectl annotate hardware <name> bmc.tinkerbell.org/reboot=soft   # an orderly shutdown, then on
+```
+
+Rufio removes the annotation, then runs the reboot as a Job named `<hardware>-reboot-<unix time>` that references the Hardware, so the Job is the record of it. Removing the annotation first means one request never reboots the machine twice. A value that is neither, or a Hardware without a BMC connection, gets a Warning event and nothing else.
+
+#### Certificate verification
+
+Rufio does not verify BMC certificates unless it is started with `--rufio-verify-bmc-tls`; see [BMC TLS](BMC_TLS.md).
+
 ### Task API
 
 The task type represents a single one-off action performed against a BMC of a physical machine.

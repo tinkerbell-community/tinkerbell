@@ -116,14 +116,15 @@ spec:
                     retries:
                       description: |-
                         Retries is the number of times the Action should be run until completed successfully.
-                        Zero value means no retries.
+                        Zero and one both mean it is run once.
                       minimum: 0
                       type: integer
                     timeoutSeconds:
                       description: |-
                         TimeoutSeconds is the total number of seconds the Action is allowed to run without completing
                         before marking it as timed out.
-                        This includes all retries.
+                        This includes all retries. Unset or zero means the Action has no timeout of its own; the
+                        Task and Workflow timeouts still apply.
                       format: int64
                       type: integer
                     volumes:
