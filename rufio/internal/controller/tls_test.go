@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,5 +221,35 @@ func TestAMTCertificatePinReachesTheProvider(t *testing.T) {
 	}
 	if got := open(right); strings.Contains(got, "pinned fingerprint") {
 		t.Errorf("right pin: error %q blames the pin", got)
+	}
+}
+
+// A pin is only checked on a TLS connection: with the default scheme (http) the AMT driver
+// would send its commands in clear text to an unauthenticated device, so it is dropped under
+// verification exactly as for an unpinned connection.
+func TestAMTPinOverPlainHTTPIsNotUsed(t *testing.T) {
+	for name, scheme := range map[string]string{"http": "http", "unset": ""} {
+		t.Run(name, func(t *testing.T) {
+			var wsman atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "wsman") {
+					wsman.Add(1)
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer srv.Close()
+
+			host, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+			port, _ := strconv.Atoi(portStr)
+			opts := amtOptions(port, strings.Repeat("00", sha256.Size))
+			opts.IntelAMT.HostScheme = scheme
+
+			if _, err := NewClientFunc(10*time.Second, TLSVerification{Enabled: true})(context.Background(), logr.Discard(), host, "admin", "pw", opts); err == nil {
+				t.Fatal("opening a plain test server as a BMC must fail")
+			}
+			if n := wsman.Load(); n != 0 {
+				t.Errorf("%d AMT requests were sent over plain HTTP, want none", n)
+			}
+		})
 	}
 }

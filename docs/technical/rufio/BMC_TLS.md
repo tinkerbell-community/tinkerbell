@@ -22,7 +22,7 @@ With verification on:
   over IPMI or AMT instead. Naming them in `preferredOrder` is choosing them knowingly;
 - Intel AMT is also used, without being named, when its connection pins the device certificate with
   `providerOptions.intelAMT.pinnedCertSHA256` (hex SHA-256 of the DER certificate, colons allowed;
-  use `hostScheme: https`). AMT's certificate is self-signed, so the pin is what authenticates the
+  which requires `hostScheme: https`: the pin is only checked on a TLS connection, so the API rejects a pin with any other scheme, and Rufio treats such a connection as unpinned and drops the AMT driver under verification). AMT's certificate is self-signed, so the pin is what authenticates the
   device: the connection fails unless the device presents exactly that certificate. The pin is applied
   whether or not verification is on. Read the fingerprint of a device you trust with, for example,
   `openssl s_client -connect host:16993 </dev/null | openssl x509 -noout -fingerprint -sha256`.

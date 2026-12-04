@@ -34,7 +34,8 @@ var unverifiedProtocols = map[string]bool{"ipmi": true, "AMT": true}
 
 // verifiedDrivers keeps, of drivers, those whose certificates verification covers, and those the
 // connection names in its preferredOrder: naming a provider is choosing it. amtPinned says the
-// connection pins the AMT certificate, which authenticates the device, so AMT is kept too. Without this, a BMC
+// connection pins the AMT certificate and reaches it over https, which authenticates the device,
+// so AMT is kept too (a pin over plain http authenticates nothing). Without this, a BMC
 // whose certificate fails verification would silently be reached over IPMI or AMT instead.
 // "ipmi" and "ipmitool" both name the two IPMI drivers, as Tinkerbell calls bmclib's ipmitool "ipmi".
 func verifiedDrivers(drivers registrar.Drivers, named []string, amtPinned bool) registrar.Drivers {

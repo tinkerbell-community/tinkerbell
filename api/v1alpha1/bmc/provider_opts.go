@@ -31,6 +31,7 @@ type IPMITOOLOptions struct {
 }
 
 // IntelAMTOptions contains the intelAMT provider specific options.
+// +kubebuilder:validation:XValidation:rule="!has(self.pinnedCertSHA256) || (has(self.hostScheme) && self.hostScheme == 'https')",message="pinnedCertSHA256 requires hostScheme https"
 type IntelAMTOptions struct {
 	// Port that intelAMT will use for calls.
 	// +optional
@@ -47,7 +48,7 @@ type IntelAMTOptions struct {
 	// that no CA verifies, so a pin is the only way to authenticate one. With the pin set, the
 	// connection fails unless the device presents that certificate, and Intel AMT is used even
 	// when Rufio verifies BMC TLS certificates (--rufio-verify-bmc-tls) and preferredOrder does
-	// not name it. It only matters with hostScheme https.
+	// not name it. It requires hostScheme https: the pin is only checked on a TLS connection.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^([0-9a-fA-F]{2}:?){31}[0-9a-fA-F]{2}$`
 	PinnedCertSHA256 string `json:"pinnedCertSHA256,omitempty"`

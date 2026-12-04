@@ -51,7 +51,7 @@ func NewClientFunc(timeout time.Duration, tls TLSVerification) ClientFunc {
 			named = toStringSlice(opts.PreferredOrder)
 		}
 		if tls.verify(opts) {
-			client.Registry.Drivers = verifiedDrivers(client.Registry.Drivers, named, opts.amtPin() != "")
+			client.Registry.Drivers = verifiedDrivers(client.Registry.Drivers, named, opts.amtPinned())
 		}
 		pinAMT(client, log, hostIP, username, password, opts)
 		if len(named) > 0 {
@@ -78,6 +78,13 @@ func (b *BMCOptions) amtPin() string {
 	}
 
 	return strings.ToLower(strings.ReplaceAll(b.IntelAMT.PinnedCertSHA256, ":", ""))
+}
+
+// amtPinned reports whether the connection authenticates its AMT device with a pinned
+// certificate. The pin is only checked on a TLS connection, and the AMT scheme defaults to
+// http, so a pin with any other scheme than https authenticates nothing.
+func (b *BMCOptions) amtPinned() bool {
+	return b.amtPin() != "" && b.IntelAMT.HostScheme == "https"
 }
 
 // pinAMT pins the AMT certificate of a connection that asks for it. bmclib has no client option
