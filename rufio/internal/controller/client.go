@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"dario.cat/mergo"
 	"github.com/bmc-toolbox/bmclib/v2"
 	"github.com/bmc-toolbox/bmclib/v2/providers/homeassistant"
+	"github.com/bmc-toolbox/bmclib/v2/providers/intelamt"
 	"github.com/bmc-toolbox/bmclib/v2/providers/rpc"
 	"github.com/ccoveille/go-safecast/v2"
 	"github.com/go-logr/logr"
@@ -49,8 +51,9 @@ func NewClientFunc(timeout time.Duration, tls TLSVerification) ClientFunc {
 			named = toStringSlice(opts.PreferredOrder)
 		}
 		if tls.verify(opts) {
-			client.Registry.Drivers = verifiedDrivers(client.Registry.Drivers, named)
+			client.Registry.Drivers = verifiedDrivers(client.Registry.Drivers, named, opts.amtPin() != "")
 		}
+		pinAMT(client, log, hostIP, username, password, opts)
 		if len(named) > 0 {
 			client.Registry.Drivers = client.Registry.PreferDriver(named...)
 		}
@@ -64,6 +67,47 @@ func NewClientFunc(timeout time.Duration, tls TLSVerification) ClientFunc {
 		log.Info("Connected to BMC", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulOpenConns)
 
 		return client, nil
+	}
+}
+
+// amtPin returns the AMT certificate fingerprint the connection pins, normalized to what the
+// AMT library compares: lower-case hex without colons. It is empty when there is none.
+func (b *BMCOptions) amtPin() string {
+	if b == nil || b.ProviderOptions == nil || b.IntelAMT == nil {
+		return ""
+	}
+
+	return strings.ToLower(strings.ReplaceAll(b.IntelAMT.PinnedCertSHA256, ":", ""))
+}
+
+// pinAMT pins the AMT certificate of a connection that asks for it. bmclib has no client option
+// for the pin, so the AMT driver it registered is replaced, in the same place in the order, by
+// one that has it.
+func pinAMT(client *bmclib.Client, log logr.Logger, host, username, password string, opts *BMCOptions) {
+	pin := opts.amtPin()
+	if pin == "" {
+		return
+	}
+
+	port, err := safecast.Convert[uint32](opts.IntelAMT.Port)
+	if err != nil || port == 0 {
+		port = 16992
+	}
+	scheme := opts.IntelAMT.HostScheme
+	if scheme == "" {
+		scheme = "http"
+	}
+
+	amt := intelamt.New(host, username, password,
+		intelamt.WithLogger(log),
+		intelamt.WithPort(port),
+		intelamt.WithHostScheme(scheme),
+		intelamt.WithPinnedCert(pin),
+	)
+	for i, d := range client.Registry.Drivers {
+		if d.Protocol == intelamt.ProviderProtocol {
+			client.Registry.Drivers[i].DriverInterface = amt
+		}
 	}
 }
 

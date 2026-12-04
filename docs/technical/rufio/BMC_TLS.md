@@ -19,7 +19,13 @@ With verification on:
 - the IPMI and Intel AMT providers are not used for a verified connection unless its
   `providerOptions.preferredOrder` names them. IPMI has no TLS, and the AMT library accepts any
   certificate, so without this a BMC whose certificate fails verification would quietly be reached
-  over IPMI or AMT instead. Naming them in `preferredOrder` is choosing them knowingly.
+  over IPMI or AMT instead. Naming them in `preferredOrder` is choosing them knowingly;
+- Intel AMT is also used, without being named, when its connection pins the device certificate with
+  `providerOptions.intelAMT.pinnedCertSHA256` (hex SHA-256 of the DER certificate, colons allowed;
+  use `hostScheme: https`). AMT's certificate is self-signed, so the pin is what authenticates the
+  device: the connection fails unless the device presents exactly that certificate. The pin is applied
+  whether or not verification is on. Read the fingerprint of a device you trust with, for example,
+  `openssl s_client -connect host:16993 </dev/null | openssl x509 -noout -fingerprint -sha256`.
 
 Rufio refuses to start when the CA file cannot be read or holds no certificate.
 
@@ -30,8 +36,8 @@ its connection does not set `insecureTLS`, so you can find the connections to fi
 
 Most BMCs ship with self-signed certificates. Turning verification on before dealing with them stops
 every power and boot operation on those machines, including the ones Workflows and Cluster API rely on.
-Machines managed over IPMI or Intel AMT need those providers named in `preferredOrder` (or
-`insecureTLS: true`), or Rufio stops reaching them.
+Machines managed over IPMI need that provider named in `preferredOrder` (or `insecureTLS: true`), and
+Intel AMT machines need it named, a pinned certificate, or `insecureTLS: true`, or Rufio stops reaching them.
 For each BMC, either:
 
 - set `insecureTLS: true` on its connection, saying that not verifying it is intended; or

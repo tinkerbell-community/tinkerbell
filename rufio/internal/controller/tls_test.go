@@ -1,18 +1,28 @@
 package controller
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
@@ -152,12 +162,63 @@ func TestVerifiedDriversDropProvidersWithoutVerifiedTLS(t *testing.T) {
 		return out
 	}
 
-	if got := names(verifiedDrivers(drivers, nil)); !slices.Equal(got, []string{"gofish", "supermicro"}) {
+	if got := names(verifiedDrivers(drivers, nil, false)); !slices.Equal(got, []string{"gofish", "supermicro"}) {
 		t.Errorf("without a preferred order got %v, want only the TLS providers", got)
 	}
 
 	// Naming a provider in preferredOrder is choosing it, TLS or not.
-	if got := names(verifiedDrivers(drivers, []string{"ipmi", "IntelAMT"})); !slices.Equal(got, []string{"gofish", "supermicro", "ipmitool", "ipmi", "IntelAMT"}) {
+	if got := names(verifiedDrivers(drivers, []string{"ipmi", "IntelAMT"}, false)); !slices.Equal(got, []string{"gofish", "supermicro", "ipmitool", "ipmi", "IntelAMT"}) {
 		t.Errorf("with IPMI and AMT named got %v, want them kept", got)
+	}
+}
+
+// A pinned certificate authenticates an AMT device, so AMT needs no preferredOrder to be tried
+// with TLS verification on.
+func TestVerifiedDriversKeepAMTWhenItsCertificateIsPinned(t *testing.T) {
+	drivers := registrar.Drivers{
+		{Name: "gofish", Protocol: "redfish"},
+		{Name: "ipmitool", Protocol: "ipmi"},
+		{Name: "IntelAMT", Protocol: "AMT"},
+	}
+	var got []string
+	for _, d := range verifiedDrivers(drivers, nil, true) {
+		got = append(got, d.Name)
+	}
+	if want := []string{"gofish", "IntelAMT"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v: only AMT is vouched for by the pin, IPMI still is not", got, want)
+	}
+}
+
+func amtOptions(port int, pin string) *BMCOptions {
+	return &BMCOptions{ProviderOptions: &bmc.ProviderOptions{IntelAMT: &bmc.IntelAMTOptions{Port: port, HostScheme: "https", PinnedCertSHA256: pin}}}
+}
+
+// With verification on, the AMT provider is used for a device whose certificate matches the pin,
+// and refuses one that does not: the pin reaches bmclib's AMT provider.
+func TestAMTCertificatePinReachesTheProvider(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	host, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	sum := sha256.Sum256(srv.Certificate().Raw)
+	right := hex.EncodeToString(sum[:])
+	wrong := strings.Repeat("00", sha256.Size)
+
+	open := func(pin string) string {
+		_, err := NewClientFunc(10*time.Second, TLSVerification{Enabled: true})(context.Background(), logr.Discard(), host, "admin", "pw", amtOptions(port, pin))
+		if err == nil {
+			t.Fatal("opening a plain test server as a BMC must fail")
+		}
+		return err.Error()
+	}
+
+	if got := open(wrong); !strings.Contains(got, "pinned fingerprint") {
+		t.Errorf("wrong pin: error %q does not say the certificate does not match the pin", got)
+	}
+	if got := open(right); strings.Contains(got, "pinned fingerprint") {
+		t.Errorf("right pin: error %q blames the pin", got)
 	}
 }

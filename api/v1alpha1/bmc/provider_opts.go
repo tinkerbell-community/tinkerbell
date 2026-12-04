@@ -41,6 +41,16 @@ type IntelAMTOptions struct {
 	// +kubebuilder:validation:Enum=http;https
 	// +kubebuilder:default:=http
 	HostScheme string `json:"hostScheme,omitempty"`
+
+	// PinnedCertSHA256 pins the device's TLS certificate by the hex-encoded SHA-256 fingerprint
+	// of its DER encoding (colons allowed). Intel AMT devices present a self-signed certificate
+	// that no CA verifies, so a pin is the only way to authenticate one. With the pin set, the
+	// connection fails unless the device presents that certificate, and Intel AMT is used even
+	// when Rufio verifies BMC TLS certificates (--rufio-verify-bmc-tls) and preferredOrder does
+	// not name it. It only matters with hostScheme https.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([0-9a-fA-F]{2}:?){31}[0-9a-fA-F]{2}$`
+	PinnedCertSHA256 string `json:"pinnedCertSHA256,omitempty"`
 }
 
 // HMACAlgorithm is a type for HMAC algorithms.

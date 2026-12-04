@@ -28,14 +28,16 @@ func (t TLSVerification) verify(opts *BMCOptions) bool {
 }
 
 // unverifiedProtocols are the bmclib protocols TLS verification does not cover: IPMI has no TLS,
-// and the Intel AMT library accepts self-signed certificates whatever bmclib is told.
+// and the Intel AMT library accepts self-signed certificates whatever bmclib is told, unless the
+// certificate is pinned (intelAMT.pinnedCertSHA256).
 var unverifiedProtocols = map[string]bool{"ipmi": true, "AMT": true}
 
 // verifiedDrivers keeps, of drivers, those whose certificates verification covers, and those the
-// connection names in its preferredOrder: naming a provider is choosing it. Without this, a BMC
+// connection names in its preferredOrder: naming a provider is choosing it. amtPinned says the
+// connection pins the AMT certificate, which authenticates the device, so AMT is kept too. Without this, a BMC
 // whose certificate fails verification would silently be reached over IPMI or AMT instead.
 // "ipmi" and "ipmitool" both name the two IPMI drivers, as Tinkerbell calls bmclib's ipmitool "ipmi".
-func verifiedDrivers(drivers registrar.Drivers, named []string) registrar.Drivers {
+func verifiedDrivers(drivers registrar.Drivers, named []string, amtPinned bool) registrar.Drivers {
 	chosen := map[string]bool{}
 	for _, n := range named {
 		chosen[strings.ToLower(n)] = true
@@ -45,7 +47,7 @@ func verifiedDrivers(drivers registrar.Drivers, named []string) registrar.Driver
 
 	for _, d := range drivers {
 		switch {
-		case !unverifiedProtocols[d.Protocol], chosen[strings.ToLower(d.Name)]:
+		case !unverifiedProtocols[d.Protocol], chosen[strings.ToLower(d.Name)], amtPinned && d.Protocol == "AMT":
 		case d.Protocol == "ipmi" && (chosen["ipmi"] || chosen["ipmitool"]):
 		default:
 			continue
