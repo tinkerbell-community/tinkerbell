@@ -219,6 +219,8 @@ const (
 	Queued ConditionType = "Queued"
 	// QueuedReasonWaitingForWorkflow is the Reason of the Queued condition.
 	QueuedReasonWaitingForWorkflow = "WaitingForWorkflow"
+	// QueuedReasonStarted is the Reason of the Queued condition once the Workflow no longer waits.
+	QueuedReasonStarted = "Started"
 
 	BootModeNetboot    BootMode = "netboot"
 	BootModeIsoboot    BootMode = "isoboot"

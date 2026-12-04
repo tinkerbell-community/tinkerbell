@@ -220,7 +220,7 @@ func (r *Reconciler) reconcileWorkflow(ctx context.Context, req reconcile.Reques
 			return reconcile.Result{}, err
 		}
 		if wflow.Spec.Disabled == nil || !*wflow.Spec.Disabled {
-			// One Workflow at a time per Hardware: wait, untouched, for an older one.
+			// One Workflow at a time per Hardware: wait, untouched, for a started one or an older one.
 			blocker, err := r.blockingWorkflow(ctx, wflow)
 			if err != nil {
 				return reconcile.Result{}, err
@@ -229,7 +229,11 @@ func (r *Reconciler) reconcileWorkflow(ctx context.Context, req reconcile.Reques
 				return r.queue(ctx, stored, wflow, blocker)
 			}
 		}
+		queued := wasQueued(wflow)
 		resp, err := r.processNewWorkflow(ctx, logger, wflow)
+		if queued {
+			r.unqueue(wflow)
+		}
 		// If the Workflow spec is disabled, just set the AgentID and return.
 		// The Agent ID is used as an index in the Tink Server backend, so it needs to be set even when the Workflow is disabled.
 		if wflow.Spec.Disabled != nil && *wflow.Spec.Disabled {

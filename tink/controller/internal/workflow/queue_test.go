@@ -88,7 +88,18 @@ func TestReconcileWorkflowQueue(t *testing.T) {
 			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-b"), queueWorkflow("second", time.Minute, 0, "hw-a")},
 			target:    "second",
 		},
-		"older Workflow disabled": {
+		"older Workflow disabled but not started": {
+			workflows: []*v1alpha2.Workflow{
+				func() *v1alpha2.Workflow {
+					w := queueWorkflow("first", 0, 0, "hw-a")
+					w.Spec.Disabled = &disabled
+					return w
+				}(),
+				queueWorkflow("second", time.Minute, 0, "hw-a"),
+			},
+			target: "second",
+		},
+		"older Workflow running but disabled still blocks": {
 			workflows: []*v1alpha2.Workflow{
 				func() *v1alpha2.Workflow {
 					w := queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-a")
@@ -97,11 +108,38 @@ func TestReconcileWorkflowQueue(t *testing.T) {
 				}(),
 				queueWorkflow("second", time.Minute, 0, "hw-a"),
 			},
-			target: "second",
+			target:      "second",
+			wantBlocker: "default/first",
 		},
-		"newer Workflow running does not block": {
-			workflows: []*v1alpha2.Workflow{queueWorkflow("zzz-first", 0, 0, "hw-a"), queueWorkflow("aaa-second", time.Minute, v1alpha2.StateRunning, "hw-a")},
-			target:    "zzz-first",
+		"newer Workflow running blocks an older unstarted one": {
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, 0, "hw-a"), queueWorkflow("second", time.Minute, v1alpha2.StateRunning, "hw-a")},
+			target:      "first",
+			wantBlocker: "default/second",
+		},
+		"same creation time, started one with the later name blocks": {
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("a", 0, 0, "hw-a"), queueWorkflow("b", 0, v1alpha2.StateRunning, "hw-a")},
+			target:      "a",
+			wantBlocker: "default/b",
+		},
+		"a started Workflow is preferred over an older unstarted one": {
+			workflows: []*v1alpha2.Workflow{
+				queueWorkflow("oldest", 0, 0, "hw-a"),
+				queueWorkflow("running", time.Minute, v1alpha2.StateRunning, "hw-a"),
+				queueWorkflow("target", time.Hour, 0, "hw-a"),
+			},
+			target:      "target",
+			wantBlocker: "default/running",
+		},
+		"older unstarted Workflow that cannot render does not block": {
+			workflows: []*v1alpha2.Workflow{
+				func() *v1alpha2.Workflow {
+					w := queueWorkflow("first", 0, 0, "hw-a")
+					w.Status.Conditions = []v1alpha2.WorkflowCondition{{Type: v1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionFalse, Reason: "Error", Message: "task missing"}}
+					return w
+				}(),
+				queueWorkflow("second", time.Minute, 0, "hw-a"),
+			},
+			target: "second",
 		},
 		"same creation time, name breaks the tie": {
 			workflows:   []*v1alpha2.Workflow{queueWorkflow("a", 0, v1alpha2.StateRunning, "hw-a"), queueWorkflow("b", 0, 0, "hw-a")},
@@ -145,7 +183,7 @@ func TestReconcileWorkflowQueue(t *testing.T) {
 			cond := queuedCondition(got)
 			if tt.wantBlocker == "" {
 				if cond != nil {
-					t.Fatalf("Queued condition = %+v; want none", cond)
+					t.Fatalf("Queued condition = %+v; want none for a Workflow that never queued", cond)
 				}
 				if got.Status.Metadata.Workflow.State != v1alpha2.StatePending {
 					t.Fatalf("state = %v; want Pending (started)", got.Status.Metadata.Workflow.State)
@@ -168,7 +206,7 @@ func TestReconcileWorkflowQueue(t *testing.T) {
 	}
 }
 
-// A queued Workflow starts, and drops its condition, once the Workflow it waited for finishes.
+// A queued Workflow starts, and sets Queued to False, once the Workflow it waited for finishes.
 func TestReconcileWorkflowQueueReleases(t *testing.T) {
 	first := queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-a")
 	second := queueWorkflow("second", time.Minute, 0, "hw-a")
@@ -203,8 +241,8 @@ func TestReconcileWorkflowQueueReleases(t *testing.T) {
 	if err := r.client.Get(ctx, key, got); err != nil {
 		t.Fatal(err)
 	}
-	if queuedCondition(got) != nil || got.Status.Metadata.Workflow.State != v1alpha2.StatePending {
-		t.Fatalf("condition = %+v, state = %v; want started without the condition", queuedCondition(got), got.Status.Metadata.Workflow.State)
+	if c := queuedCondition(got); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha2.QueuedReasonStarted || got.Status.Metadata.Workflow.State != v1alpha2.StatePending {
+		t.Fatalf("condition = %+v, state = %v; want started with Queued False/%s", c, got.Status.Metadata.Workflow.State, v1alpha2.QueuedReasonStarted)
 	}
 }
 
@@ -240,5 +278,90 @@ func TestQueuedPeers(t *testing.T) {
 	// A Workflow that still blocks the others does not release them.
 	if peers := r.queuedPeers(context.Background(), running); len(peers) != 0 {
 		t.Fatalf("peers of a running Workflow = %v; want none", peers)
+	}
+}
+
+// A Workflow that cannot render records why in TemplateRenderedSuccess, keeps retrying, and
+// records success once it renders.
+func TestReconcileWorkflowRenderCondition(t *testing.T) {
+	ctx := context.Background()
+	wf := queueWorkflow("only", 0, 0, "hw-a")
+	wf.Spec.Tasks[0].TaskRef.Name = "late-task"
+	r := NewReconciler(GetFakeClientBuilder().WithObjects(queueObjects(wf)...).Build(), fakeReferences{})
+	r.nowFunc = TestTime.Now
+	key := client.ObjectKeyFromObject(wf)
+
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err == nil {
+		t.Fatal("want the render error returned so that it retries")
+	}
+	got := &v1alpha2.Workflow{}
+	if err := r.client.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Status.HasCondition(v1alpha2.TemplateRenderedSuccess, metav1.ConditionFalse) || got.Status.Metadata.Workflow.State != 0 {
+		t.Fatalf("conditions = %+v, state = %v; want TemplateRenderedSuccess False in the initial state", got.Status.Conditions, got.Status.Metadata.Workflow.State)
+	}
+
+	late := &v1alpha2.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "late-task", Namespace: "default"},
+		Spec:       v1alpha2.TaskSpec{Actions: []v1alpha2.Action{{Name: "a", Image: "alpine"}}},
+	}
+	if err := r.client.Create(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.client.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Status.HasCondition(v1alpha2.TemplateRenderedSuccess, metav1.ConditionTrue) {
+		t.Fatalf("conditions = %+v; want TemplateRenderedSuccess True", got.Status.Conditions)
+	}
+}
+
+// The watch mapping wakes the queued Workflows when a started peer finishes or is deleted, and
+// when an unstarted older peer stops blocking.
+func TestQueuedPeersFollowTheBlockingRule(t *testing.T) {
+	disabled := true
+	now := metav1.NewTime(queueEpoch)
+	waiting := queueWorkflow("waiting", time.Hour, 0, "hw-a")
+	tests := map[string]struct {
+		event *v1alpha2.Workflow
+		want  bool
+	}{
+		"started peer running": {event: queueWorkflow("p", 0, v1alpha2.StateRunning, "hw-a")},
+		"started peer running, disabled": {event: func() *v1alpha2.Workflow {
+			w := queueWorkflow("p", 0, v1alpha2.StateRunning, "hw-a")
+			w.Spec.Disabled = &disabled
+			return w
+		}()},
+		"started peer, younger than the waiting one, running": {event: queueWorkflow("p", 2*time.Hour, v1alpha2.StateRunning, "hw-a")},
+		"started peer finished":                               {event: queueWorkflow("p", 0, v1alpha2.StateSuccess, "hw-a"), want: true},
+		"started peer being deleted": {event: func() *v1alpha2.Workflow {
+			w := queueWorkflow("p", 0, v1alpha2.StateRunning, "hw-a")
+			w.DeletionTimestamp = &now
+			return w
+		}(), want: true},
+		"unstarted older peer": {event: queueWorkflow("p", 0, 0, "hw-a")},
+		"unstarted older peer disabled": {event: func() *v1alpha2.Workflow {
+			w := queueWorkflow("p", 0, 0, "hw-a")
+			w.Spec.Disabled = &disabled
+			return w
+		}(), want: true},
+		"unstarted older peer cannot render": {event: func() *v1alpha2.Workflow {
+			w := queueWorkflow("p", 0, 0, "hw-a")
+			w.Status.Conditions = []v1alpha2.WorkflowCondition{{Type: v1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionFalse}}
+			return w
+		}(), want: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := NewReconciler(GetFakeClientBuilder().WithObjects(queueObjects(waiting)...).Build(), fakeReferences{})
+			got := r.queuedPeers(context.Background(), tt.event)
+			if tt.want != (len(got) == 1 && got[0].Name == "waiting") || len(got) > 1 {
+				t.Fatalf("peers = %v; want woken = %v", got, tt.want)
+			}
+		})
 	}
 }
