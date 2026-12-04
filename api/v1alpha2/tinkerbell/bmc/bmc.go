@@ -86,6 +86,9 @@ const (
 	ConditionTypeCompleted ConditionType = "Completed"
 	ConditionTypeFailed    ConditionType = "Failed"
 	ConditionTypeRunning   ConditionType = "Running"
+	// ConditionTypeQueued is True while a Job has not started because another Job of the same BMC
+	// is ahead of it, and says which; False once it started.
+	ConditionTypeQueued ConditionType = "Queued"
 
 	ConditionStatusTrue    ConditionStatus = "True"
 	ConditionStatusFalse   ConditionStatus = "False"

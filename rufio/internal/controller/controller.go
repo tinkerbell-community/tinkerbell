@@ -107,6 +107,10 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, bmc
 		return fmt.Errorf("unable to index Jobs by Secret: %w", err)
 	}
 
+	if err := indexer.IndexField(ctx, &bmcv2.Job{}, jobTargetIndexKey, jobTargetIndexFunc); err != nil {
+		return fmt.Errorf("unable to index Jobs by BMC: %w", err)
+	}
+
 	machines, err := kubeapi.Served(mgr.GetClient(), &bmc.Machine{})
 	if err != nil {
 		return fmt.Errorf("checking whether bmc Machines are served: %w", err)
