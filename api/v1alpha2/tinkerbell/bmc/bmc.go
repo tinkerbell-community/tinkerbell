@@ -81,7 +81,8 @@ const (
 	ConditionTypeBMCPowerState  ConditionType = "PowerState"
 	// ConditionTypeHealthy summarizes the health the BMC reports for the machine's components in
 	// its out-of-band inventory: True when all report OK, False when any reports a warning or is
-	// critical. It is absent when the BMC reports no component health.
+	// critical, Unknown (message BMCUnreachable) when the BMC cannot be contacted. It is absent when
+	// the BMC reports no component health or the inventory is not collected.
 	ConditionTypeHealthy   ConditionType = "Healthy"
 	ConditionTypeCompleted ConditionType = "Completed"
 	ConditionTypeFailed    ConditionType = "Failed"

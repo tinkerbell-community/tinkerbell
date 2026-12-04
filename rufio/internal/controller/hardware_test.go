@@ -3,6 +3,7 @@ package controller_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -286,5 +287,78 @@ func TestHardwareBMCChangedPredicate(t *testing.T) {
 	}
 	if !controller.HardwareBMCChanged.Create(event.CreateEvent{Object: base}) {
 		t.Error("Create() = false, want true")
+	}
+}
+
+func healthyHardware(status bmcv2.ConditionStatus) *v1alpha2.Hardware {
+	hw := hardwareWithConnection()
+	hw.Status.Conditions = []bmcv2.Condition{{Type: bmcv2.ConditionTypeHealthy, Status: status, Message: "all components OK"}}
+	return hw
+}
+
+func healthyOf(t *testing.T, hw *v1alpha2.Hardware) *bmcv2.Condition {
+	t.Helper()
+	return condition(hw.Status.Conditions, bmcv2.ConditionTypeHealthy)
+}
+
+func TestHardwareHealthyIsUnknownWhenTheBMCIsUnreachable(t *testing.T) {
+	tests := map[string]*testProvider{
+		"connection fails":  {ErrOpen: errors.New("no route to host")},
+		"power state fails": {Powerstate: "on", ErrPowerStateGet: errors.New("timeout")},
+	}
+	for name, provider := range tests {
+		t.Run(name, func(t *testing.T) {
+			hw := healthyHardware(bmcv2.ConditionStatusTrue)
+			cl := newInventoryTestClient(hw, createSecret())
+			r := controller.NewHardwareReconciler(cl, events.NewFakeRecorder(8), newTestClient(provider), time.Minute, 0, true)
+			if _, err := r.Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
+			}
+			h := healthyOf(t, getHardware(t, cl, hw))
+			if h == nil || h.Status != bmcv2.ConditionStatusUnknown || !strings.HasPrefix(h.Message, "BMCUnreachable") {
+				t.Errorf("Healthy = %+v, want Unknown, BMCUnreachable", h)
+			}
+		})
+	}
+
+	t.Run("no health ever reported: stays absent", func(t *testing.T) {
+		hw := hardwareWithConnection()
+		cl := newInventoryTestClient(hw, createSecret())
+		r := controller.NewHardwareReconciler(cl, events.NewFakeRecorder(8), newTestClient(&testProvider{ErrOpen: errors.New("down")}), time.Minute, 0, true)
+		if _, err := r.Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
+			t.Fatal(err)
+		}
+		if h := healthyOf(t, getHardware(t, cl, hw)); h != nil {
+			t.Errorf("Healthy = %+v, want none", h)
+		}
+	})
+}
+
+func TestHardwareHealthyIsRemovedWhenInventoryCollectionIsOff(t *testing.T) {
+	tests := map[string]struct {
+		enabled    bool
+		annotation bool
+		provider   *testProvider
+	}{
+		"disabled for everything":          {provider: &testProvider{Powerstate: "on"}},
+		"disabled for everything, down":    {provider: &testProvider{ErrOpen: errors.New("down")}},
+		"disabled for this Hardware":       {enabled: true, annotation: true, provider: &testProvider{Powerstate: "on"}},
+		"disabled for this Hardware, down": {enabled: true, annotation: true, provider: &testProvider{ErrOpen: errors.New("down")}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			hw := healthyHardware(bmcv2.ConditionStatusFalse)
+			if tt.annotation {
+				hw.Annotations = map[string]string{"tinkerbell.org/disable-outofband-inventory": "true"}
+			}
+			cl := newInventoryTestClient(hw, createSecret())
+			r := controller.NewHardwareReconciler(cl, events.NewFakeRecorder(8), newTestClient(tt.provider), time.Minute, 0, tt.enabled)
+			if _, err := r.Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
+				t.Fatal(err)
+			}
+			if h := healthyOf(t, getHardware(t, cl, hw)); h != nil {
+				t.Errorf("Healthy = %+v, want it removed", h)
+			}
+		})
 	}
 }

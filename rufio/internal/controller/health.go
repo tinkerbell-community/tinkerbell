@@ -98,8 +98,12 @@ func componentLabel(component map[string]any) string {
 }
 
 // healthCondition sets the Healthy condition of hw in conditions from its stored out-of-band
-// inventory, or removes it when there is none.
+// inventory, or removes it when there is none or the inventory is not collected.
 func (r *HardwareReconciler) healthCondition(conditions []bmc.Condition, hw *v1alpha2.Hardware) []bmc.Condition {
+	if !r.inventoryEnabledFor(hw) {
+		return withoutCondition(conditions, bmc.ConditionTypeHealthy)
+	}
+
 	var oob *inventory.Attributes
 	if hw.Status.Attributes != nil {
 		oob = hw.Status.Attributes.OutOfBand

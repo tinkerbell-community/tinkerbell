@@ -131,6 +131,7 @@ func (r *HardwareReconciler) poll(ctx context.Context, logger logr.Logger, hw *v
 		logger.Error(err, "BMC connection failed")
 		conditions = r.setCondition(conditions, hw, bmc.ConditionTypeBMCContactable, bmc.ConditionStatusFalse, err.Error())
 		conditions = r.setCondition(conditions, hw, bmc.ConditionTypeBMCPowerState, bmc.ConditionStatusUnknown, "")
+		conditions = r.unobservableHealth(conditions, hw, err.Error())
 		// requeue as bmc connections can be transient.
 		return conditions, ctrl.Result{RequeueAfter: r.powerCheckInterval}, nil
 	}
@@ -142,6 +143,7 @@ func (r *HardwareReconciler) poll(ctx context.Context, logger logr.Logger, hw *v
 		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "GetPowerStateFailed", "GetPowerState", "get power state: %v", err)
 		conditions = r.setCondition(conditions, hw, bmc.ConditionTypeBMCContactable, bmc.ConditionStatusFalse, fmt.Sprintf("get power state: %v", err))
 		conditions = r.setCondition(conditions, hw, bmc.ConditionTypeBMCPowerState, bmc.ConditionStatusUnknown, "")
+		conditions = r.unobservableHealth(conditions, hw, err.Error())
 	} else {
 		conditions = r.setCondition(conditions, hw, bmc.ConditionTypeBMCContactable, bmc.ConditionStatusTrue, "")
 		conditions = r.setCondition(conditions, hw, bmc.ConditionTypeBMCPowerState, powerConditionStatus(toPowerState(rawState)), "")
@@ -151,16 +153,40 @@ func (r *HardwareReconciler) poll(ctx context.Context, logger logr.Logger, hw *v
 	// Failures never affect the conditions or the result.
 	r.reconcileInventoryIfDue(ctx, logger, bmcClient, hw)
 
-	// From the inventory as stored: one collected just now shows on the next poll.
+	// From the inventory as stored: one collected just now shows on the next poll. Unless the
+	// BMC could not be read just now: that stays Unknown.
+	if err != nil {
+		return conditions, ctrl.Result{RequeueAfter: r.powerCheckInterval}, nil
+	}
 	conditions = r.healthCondition(conditions, hw)
 
 	return conditions, ctrl.Result{RequeueAfter: r.powerCheckInterval}, nil
 }
 
+// inventoryEnabledFor reports whether the out-of-band inventory of hw is collected.
+func (r *HardwareReconciler) inventoryEnabledFor(hw *v1alpha2.Hardware) bool {
+	return r.inventoryCollectionEnabled && hw.Annotations[disableOutOfBandInventoryAnnotation] != trueString
+}
+
+// unobservableHealth updates the Healthy condition when the BMC could not be read: Unknown, with
+// the reason BMCUnreachable, where health was reported before. Where the inventory is not
+// collected nothing reports health, so there is no condition.
+func (r *HardwareReconciler) unobservableHealth(conditions []bmc.Condition, hw *v1alpha2.Hardware, cause string) []bmc.Condition {
+	if !r.inventoryEnabledFor(hw) {
+		return withoutCondition(conditions, bmc.ConditionTypeHealthy)
+	}
+	for _, c := range conditions {
+		if c.Type == bmc.ConditionTypeHealthy {
+			return r.setCondition(conditions, hw, bmc.ConditionTypeHealthy, bmc.ConditionStatusUnknown, "BMCUnreachable: "+cause)
+		}
+	}
+	return conditions
+}
+
 // reconcileInventoryIfDue collects the inventory of the BMC of hw when it is due
 // (see dueForInventoryRefresh) and writes it to its status.
 func (r *HardwareReconciler) reconcileInventoryIfDue(ctx context.Context, logger logr.Logger, bmcClient *bmclib.Client, hw *v1alpha2.Hardware) {
-	if !r.inventoryCollectionEnabled || hw.Annotations[disableOutOfBandInventoryAnnotation] == trueString || !dueForInventoryRefresh(hw, hw, r.inventoryRefreshInterval) {
+	if !r.inventoryEnabledFor(hw) || !dueForInventoryRefresh(hw, hw, r.inventoryRefreshInterval) {
 		return
 	}
 	if err := reconcileInventory(ctx, r.client, logger, bmcClient, hw); err != nil {

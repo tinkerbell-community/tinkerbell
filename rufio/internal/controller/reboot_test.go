@@ -12,6 +12,7 @@ import (
 	bmcv2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -125,10 +126,17 @@ func TestHardwareBMCChangedLetsRebootRequestsThrough(t *testing.T) {
 
 func TestHardwareReportsComponentHealth(t *testing.T) {
 	hw := hardwareWithConnection()
+	now := metav1.Now()
 	hw.Status.Attributes = &inventory.HardwareAttributes{OutOfBand: &inventory.Attributes{
-		PSUs: []inventory.PSU{{Model: "PWS-1K", Status: &inventory.ComponentStatus{Health: "Critical"}}},
+		LastUpdated: &now,
+		PSUs:        []inventory.PSU{{Model: "PWS-1K", Status: &inventory.ComponentStatus{Health: "Critical"}}},
 	}}
-	cl, _ := reconcileReboot(t, hw)
+	// Inventory collection on, as health is only reported where it is collected; not yet due.
+	cl := rebootTestClient(t, hw, createSecret())
+	r := controller.NewHardwareReconciler(cl, events.NewFakeRecorder(8), newTestClient(&testProvider{Powerstate: "on"}), time.Minute, 0, true)
+	if _, err := r.Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
 
 	healthy := condition(getHardware(t, cl, hw).Status.Conditions, bmcv2.ConditionTypeHealthy)
 	if healthy == nil || healthy.Status != bmcv2.ConditionStatusFalse || healthy.Message == "" {
