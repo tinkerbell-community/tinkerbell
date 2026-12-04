@@ -307,6 +307,8 @@ func (r *HardwareReconciler) SetupWithManager(mgr ctrl.Manager, opts ctrlcontrol
 	if r.machines {
 		b = b.Watches(&bmcv1.Machine{}, handler.EnqueueRequestsFromMapFunc(r.translatedHardware))
 	}
+	// A changed BMC credential is used at once, not at the next poll.
+	b = b.Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(hardwareForSecret(r.client)), builder.WithPredicates(secretChanged))
 	return b.Complete(r)
 }
 

@@ -29,6 +29,7 @@ import (
 	bmcv1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -361,7 +362,9 @@ func closeBMC(ctx context.Context, logger logr.Logger, bmcClient *bmclib.Client)
 func (r *JobReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opts ctrlcontroller.Options) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(opts).
-		For(&bmc.Job{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		For(&bmc.Job{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// A changed BMC credential is used at once, not at the next retry.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(jobForSecret(r.client)), builder.WithPredicates(secretChanged))
 	if !r.tasks {
 		return b.Complete(r)
 	}

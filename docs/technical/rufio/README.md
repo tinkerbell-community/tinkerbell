@@ -65,6 +65,8 @@ Jobs are stored as `bmc.tinkerbell.org/v1alpha2`, where `tasks` are `operations`
 
 The status records the progress: `completedOperations` counts the operations that are done, and the conditions are `Running`, then `Completed` or `Failed`, as for `v1alpha1` Jobs. The job controller does not create Task objects.
 
+Rufio watches the Secrets that BMC connections refer to (the `credentialsRef` and the RPC provider's HMAC secrets). When the data of such a Secret changes, or the Secret is created, the Hardware (and, while they are served, the `v1alpha1` Machines) that refer to it are reconciled at once, so the new credentials are used without waiting for the next poll, and so are unfinished Jobs with their own `connection`. Rufio needs `get`, `list` and `watch` on Secrets for this; the Helm chart grants them with `rbac.secrets.enabled`.
+
 The BMC connection of a Job is, in order: its `connection`; the `spec.bmc.connection` of the Hardware its `hardwareRef` names; for Jobs created through `v1alpha1`, the connection of the Machine their `machineRef` names.
 
 ### Hardware BMC

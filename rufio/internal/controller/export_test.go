@@ -17,6 +17,16 @@ var (
 	HardwareMachineIndexFunc = hardwareMachineIndexFunc
 	OutOfBandAttributes      = outOfBandAttributes
 	HardwareBMCChanged       = hardwareBMCChanged
+	HardwareForSecret        = hardwareForSecret
+	MachineForSecret         = machineForSecret
+	JobForSecret             = jobForSecret
+	SecretChanged            = secretChanged
+	HardwareSecretIndexKey   = hardwareSecretIndexKey
+	HardwareSecretIndexFunc  = hardwareSecretIndexFunc
+	MachineSecretIndexKey    = machineSecretIndexKey
+	MachineSecretIndexFunc   = machineSecretIndexFunc
+	JobSecretIndexKey        = jobSecretIndexKey
+	JobSecretIndexFunc       = jobSecretIndexFunc
 )
 
 // ReconcileInventoryIfDueForTest exposes reconcileInventoryIfDue so tests can
