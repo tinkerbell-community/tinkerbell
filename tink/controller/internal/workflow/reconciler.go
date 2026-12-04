@@ -19,9 +19,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -104,10 +108,21 @@ func NewReconciler(client ctrlclient.Client, references backend, opts ...Option)
 }
 
 func (r *Reconciler) SetupWithManager(mgr manager.Manager, opts controller.Options) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha2.Workflow{}, WorkflowHardwareIndex, WorkflowHardwareKeys); err != nil {
+		return fmt.Errorf("indexing Workflows by Hardware: %w", err)
+	}
 	return ctrl.
 		NewControllerManagedBy(mgr).
 		WithOptions(opts).
 		For(&v1alpha2.Workflow{}).
+		// A Workflow that finished, or was disabled, releases the new Workflows of its Hardware.
+		Watches(&v1alpha2.Workflow{}, handler.EnqueueRequestsFromMapFunc(r.queuedPeers)).
+		// So does one that is deleted, whatever its state.
+		Watches(&v1alpha2.Workflow{}, handler.EnqueueRequestsFromMapFunc(r.waitingPeers), builder.WithPredicates(predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+		})).
 		Owns(&bmcv1alpha2.Job{}).
 		Complete(r)
 }
@@ -202,6 +217,16 @@ func (r *Reconciler) reconcileWorkflow(ctx context.Context, req reconcile.Reques
 		// A Workflow created through v1alpha1 runs its Template's Tasks when the Template translates.
 		if rewritten, err := r.rewriteToTasks(ctx, stored); err != nil || rewritten {
 			return reconcile.Result{}, err
+		}
+		if wflow.Spec.Disabled == nil || !*wflow.Spec.Disabled {
+			// One Workflow at a time per Hardware: wait, untouched, for an older one.
+			blocker, err := r.blockingWorkflow(ctx, wflow)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if blocker != nil {
+				return r.queue(ctx, stored, wflow, blocker)
+			}
 		}
 		resp, err := r.processNewWorkflow(ctx, logger, wflow)
 		// If the Workflow spec is disabled, just set the AgentID and return.

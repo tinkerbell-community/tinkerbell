@@ -47,7 +47,7 @@ func GetFakeClientBuilder() *fake.ClientBuilder {
 		runtimescheme,
 	).WithRuntimeObjects(
 		&v1alpha2.Hardware{}, &v1alpha1.Template{}, &v1alpha2.Workflow{},
-	).WithStatusSubresource(&v1alpha2.Hardware{}, &v1alpha1.Template{}, &v1alpha2.Workflow{}, &v1alpha1.WorkflowRuleSet{}, &bmcv1alpha2.Job{}).
+	).WithIndex(&v1alpha2.Workflow{}, WorkflowHardwareIndex, WorkflowHardwareKeys).WithStatusSubresource(&v1alpha2.Hardware{}, &v1alpha1.Template{}, &v1alpha2.Workflow{}, &v1alpha1.WorkflowRuleSet{}, &bmcv1alpha2.Job{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, client client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				err := client.Get(ctx, key, obj, opts...)

@@ -214,6 +214,12 @@ const (
 
 	DisabledCondition ConditionType = "Disabled"
 
+	// Queued is True while the Workflow waits, before it touches anything, for an older
+	// Workflow that targets the same Hardware to finish. Its message names that Workflow.
+	Queued ConditionType = "Queued"
+	// QueuedReasonWaitingForWorkflow is the Reason of the Queued condition.
+	QueuedReasonWaitingForWorkflow = "WaitingForWorkflow"
+
 	BootModeNetboot    BootMode = "netboot"
 	BootModeIsoboot    BootMode = "isoboot"
 	BootModeCustomboot BootMode = "customboot"
@@ -260,6 +266,11 @@ const (
 	WorkflowStateFailed  = StateFailed
 	WorkflowStateTimeout = StateTimeout
 )
+
+// Terminal reports whether a Workflow, Task or Action in state s has finished and will not change.
+func (s State) Terminal() bool {
+	return s == StateSuccess || s == StateFailed || s == StateTimeout
+}
 
 func (s State) String() string {
 	switch s {
