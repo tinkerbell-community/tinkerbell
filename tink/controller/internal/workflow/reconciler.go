@@ -11,6 +11,7 @@ import (
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	bmcv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"github.com/tinkerbell/tinkerbell/pkg/backend/kube"
 	"github.com/tinkerbell/tinkerbell/pkg/journal"
 	"github.com/tinkerbell/tinkerbell/tink/internal/engine"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -108,7 +109,7 @@ func NewReconciler(client ctrlclient.Client, references backend, opts ...Option)
 }
 
 func (r *Reconciler) SetupWithManager(mgr manager.Manager, opts controller.Options) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha2.Workflow{}, WorkflowHardwareIndex, WorkflowHardwareKeys); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha2.Workflow{}, kube.WorkflowHardwareIndex, kube.WorkflowHardwareKeys); err != nil {
 		return fmt.Errorf("indexing Workflows by Hardware: %w", err)
 	}
 	return ctrl.

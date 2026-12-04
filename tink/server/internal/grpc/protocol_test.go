@@ -526,3 +526,50 @@ func TestStaleReports(t *testing.T) {
 		t.Errorf("state = %s, want POST", got)
 	}
 }
+
+// TestEnrollmentSkipsHardwareWithActiveWorkflow verifies an Agent whose Hardware has a Workflow that has
+// not finished, whichever Agent it targets, is not enrolled into a second one.
+func TestEnrollmentSkipsHardwareWithActiveWorkflow(t *testing.T) {
+	disabled := true
+	tests := map[string]struct {
+		mutate     func(*v1alpha2.Workflow)
+		wantEnroll bool
+	}{
+		"running":  {mutate: func(w *v1alpha2.Workflow) { w.Status.Metadata.Workflow.State = v1alpha2.StateRunning }},
+		"new":      {mutate: func(*v1alpha2.Workflow) {}},
+		"finished": {mutate: func(w *v1alpha2.Workflow) { w.Status.Metadata.Workflow.State = v1alpha2.StateSuccess }, wantEnroll: true},
+		"disabled": {mutate: func(w *v1alpha2.Workflow) { w.Spec.Disabled = &disabled }, wantEnroll: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			holder := v1alpha2.Workflow{ObjectMeta: metav1.ObjectMeta{Name: "holder", Namespace: "default"}}
+			tt.mutate(&holder)
+			var enrolled bool
+			caps := &mockAutoCapabilities{
+				ListWorkflowRuleSetsFunc: func(context.Context, data.WorkflowFilter) ([]tinkerbell.WorkflowRuleSet, error) {
+					enrolled = true
+					return nil, nil
+				},
+			}
+			backend := &mockBackendReadWriter{
+				hardware:          &tinkerbell.Hardware{ObjectMeta: metav1.ObjectMeta{Name: "hw", Namespace: "default"}, Spec: tinkerbell.HardwareSpec{Auto: tinkerbell.AutoCapabilities{EnrollmentEnabled: true}}},
+				hardwareWorkflows: []v1alpha2.Workflow{holder},
+			}
+			h := &Handler{
+				Logger:           logr.Discard(),
+				Backend:          backend,
+				AutoCapabilities: AutoCapabilities{Enrollment: AutoEnrollment{Enabled: true, WorkflowRuleSetLister: caps, WorkflowCreator: caps}},
+			}
+			_, err := h.GetAction(context.Background(), &proto.ActionRequest{AgentId: toPtr("agent-1")})
+			if err == nil {
+				t.Fatal("want an error, enrollment never returns an Action")
+			}
+			if enrolled != tt.wantEnroll {
+				t.Errorf("enrolled = %v, want %v (err %v)", enrolled, tt.wantEnroll, err)
+			}
+			if backend.hardwareLists != 1 {
+				t.Errorf("hardware lists = %d, want 1", backend.hardwareLists)
+			}
+		})
+	}
+}

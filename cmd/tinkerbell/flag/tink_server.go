@@ -22,6 +22,7 @@ var KubeIndexesTinkServer = map[kube.IndexType]kube.Index{
 	kube.IndexTypeWorkflowAgentID:     kube.Indexes[kube.IndexTypeWorkflowAgentID],
 	kube.IndexTypeWorkflowTaskAgentID: kube.Indexes[kube.IndexTypeWorkflowTaskAgentID],
 	kube.IndexTypeHardwareAgentID:     kube.Indexes[kube.IndexTypeHardwareAgentID],
+	kube.IndexTypeWorkflowHardware:    kube.Indexes[kube.IndexTypeWorkflowHardware],
 }
 
 func RegisterTinkServerFlags(fs *Set, t *TinkServerConfig) {

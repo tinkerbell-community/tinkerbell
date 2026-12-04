@@ -36,7 +36,8 @@ func (b *Backend) ReadWorkflow(ctx context.Context, name, namespace string) (*v1
 
 // ListWorkflows returns the Workflows matching opts. ByAgentID matches
 // the Agent running the current Task (status.metadata.task.agentID),
-// ByTaskAgentID any Agent a Task is assigned to (spec.tasks[].agentID).
+// ByTaskAgentID any Agent a Task is assigned to (spec.tasks[].agentID),
+// ByHardware any Hardware a Task references (spec.tasks[].hardware.hardwareRef).
 func (b *Backend) ListWorkflows(ctx context.Context, opts data.WorkflowFilter) ([]v1alpha2.Workflow, error) {
 	los := []client.ListOption{}
 	if opts.InNamespace != "" {
@@ -49,6 +50,9 @@ func (b *Backend) ListWorkflows(ctx context.Context, opts data.WorkflowFilter) (
 	}
 	if opts.ByTaskAgentID != "" {
 		fields[WorkflowTaskAgentIDIndex] = opts.ByTaskAgentID
+	}
+	if opts.ByHardware != (types.NamespacedName{}) {
+		fields[WorkflowHardwareIndex] = opts.ByHardware.Namespace + "/" + opts.ByHardware.Name
 	}
 	if len(fields) > 0 {
 		los = append(los, fields)

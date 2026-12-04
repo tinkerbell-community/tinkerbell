@@ -226,7 +226,7 @@ type testAgent struct {
 func startEngine(ctx context.Context, t *testing.T, cfg *rest.Config) *testAgent {
 	t.Helper()
 	indexes := map[kube.IndexType]kube.Index{}
-	for _, it := range []kube.IndexType{kube.IndexTypeWorkflowAgentID, kube.IndexTypeWorkflowTaskAgentID, kube.IndexTypeHardwareAgentID} {
+	for _, it := range []kube.IndexType{kube.IndexTypeWorkflowAgentID, kube.IndexTypeWorkflowTaskAgentID, kube.IndexTypeHardwareAgentID, kube.IndexTypeWorkflowHardware} {
 		indexes[it] = kube.Indexes[it]
 	}
 	b, err := kube.NewBackend(kube.Backend{ClientConfig: cfg, Indexes: indexes})

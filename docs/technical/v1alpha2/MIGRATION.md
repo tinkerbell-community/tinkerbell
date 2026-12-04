@@ -296,6 +296,19 @@ Hardware created through `v1alpha1` is served as before, except:
   `Running`, `Post`, `Success`, `Failed`, `Timeout`), as `kubectl get workflows` shows them;
   v1alpha1 clients still read `PENDING`, `RUNNING`, .... Tinkerbell v0.27 stored the state as a
   number; such Workflows still read correctly and get the name on their next status update.
+- One Workflow at a time runs on a Hardware, in the order the Workflows were created. A new
+  Workflow whose tasks reference (`spec.tasks[].hardware.hardwareRef`) a Hardware that an older
+  Workflow also references waits, untouched: its boot options are not run, so a machine is not
+  rebooted mid-install. The older Workflow must have finished (`Success`, `Failed` or `Timeout`),
+  be disabled (`spec.disabled`) or be deleted. While it waits the Workflow stays in its initial
+  state, shows a `Queued` condition with reason `WaitingForWorkflow` whose message names the
+  Workflow it waits for, and starts, with the condition gone, as soon as that Workflow finishes.
+  A Workflow that references several Hardware waits for any of them. The queue is by creation
+  time, then name. A Workflow that never finishes keeps the later ones queued: delete or disable
+  it to release the queue. The Tink server serves a Running Workflow first and otherwise the
+  oldest Pending one, and auto enrollment does not create a Workflow for a Hardware that has one
+  that has not finished. Workflows that name only an `agentID`, and v1alpha1 Workflows still run
+  in compatibility mode, reference no Hardware and are not queued.
 
 Tootles also serves the cloud-init NoCloud datasource now (`/nocloud/...`), from the Hardware's
 `instance` `metadata`, `userdata`, `vendordata` and `networkConfig`. Without `networkConfig`, it

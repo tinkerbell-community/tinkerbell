@@ -6,6 +6,7 @@ import (
 	"time"
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/pkg/backend/kube"
 	"github.com/tinkerbell/tinkerbell/pkg/journal"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -13,35 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// WorkflowHardwareIndex indexes Workflows by every Hardware their Tasks reference
-// (spec.tasks[].hardware.hardwareRef), as "namespace/name". A Hardware is always in
-// its Workflow's namespace.
-const WorkflowHardwareIndex = ".spec.tasks.hardware.hardwareRef"
-
 // queueRequeue is how soon a queued Workflow looks again, in case the event that
 // released it was missed.
 const queueRequeue = 30 * time.Second
-
-// WorkflowHardwareKeys returns the index keys of the Hardware a Workflow references.
-func WorkflowHardwareKeys(obj ctrlclient.Object) []string {
-	wf, ok := obj.(*v1alpha2.Workflow)
-	if !ok {
-		return nil
-	}
-	var keys []string
-	seen := map[string]bool{}
-	for _, t := range wf.Spec.Tasks {
-		if t.Hardware == nil || t.Hardware.HardwareRef == nil || t.Hardware.HardwareRef.Name == "" {
-			continue
-		}
-		k := wf.Namespace + "/" + t.Hardware.HardwareRef.Name
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	return keys
-}
 
 // blocksOthers reports whether wf holds its Hardware: it has not finished and is not disabled
 // or being deleted.
@@ -63,9 +38,9 @@ func olderThan(a, b *v1alpha2.Workflow) bool {
 // hardwareWorkflows returns the Workflows that reference any Hardware wf references, wf included.
 func (r *Reconciler) hardwareWorkflows(ctx context.Context, wf *v1alpha2.Workflow) ([]v1alpha2.Workflow, error) {
 	var out []v1alpha2.Workflow
-	for _, key := range WorkflowHardwareKeys(wf) {
+	for _, key := range kube.WorkflowHardwareKeys(wf) {
 		list := &v1alpha2.WorkflowList{}
-		if err := r.client.List(ctx, list, ctrlclient.InNamespace(wf.Namespace), ctrlclient.MatchingFields{WorkflowHardwareIndex: key}); err != nil {
+		if err := r.client.List(ctx, list, ctrlclient.InNamespace(wf.Namespace), ctrlclient.MatchingFields{kube.WorkflowHardwareIndex: key}); err != nil {
 			return nil, fmt.Errorf("listing Workflows of Hardware %s: %w", key, err)
 		}
 		out = append(out, list.Items...)

@@ -523,6 +523,9 @@ type mockBackendReadWriter struct {
 	// taskAgentWorkflows are the Workflows listed by task Agent.
 	taskAgentWorkflows []v1alpha2.Workflow
 	taskAgentLists     int
+	// hardwareWorkflows are the Workflows listed by Hardware.
+	hardwareWorkflows []v1alpha2.Workflow
+	hardwareLists     int
 	// workflowV2, when set, is served instead of workflow, and updates replace it.
 	workflowV2 *v1alpha2.Workflow
 
@@ -551,6 +554,10 @@ func (m *mockBackendReadWriter) ReadWorkflow(_ context.Context, _ string, _ stri
 }
 
 func (m *mockBackendReadWriter) ListWorkflows(_ context.Context, f data.WorkflowFilter) ([]v1alpha2.Workflow, error) {
+	if f.ByHardware.Name != "" {
+		m.hardwareLists++
+		return m.hardwareWorkflows, nil
+	}
 	if f.ByTaskAgentID != "" {
 		m.taskAgentLists++
 		return m.taskAgentWorkflows, nil
@@ -1572,6 +1579,58 @@ func TestReportActionStatusInvalidWorkflowID(t *testing.T) {
 			}
 			if backend.workflowReads != 0 {
 				t.Fatalf("expected no workflow read, got %d", backend.workflowReads)
+			}
+		})
+	}
+}
+
+// TestGetActionServesDeterministically verifies that a Running Workflow is served ahead
+// of Pending ones, and otherwise the oldest Pending Workflow, whatever the list order.
+func TestGetActionServesDeterministically(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	wf := func(name string, age time.Duration, state tinkerbell.WorkflowState) tinkerbell.Workflow {
+		w := activeWorkflowFixture(name)
+		w.CreationTimestamp = metav1.NewTime(base.Add(age))
+		w.Status.State = state
+		return w
+	}
+	tests := map[string]struct {
+		listed []tinkerbell.Workflow
+		want   string
+	}{
+		"running preferred over an earlier-named pending": {
+			listed: []tinkerbell.Workflow{wf("a-new", time.Hour, tinkerbell.WorkflowStatePending), wf("z-old", 0, tinkerbell.WorkflowStateRunning)},
+			want:   "default/z-old",
+		},
+		"running preferred over an older pending": {
+			listed: []tinkerbell.Workflow{wf("a", 0, tinkerbell.WorkflowStatePending), wf("b", time.Hour, tinkerbell.WorkflowStateRunning)},
+			want:   "default/b",
+		},
+		"oldest pending first, newer name listed first": {
+			listed: []tinkerbell.Workflow{wf("a-new", time.Hour, tinkerbell.WorkflowStatePending), wf("z-old", 0, tinkerbell.WorkflowStatePending)},
+			want:   "default/z-old",
+		},
+		"same creation time, name breaks the tie": {
+			listed: []tinkerbell.Workflow{wf("b", 0, tinkerbell.WorkflowStatePending), wf("a", 0, tinkerbell.WorkflowStatePending)},
+			want:   "default/a",
+		},
+		"terminal never shadows": {
+			listed: []tinkerbell.Workflow{wf("a", 0, tinkerbell.WorkflowStateSuccess), wf("b", time.Hour, tinkerbell.WorkflowStatePending)},
+			want:   "default/b",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			backend := &mockBackendReadWriter{}
+			backend.listWorkflowsFunc = func() ([]tinkerbell.Workflow, error) { return tt.listed, nil }
+			handler := &Handler{Logger: logr.Discard(), Backend: backend, NowFunc: func() time.Time { return time.Time{} }}
+
+			resp, err := handler.GetAction(context.Background(), &proto.ActionRequest{AgentId: toPtr("machine-mac-1")})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if resp.GetWorkflowId() != tt.want {
+				t.Fatalf("served %q, want %q", resp.GetWorkflowId(), tt.want)
 			}
 		})
 	}
