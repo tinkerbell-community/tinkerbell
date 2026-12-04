@@ -29,7 +29,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/go-logr/logr"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/tinkerbell/tinkerbell/tink/agent/internal/spec"
 )
 
 const testRegistryHost = "registry.example.test"
@@ -161,4 +164,55 @@ func newTestRegistry(t *testing.T, useTLS bool, manifestRequests *atomic.Int32) 
 	t.Cleanup(server.Close)
 
 	return server
+}
+
+func TestKeepAttempt(t *testing.T) {
+	tests := map[string]struct {
+		success   bool
+		willRetry bool
+		ctxErr    error
+		want      bool
+	}{
+		"success is discarded":                         {success: true, want: false},
+		"success of a retried action is discarded":     {success: true, willRetry: true, want: false},
+		"failure nothing follows is kept":              {want: true},
+		"failure another try follows is discarded":     {willRetry: true, want: false},
+		"failure past the timeout is kept, no retry":   {willRetry: true, ctxErr: context.DeadlineExceeded, want: true},
+		"failure after cancellation is kept, no retry": {willRetry: true, ctxErr: context.Canceled, want: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := keepAttempt(spec.Action{WillRetry: tt.willRetry}, tt.ctxErr, tt.success); got != tt.want {
+				t.Fatalf("keepAttempt = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+type fakeContainer struct{ deleted bool }
+
+func (f *fakeContainer) ID() string { return "abc" }
+func (f *fakeContainer) Delete(context.Context, ...containerd.DeleteOpts) error {
+	f.deleted = true
+	return nil
+}
+
+// TestDiscardAttempt verifies that a discarded attempt leaves neither its container (with the
+// snapshot that goes with it) nor its log directory behind to be found by the next attempt.
+func TestDiscardAttempt(t *testing.T) {
+	logDir := filepath.Join(t.TempDir(), "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctr := &fakeContainer{}
+
+	c := &Config{Log: logr.Discard()}
+	c.discardAttempt(ctr, logDir)
+
+	if !ctr.deleted {
+		t.Fatal("container was not deleted")
+	}
+	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+		t.Fatalf("log directory still exists: %v", err)
+	}
 }

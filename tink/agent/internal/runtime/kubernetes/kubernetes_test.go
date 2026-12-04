@@ -38,15 +38,15 @@ func TestJobFor(t *testing.T) {
 			},
 			want: &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "tinkerbell-my-action-abc-123",
+					Name:      "tinkerbell-my-action-abc-123-a1",
 					Namespace: "tinkerbell",
-					Labels:    map[string]string{actionIDLabel: "abc-123"},
+					Labels:    map[string]string{actionIDLabel: "abc-123", attemptLabel: "1"},
 				},
 				Spec: batchv1.JobSpec{
 					BackoffLimit: int32Ptr(0),
 					Template: corev1.PodTemplateSpec{
 						ObjectMeta: metav1.ObjectMeta{
-							Labels: map[string]string{actionIDLabel: "abc-123"},
+							Labels: map[string]string{actionIDLabel: "abc-123", attemptLabel: "1"},
 						},
 						Spec: corev1.PodSpec{
 							RestartPolicy:                corev1.RestartPolicyNever,
@@ -69,14 +69,14 @@ func TestJobFor(t *testing.T) {
 			action: spec.Action{ID: "id2", Name: "n2", Image: "img"},
 			want: &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "tinkerbell-n2-id2",
+					Name:      "tinkerbell-n2-id2-a1",
 					Namespace: "tinkerbell",
-					Labels:    map[string]string{actionIDLabel: "id2"},
+					Labels:    map[string]string{actionIDLabel: "id2", attemptLabel: "1"},
 				},
 				Spec: batchv1.JobSpec{
 					BackoffLimit: int32Ptr(0),
 					Template: corev1.PodTemplateSpec{
-						ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{actionIDLabel: "id2"}},
+						ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{actionIDLabel: "id2", attemptLabel: "1"}},
 						Spec: corev1.PodSpec{
 							RestartPolicy:                corev1.RestartPolicyNever,
 							AutomountServiceAccountToken: boolPtr(false),
@@ -91,14 +91,14 @@ func TestJobFor(t *testing.T) {
 			serviceAccountName: "tink-agent",
 			want: &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "tinkerbell-n6-id6",
+					Name:      "tinkerbell-n6-id6-a1",
 					Namespace: "tinkerbell",
-					Labels:    map[string]string{actionIDLabel: "id6"},
+					Labels:    map[string]string{actionIDLabel: "id6", attemptLabel: "1"},
 				},
 				Spec: batchv1.JobSpec{
 					BackoffLimit: int32Ptr(0),
 					Template: corev1.PodTemplateSpec{
-						ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{actionIDLabel: "id6"}},
+						ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{actionIDLabel: "id6", attemptLabel: "1"}},
 						Spec: corev1.PodSpec{
 							RestartPolicy:                corev1.RestartPolicyNever,
 							ServiceAccountName:           "tink-agent",
@@ -113,15 +113,15 @@ func TestJobFor(t *testing.T) {
 			action: spec.Action{ID: "id7", Name: "n7", Image: "img", TimeoutSeconds: 90},
 			want: &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "tinkerbell-n7-id7",
+					Name:      "tinkerbell-n7-id7-a1",
 					Namespace: "tinkerbell",
-					Labels:    map[string]string{actionIDLabel: "id7"},
+					Labels:    map[string]string{actionIDLabel: "id7", attemptLabel: "1"},
 				},
 				Spec: batchv1.JobSpec{
 					BackoffLimit:          int32Ptr(0),
 					ActiveDeadlineSeconds: int64Ptr(90),
 					Template: corev1.PodTemplateSpec{
-						ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{actionIDLabel: "id7"}},
+						ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{actionIDLabel: "id7", attemptLabel: "1"}},
 						Spec: corev1.PodSpec{
 							RestartPolicy:                corev1.RestartPolicyNever,
 							AutomountServiceAccountToken: boolPtr(false),
@@ -167,7 +167,7 @@ func TestJobFor(t *testing.T) {
 
 func TestJobNameTruncation(t *testing.T) {
 	longName := "this-is-a-very-long-action-name-that-well-exceeds-the-limit-imposed-by-kubernetes"
-	name := jobName("some-id", longName)
+	name := jobName("some-id", longName, 12)
 	if len(name) > 63 {
 		t.Fatalf("job name %q exceeds 63 chars: %d", name, len(name))
 	}
@@ -190,7 +190,7 @@ func TestExecute(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "pod-action-3",
 					Namespace: "tinkerbell",
-					Labels:    map[string]string{actionIDLabel: "action-3"},
+					Labels:    map[string]string{actionIDLabel: "action-3", attemptLabel: "1"},
 				},
 				Status: corev1.PodStatus{Phase: corev1.PodFailed},
 			},
@@ -268,7 +268,7 @@ func TestExecute_AdoptsLeftoverJobFromSameAction(t *testing.T) {
 	actionID, name := "action-8", "n8"
 	leftoverJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName(actionID, name),
+			Name:      jobName(actionID, name, 1),
 			Namespace: "tinkerbell",
 			Labels:    map[string]string{actionIDLabel: actionID},
 		},
@@ -299,7 +299,7 @@ func TestExecute_DoesNotAdoptDifferentActionsJob(t *testing.T) {
 	actionID, name := "action-9", "n9"
 	othersJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName(actionID, name),
+			Name:      jobName(actionID, name, 1),
 			Namespace: "tinkerbell",
 			Labels:    map[string]string{actionIDLabel: "some-other-action"},
 		},
@@ -345,7 +345,7 @@ func TestWaitForPod_ReconnectsAfterWatchCloses(t *testing.T) {
 	})
 
 	c := &Config{Log: logr.Discard(), Client: client, Namespace: "tinkerbell"}
-	got, err := c.waitForPod(context.Background(), "action-7")
+	got, err := c.waitForPod(context.Background(), "action-7", 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -382,7 +382,7 @@ func TestWaitForPod_ReconnectsAfterWatchError(t *testing.T) {
 	})
 
 	c := &Config{Log: logr.Discard(), Client: client, Namespace: "tinkerbell"}
-	got, err := c.waitForPod(context.Background(), "action-11")
+	got, err := c.waitForPod(context.Background(), "action-11", 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -439,7 +439,7 @@ func podWithContainers(actionID string, phase corev1.PodPhase, statuses ...corev
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "pod-" + actionID,
 			Namespace: "tinkerbell",
-			Labels:    map[string]string{actionIDLabel: actionID},
+			Labels:    map[string]string{actionIDLabel: actionID, attemptLabel: "1"},
 		},
 		Status: corev1.PodStatus{
 			Phase:             phase,
@@ -449,3 +449,65 @@ func podWithContainers(actionID string, phase corev1.PodPhase, statuses ...corev
 }
 
 func int32Ptr(v int32) *int32 { return &v }
+
+// TestExecute_RetryIgnoresPreviousAttemptsFailedPod verifies that attempt 2 of an Action never
+// reads attempt 1's leftover failed Pod, which a cleanup that timed out can leave behind with the
+// same action-id label, and reports its own Pod's result instead.
+func TestExecute_RetryIgnoresPreviousAttemptsFailedPod(t *testing.T) {
+	actionID := "action-r1"
+	stale := podWithContainerState(actionID, corev1.PodFailed, &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"})
+	stale.Name = "a-stale-attempt-1"
+	stale.Labels["tinkerbell.org/attempt"] = "1"
+	current := podWithContainerState(actionID, corev1.PodSucceeded, &corev1.ContainerStateTerminated{ExitCode: 0})
+	current.Name = "z-current-attempt-2"
+	current.Labels["tinkerbell.org/attempt"] = "2"
+
+	client := fake.NewSimpleClientset(stale, current)
+	c := &Config{Log: logr.Discard(), Client: client, Namespace: "tinkerbell"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Execute(ctx, spec.Action{ID: actionID, Name: "n", Image: "img", Attempt: 2, WillRetry: true}); err != nil {
+		t.Fatalf("attempt 2 must report its own pod's result, got: %v", err)
+	}
+}
+
+// TestExecute_RetryDoesNotAdoptPreviousAttemptsJob verifies that attempt 2 creates a Job of its own
+// instead of adopting the failed Job attempt 1 left behind.
+func TestExecute_RetryDoesNotAdoptPreviousAttemptsJob(t *testing.T) {
+	actionID := "action-r2"
+	client := fake.NewSimpleClientset()
+	var created []string
+	client.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		created = append(created, a.(clienttesting.CreateAction).GetObject().(*batchv1.Job).Name)
+		return false, nil, nil
+	})
+	c := &Config{Log: logr.Discard(), Client: client, Namespace: "tinkerbell"}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_ = c.Execute(ctx, spec.Action{ID: actionID, Name: "n", Image: "img", Attempt: attempt})
+		cancel()
+	}
+	if len(created) != 2 || created[0] == created[1] {
+		t.Fatalf("each attempt needs its own Job name, got %v", created)
+	}
+}
+
+// TestDeleteJob_Background verifies that deleting a Job returns at once and lets the garbage
+// collector remove its Pod, rather than blocking on foreground propagation.
+func TestDeleteJob_Background(t *testing.T) {
+	client := fake.NewSimpleClientset(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j1", Namespace: "tinkerbell"}})
+	var policy *metav1.DeletionPropagation
+	client.PrependReactor("delete", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		policy = a.(clienttesting.DeleteActionImpl).DeleteOptions.PropagationPolicy
+		return false, nil, nil
+	})
+
+	c := &Config{Log: logr.Discard()}
+	c.deleteJob(context.Background(), client.BatchV1().Jobs("tinkerbell"), "j1")
+
+	if policy == nil || *policy != metav1.DeletePropagationBackground {
+		t.Fatalf("expected background propagation, got %v", policy)
+	}
+}

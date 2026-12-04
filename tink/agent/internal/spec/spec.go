@@ -48,6 +48,16 @@ type Action struct {
 	ExecutionStop time.Time `json:"executionStop,omitzero" yaml:"executionStop,omitzero"`
 	// ExecutionDuration is the time the action took to complete.
 	ExecutionDuration string `json:"executionDuration,omitempty,omitzero" yaml:"duration,omitempty,omitzero"`
+
+	// Attempt is the 1-based number of the attempt a RuntimeExecutor is about to make, set by the
+	// Agent on every try of a retried Action. Runtimes use it to give each attempt resources of its
+	// own, so a failed attempt can never be mistaken for the current one. Zero means the first.
+	// It is local to the Agent and is never sent to or from the Tink Server.
+	Attempt int `json:"-" yaml:"-"`
+	// WillRetry is true when the Agent runs the Action again if this attempt fails. A runtime
+	// then discards a failed attempt's resources instead of keeping them for debugging, as it
+	// does for a failure nothing follows. Like Attempt, it is local to the Agent.
+	WillRetry bool `json:"-" yaml:"-"`
 }
 
 type Env struct {

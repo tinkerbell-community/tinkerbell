@@ -99,7 +99,12 @@ func (c *Config) Run(ctx context.Context, log logr.Logger) {
 		action.ExecutionStart = time.Now().UTC()
 		timeoutCtx, timeoutDone := actionContext(ctx, action)
 		for i := 1; i <= retries; i++ {
-			if err := c.RuntimeExecutor.Execute(timeoutCtx, action); err != nil {
+			// Tell the runtime which try this is, so it gives each one resources of its own and
+			// discards a failed try's once another follows. The reported action does not carry them.
+			attempt := action
+			attempt.Attempt = i
+			attempt.WillRetry = i < retries
+			if err := c.RuntimeExecutor.Execute(timeoutCtx, attempt); err != nil {
 				log.Info("error executing action", "error", err, "maxRetries", retries, "currentTry", i)
 				state = spec.StateFailure
 				if errors.Is(err, context.DeadlineExceeded) {
