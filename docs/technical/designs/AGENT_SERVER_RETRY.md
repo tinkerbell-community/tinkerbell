@@ -83,6 +83,8 @@ failed try never collides with the next one.
 | containerd | A container ID and snapshot name of its own | Removed (container, snapshot, log directory) when another try follows. The last failure is kept for `nerdctl logs` and `nerdctl rm` |
 | Kubernetes | A Job named `...-a<attempt>` and Pods labelled `tinkerbell.org/attempt`, so a leftover Job or Pod of an earlier try is never adopted or read | The Job is deleted with background propagation, so its Pod goes too, whether or not a retry follows |
 
+After an Agent restart the count starts at 1 again, so the Kubernetes runtime lists the Action's Jobs by the action-id label first: it adopts an unfinished Job of any attempt instead of starting a second copy, and deletes finished Jobs of other attempts.
+
 ## Configuration
 
 | Flag | Default | Meaning |

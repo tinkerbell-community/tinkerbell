@@ -115,7 +115,8 @@ func restConfig(kubeconfig string) (*rest.Config, error) {
 // always deleted, and confirmed gone, before Execute returns. Each attempt of a retried Action has
 // a Job name and a Pod label of its own (see jobName and attemptLabel), so even if that cleanup
 // fails or times out, the next attempt neither collides with nor reads its predecessor's Job or
-// Pod. If a Job with the attempt's name already exists — a leftover from a previous Agent process
+// Pod. Execute first deletes the Action's finished leftover Jobs and adopts an unfinished one of any
+// attempt (see reconcileLeftoverJobs). If a Job with the attempt's name already exists — a leftover from a previous Agent process
 // that crashed or restarted before its own cleanup ran — Execute adopts it via adoptExistingJob
 // instead of failing outright.
 func (c *Config) Execute(ctx context.Context, a spec.Action) error {
@@ -125,12 +126,25 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 	}
 
 	jobs := c.Client.BatchV1().Jobs(c.Namespace)
-	created, err := jobs.Create(ctx, job, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		created, err = c.adoptExistingJob(ctx, jobs, job.Name, a.ID, err)
-	}
+
+	// Jobs of this Action that an earlier Agent process left behind: adopt a running one, whatever
+	// its attempt (the restarted Agent counts from attempt 1 again), and delete the rest.
+	running, err := c.reconcileLeftoverJobs(ctx, jobs, a.ID, job.Name)
 	if err != nil {
-		return fmt.Errorf("kubernetes: creating job: %w", err)
+		return fmt.Errorf("kubernetes: listing leftover jobs: %w", err)
+	}
+
+	created, attempt := running, attemptOf(a)
+	if running != nil {
+		attempt = jobAttempt(running)
+	} else {
+		created, err = jobs.Create(ctx, job, metav1.CreateOptions{})
+		if apierrors.IsAlreadyExists(err) {
+			created, err = c.adoptExistingJob(ctx, jobs, job.Name, a.ID, err)
+		}
+		if err != nil {
+			return fmt.Errorf("kubernetes: creating job: %w", err)
+		}
 	}
 
 	defer func() {
@@ -141,7 +155,7 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 		c.deleteJob(delCtx, jobs, created.Name)
 	}()
 
-	pod, err := c.waitForPod(ctx, a.ID, attemptOf(a))
+	pod, err := c.waitForPod(ctx, a.ID, attempt)
 	if err != nil {
 		return err
 	}
@@ -149,6 +163,64 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 	c.streamLogs(pod.Name)
 
 	return exitError(pod)
+}
+
+// reconcileLeftoverJobs lists the Jobs carrying the Action's action-id label. Finished ones whose
+// name differs from keep (the Job about to be created) are deleted. Of the unfinished ones the
+// highest attempt is returned for the caller to adopt, and any others are deleted. It returns nil
+// if none is unfinished. The label value is a.ID, exactly as jobFor writes it.
+func (c *Config) reconcileLeftoverJobs(ctx context.Context, jobs batchv1client.JobInterface, actionID, keep string) (*batchv1.Job, error) {
+	list, err := jobs.List(ctx, metav1.ListOptions{LabelSelector: fmt.Sprintf("%s=%s", actionIDLabel, actionID)})
+	if err != nil {
+		return nil, err
+	}
+
+	var adopt *batchv1.Job
+	var stale []string
+	for i := range list.Items {
+		j := &list.Items[i]
+		switch {
+		case !jobFinished(j):
+			if adopt == nil || jobAttempt(j) > jobAttempt(adopt) {
+				if adopt != nil {
+					stale = append(stale, adopt.Name)
+				}
+				adopt = j
+			} else {
+				stale = append(stale, j.Name)
+			}
+		case j.Name != keep:
+			stale = append(stale, j.Name)
+		}
+	}
+
+	for _, name := range stale {
+		c.Log.Info("deleting leftover job of an earlier attempt", "job", name)
+		c.deleteJob(ctx, jobs, name)
+	}
+	if adopt != nil {
+		c.Log.Info("adopting unfinished job left over from a previous Agent process", "job", adopt.Name)
+	}
+	return adopt, nil
+}
+
+// jobFinished reports whether the Job has a Complete or Failed condition with status True.
+func jobFinished(j *batchv1.Job) bool {
+	for _, cond := range j.Status.Conditions {
+		if (cond.Type == batchv1.JobComplete || cond.Type == batchv1.JobFailed) && cond.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// jobAttempt returns the attempt number a Job carries in its attempt label, 1 if absent.
+func jobAttempt(j *batchv1.Job) int {
+	n, err := strconv.Atoi(j.Labels[attemptLabel])
+	if err != nil {
+		return 1
+	}
+	return max(n, 1)
 }
 
 // adoptExistingJob recovers from a Jobs.Create AlreadyExists conflict by checking whether the

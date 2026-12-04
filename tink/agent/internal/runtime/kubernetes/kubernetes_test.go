@@ -3,6 +3,8 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -491,6 +493,104 @@ func TestExecute_RetryDoesNotAdoptPreviousAttemptsJob(t *testing.T) {
 	}
 	if len(created) != 2 || created[0] == created[1] {
 		t.Fatalf("each attempt needs its own Job name, got %v", created)
+	}
+}
+
+// leftoverJob builds a Job of an Action as an earlier Agent process would have left it behind.
+func leftoverJob(actionID string, attempt int, conditions ...batchv1.JobCondition) *batchv1.Job {
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      jobName(actionID, "n", attempt),
+			Namespace: "tinkerbell",
+			Labels:    map[string]string{actionIDLabel: actionID, attemptLabel: strconv.Itoa(attempt)},
+		},
+		Status: batchv1.JobStatus{Conditions: conditions},
+	}
+}
+
+// TestExecute_AdoptsRunningJobOfLaterAttempt verifies that after a restart (the Agent counts from
+// attempt 1 again) a still-running Job of a later attempt is adopted rather than run alongside a
+// new one, that its own Pod's result is returned, and that it is deleted afterwards.
+func TestExecute_AdoptsRunningJobOfLaterAttempt(t *testing.T) {
+	actionID, name := "action-l1", "n"
+	leftover := leftoverJob(actionID, 2)
+	pod := podWithContainerState(actionID, corev1.PodFailed, &corev1.ContainerStateTerminated{ExitCode: 3, Reason: "Error"})
+	pod.Name = "pod-attempt-2"
+	pod.Labels[attemptLabel] = "2"
+
+	client := fake.NewSimpleClientset(leftover, pod)
+	var created []string
+	client.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		created = append(created, a.(clienttesting.CreateAction).GetObject().(*batchv1.Job).Name)
+		return false, nil, nil
+	})
+	c := &Config{Log: logr.Discard(), Client: client, Namespace: "tinkerbell"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := c.Execute(ctx, spec.Action{ID: actionID, Name: name, Image: "img", Attempt: 1})
+	if err == nil || !strings.Contains(err.Error(), "exited 3") {
+		t.Fatalf("expected the leftover's pod result (exit 3), got: %v", err)
+	}
+	if len(created) != 0 {
+		t.Fatalf("no new job may be created while a leftover runs, created %v", created)
+	}
+	jobs, _ := client.BatchV1().Jobs("tinkerbell").List(context.Background(), metav1.ListOptions{})
+	if len(jobs.Items) != 0 {
+		t.Fatalf("expected the adopted leftover to be deleted, found %d jobs", len(jobs.Items))
+	}
+}
+
+// TestExecute_DeletesFinishedJobOfOtherAttempt verifies that a finished leftover Job of another
+// attempt is deleted, and the current attempt's Job is created and run as usual.
+func TestExecute_DeletesFinishedJobOfOtherAttempt(t *testing.T) {
+	actionID, name := "action-l2", "n"
+	leftover := leftoverJob(actionID, 2, batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue})
+	pod := podWithContainerState(actionID, corev1.PodSucceeded, &corev1.ContainerStateTerminated{ExitCode: 0})
+
+	client := fake.NewSimpleClientset(leftover, pod)
+	var created []string
+	client.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		created = append(created, a.(clienttesting.CreateAction).GetObject().(*batchv1.Job).Name)
+		return false, nil, nil
+	})
+	c := &Config{Log: logr.Discard(), Client: client, Namespace: "tinkerbell"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Execute(ctx, spec.Action{ID: actionID, Name: name, Image: "img", Attempt: 1}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(created) != 1 || created[0] != jobName(actionID, name, 1) {
+		t.Fatalf("expected only the -a1 job to be created, got %v", created)
+	}
+	jobs, _ := client.BatchV1().Jobs("tinkerbell").List(context.Background(), metav1.ListOptions{})
+	if len(jobs.Items) != 0 {
+		t.Fatalf("expected the finished leftover and the new job to be gone, found %d jobs", len(jobs.Items))
+	}
+}
+
+// TestExecute_AdoptsHighestOfSeveralRunningJobs verifies that with several unfinished Jobs the
+// highest attempt is adopted and the others are deleted.
+func TestExecute_AdoptsHighestOfSeveralRunningJobs(t *testing.T) {
+	actionID, name := "action-l3", "n"
+	pod := podWithContainerState(actionID, corev1.PodSucceeded, &corev1.ContainerStateTerminated{ExitCode: 0})
+	pod.Labels[attemptLabel] = "3"
+	client := fake.NewSimpleClientset(leftoverJob(actionID, 2), leftoverJob(actionID, 3), pod)
+	var deleted []string
+	client.PrependReactor("delete", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		deleted = append(deleted, a.(clienttesting.DeleteAction).GetName())
+		return false, nil, nil
+	})
+	c := &Config{Log: logr.Discard(), Client: client, Namespace: "tinkerbell"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Execute(ctx, spec.Action{ID: actionID, Name: name, Image: "img", Attempt: 1}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(deleted) != 2 {
+		t.Fatalf("expected both leftovers deleted, got %v", deleted)
 	}
 }
 
