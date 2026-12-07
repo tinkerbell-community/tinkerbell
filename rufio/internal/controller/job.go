@@ -185,11 +185,13 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 			return ctrl.Result{}, reconcile.TerminalError(err)
 		}
 		// Requeue: the Hardware, Machine or Secret may not exist yet.
-		return ctrl.Result{}, fmt.Errorf("get Job %s/%s BMC connection: %w", job.Namespace, job.Name, err)
+		err = fmt.Errorf("get Job %s/%s BMC connection: %w", job.Namespace, job.Name, err)
+		return ctrl.Result{}, r.failIfStuck(job, ops[completed], completed, len(ops), performed, err)
 	}
 	username, password, opts, err := bmcCredentials(ctx, r.client, conn)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("resolving connection secret for Job %s/%s: %w", job.Namespace, job.Name, err)
+		err = fmt.Errorf("resolving connection secret for Job %s/%s: %w", job.Namespace, job.Name, err)
+		return ctrl.Result{}, r.failIfStuck(job, ops[completed], completed, len(ops), performed, err)
 	}
 	logger = logger.WithValues("host", conn.Host)
 
@@ -241,6 +243,26 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 
 	r.complete(job)
 	return ctrl.Result{}, nil
+}
+
+// failIfStuck returns err, made terminal and recorded in the Failed condition, when the
+// operation the Job is at was not performed yet and the Job could have started it for as long
+// as the operation's timeout. The operation timeout otherwise only runs from the moment an
+// operation is performed, so a Job whose BMC connection never resolves would retry forever and
+// hold up every later Job of its BMC. The Job could start the operation at its startTime: the
+// time an earlier operation completed is not recorded, and an operation is only left unperformed
+// across reconciles by a Job started before the first one was performed.
+func (r *JobReconciler) failIfStuck(job *bmc.Job, op bmc.Operations, completed, total int, performed bool, err error) error {
+	if performed || job.Status.StartTime == nil {
+		return err
+	}
+	waited := r.nowFunc().Sub(job.Status.StartTime.Time)
+	if waited < operationTimeout(op) {
+		return err
+	}
+	err = fmt.Errorf("operation %d of %d (%s) could not start within %s: %w", completed+1, total, describeOperation(op), waited.Round(time.Second), err)
+	r.setCondition(job, bmc.ConditionTypeFailed, err.Error())
+	return reconcile.TerminalError(err)
 }
 
 // performedAt returns when the operation the Job is at was performed, if it was.

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
 	"github.com/go-logr/logr"
@@ -38,3 +39,6 @@ var (
 func (r *MachineReconciler) ReconcileInventoryIfDueForTest(ctx context.Context, logger logr.Logger, bmcClient *bmclib.Client, bm *bmc.Machine) {
 	r.reconcileInventoryIfDue(ctx, logger, bmcClient, bm)
 }
+
+// SetNowFunc replaces the clock of the JobReconciler.
+func (r *JobReconciler) SetNowFunc(f func() time.Time) { r.nowFunc = f }

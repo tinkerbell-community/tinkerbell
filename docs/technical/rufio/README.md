@@ -65,6 +65,8 @@ Jobs are stored as `bmc.tinkerbell.org/v1alpha2`, where `tasks` are `operations`
 
 Jobs of one BMC run one at a time, so that a reboot request and a power Job never interleave. The BMC is identified by the Hardware a Job's `hardwareRef` names, or by the host of its own `connection`. A Job that started is never overtaken; of those that did not, the oldest (creation time, then name) goes first. The others wait, with the condition `Queued` True and a message naming the Job they wait for, and check again every few seconds; `Queued` becomes False when they start. Jobs that name a Hardware and Jobs with an inline connection to that Hardware's host are not recognized as the same BMC.
 
+A Job that started but cannot resolve its BMC connection or credentials (a missing Secret, a Hardware without a BMC) keeps retrying; once it has done so for as long as the timeout of the operation it is at, it fails, so that it does not hold up the Jobs queued behind it.
+
 The status records the progress: `completedOperations` counts the operations that are done, and the conditions are `Running`, then `Completed` or `Failed`, as for `v1alpha1` Jobs. The job controller does not create Task objects.
 
 Rufio watches the Secrets that BMC connections refer to (the `credentialsRef` and the RPC provider's HMAC secrets). When the data of such a Secret changes, or the Secret is created, the Hardware (and, while they are served, the `v1alpha1` Machines) that refer to it are reconciled at once, so the new credentials are used without waiting for the next poll, and so are unfinished Jobs with their own `connection`. Rufio needs `get`, `list` and `watch` on Secrets for this; the Helm chart grants them with `rbac.secrets.enabled`.
