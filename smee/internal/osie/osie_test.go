@@ -1,6 +1,7 @@
 package osie
 
 import (
+	"bytes"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -63,5 +64,54 @@ func TestTFTPHandlerNotNil(t *testing.T) {
 	h := c.TFTPHandler(log)
 	if h == nil {
 		t.Error("expected non-nil TFTP handler")
+	}
+}
+
+// The TFTP handler serves only files inside ImagePath. A path that leaves it, also into a sibling
+// directory whose name starts with ImagePath's, or through a symlink, is refused.
+func TestTFTPHandlerStaysInImagePath(t *testing.T) {
+	parent := t.TempDir()
+	images := filepath.Join(parent, "images")
+	for _, dir := range []string{images, filepath.Join(parent, "images-evil")} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(images, "vmlinuz-x86_64"):        "kernel",
+		filepath.Join(parent, "images-evil", "secret"): "secret",
+		filepath.Join(parent, "outside"):               "outside",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(parent, "outside"), filepath.Join(images, "link")); err != nil {
+		t.Fatal(err)
+	}
+	h := NewConfig(WithImagePath(images)).TFTPHandler(testr.New(t))
+
+	tests := map[string]string{
+		"a file in ImagePath":                     "vmlinuz-x86_64",
+		"a file after a MAC prefix":               "dc-a6-32-01-02-03/vmlinuz-x86_64",
+		"a sibling directory with the same start": "../images-evil/secret",
+		"a sibling directory after a MAC prefix":  "dc-a6-32-01-02-03/../images-evil/secret",
+		"the parent directory":                    "../outside",
+		"a symlink out of ImagePath":              "link",
+	}
+	for name, filename := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got bytes.Buffer
+			err := h.ServeTFTP(filename, &got)
+			if filepath.Base(filename) == "vmlinuz-x86_64" {
+				if err != nil || got.String() != "kernel" {
+					t.Errorf("ServeTFTP(%q) = %q, %v; want the kernel", filename, got.String(), err)
+				}
+				return
+			}
+			if err == nil || got.Len() != 0 {
+				t.Errorf("ServeTFTP(%q) = %q, %v; want an error and nothing served", filename, got.String(), err)
+			}
+		})
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
@@ -108,15 +107,18 @@ func (h *tftpHandler) ServeTFTP(filename string, rf io.ReaderFrom) error {
 		log.Info("stripped serial/MAC prefix from filename", "original", filename, "cleaned", cleanName)
 	}
 
-	filePath := filepath.Join(h.cacheDir, cleanName)
-	// Security check - ensure the file is within the configured directory
-	if !strings.HasPrefix(filepath.Clean(filePath), filepath.Clean(h.cacheDir)) {
-		err := fmt.Errorf("invalid file path: %s", filename)
+	// The file is opened inside the image directory: os.Root refuses a name that leaves it, through
+	// ".." or a symlink. A prefix check on the joined path would let "../images-evil/x" through for
+	// "/var/lib/images".
+	root, err := os.OpenRoot(h.cacheDir)
+	if err != nil {
+		log.Error(err, "failed to open the OSIE image directory")
 		span.SetStatus(codes.Error, err.Error())
-		return err
+		return fmt.Errorf("failed to open the OSIE image directory: %w", err)
 	}
+	defer root.Close()
 
-	f, err := os.Open(filePath) // #nosec G304 -- path validated above
+	f, err := root.Open(filepath.FromSlash(cleanName))
 	if err != nil {
 		if os.IsNotExist(err) {
 			// Wrap ErrNotFound so this handler composes as a fall-through
