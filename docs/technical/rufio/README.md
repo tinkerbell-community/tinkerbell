@@ -63,11 +63,17 @@ The `machineRef` points to the Machine object on the cluster, for which the job 
 
 Jobs are stored as `bmc.tinkerbell.org/v1alpha2`, where `tasks` are `operations` (see [Moving from v1alpha1 to v1alpha2](../v1alpha2/MIGRATION.md)); `v1alpha1` Jobs, like the one above, are the same objects. The job controller runs the operations of a Job against its BMC in order, one at a time, over one BMC connection where it can. A power action that turns the machine on or off is done once the BMC reports that power state; the controller checks again every few seconds until then. Each operation may take up to its `timeoutSeconds` (default 10 minutes). The first operation that fails fails the Job.
 
+Jobs of one BMC run one at a time, so that a reboot request and a power Job never interleave. The BMC is identified by the Hardware a Job's `hardwareRef` names, or by the host of its own `connection`. A Job that started is never overtaken; of those that did not, the oldest (creation time, then name) goes first. The others wait, with the condition `Queued` True and a message naming the Job they wait for, and check again every few seconds; `Queued` becomes False when they start. Jobs that name a Hardware and Jobs with an inline connection to that Hardware's host are not recognized as the same BMC.
+
+A Job that started but cannot resolve its BMC connection or credentials (a missing Secret, a Hardware without a BMC) keeps retrying; once it has done so for as long as the timeout of the operation it is at, it fails, so that it does not hold up the Jobs queued behind it.
+
 The status records the progress: `completedOperations` counts the operations that are done, and the conditions are `Running`, then `Completed` or `Failed`, as for `v1alpha1` Jobs. The job controller does not create Task objects.
 
 An operation can also manage UEFI Secure Boot (`secureBoot`): enable or disable it, allow custom keys, reset the key databases or one of them, or import a certificate into one. One `secureBoot` operation does one of these; use one operation each to run several, in the order they are listed. The certificate of an import is read from a key of a ConfigMap in the namespace of the Job (`certificatePEMConfigMapRef`) and checked to be a PEM-encoded certificate before anything is sent to the BMC: the controller checks every import of the operations still to run before it connects, and retries instead of failing the Job when a reference cannot be read. Rufio reads ConfigMaps straight from the API server, so it needs `get` on the referenced ConfigMap only. See [boot modes](../BOOT_MODES.md) for examples.
 
 A power action is done once the BMC reports the power state it asked for. A state in transition, such as Redfish's `PoweringOn` and `PoweringOff`, is not that state: the controller keeps checking.
+
+Rufio watches the Secrets that BMC connections refer to (the `credentialsRef` and the RPC provider's HMAC secrets). When the data of such a Secret changes, or the Secret is created, the Hardware (and, while they are served, the `v1alpha1` Machines) that refer to it are reconciled at once, so the new credentials are used without waiting for the next poll, and so are unfinished Jobs with their own `connection`. Rufio needs `get`, `list` and `watch` on Secrets for this; the Helm chart grants them with `rbac.secrets.enabled`.
 
 The BMC connection of a Job is, in order: its `connection`; the `spec.bmc.connection` of the Hardware its `hardwareRef` names; for Jobs created through `v1alpha1`, the connection of the Machine their `machineRef` names.
 

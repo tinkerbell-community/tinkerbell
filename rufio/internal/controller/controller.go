@@ -115,6 +115,17 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, bmc
 		return fmt.Errorf("unable to index Hardware by translated Machine: %w", err)
 	}
 
+	if err := indexer.IndexField(ctx, &v1alpha2.Hardware{}, hardwareSecretIndexKey, hardwareSecretIndexFunc); err != nil {
+		return fmt.Errorf("unable to index Hardware by Secret: %w", err)
+	}
+	if err := indexer.IndexField(ctx, &bmcv2.Job{}, jobSecretIndexKey, jobSecretIndexFunc); err != nil {
+		return fmt.Errorf("unable to index Jobs by Secret: %w", err)
+	}
+
+	if err := indexer.IndexField(ctx, &bmcv2.Job{}, jobTargetIndexKey, jobTargetIndexFunc); err != nil {
+		return fmt.Errorf("unable to index Jobs by BMC: %w", err)
+	}
+
 	machines, err := kubeapi.Served(mgr.GetClient(), &bmc.Machine{})
 	if err != nil {
 		return fmt.Errorf("checking whether bmc Machines are served: %w", err)
@@ -125,6 +136,9 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, bmc
 	}
 
 	if machines {
+		if err := indexer.IndexField(ctx, &bmc.Machine{}, machineSecretIndexKey, machineSecretIndexFunc); err != nil {
+			return fmt.Errorf("unable to index Machines by Secret: %w", err)
+		}
 		if err := NewMachineReconciler(mgr.GetClient(), mgr.GetEventRecorder("machine-controller"), bmcClient, powerCheckInterval, inventoryRefreshInterval, inventoryCollectionEnabled).SetupWithManager(ctx, mgr, opts); err != nil {
 			return fmt.Errorf("unable to create Machines controller: %w", err)
 		}

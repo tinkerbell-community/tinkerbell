@@ -50,6 +50,10 @@ func newClientBuilder() *fake.ClientBuilder {
 		WithStatusSubresource(&bmc.Job{}, &bmc.Machine{}, &bmc.Task{}, &bmcv2.Job{}, &v1alpha2.Hardware{}).
 		WithIndex(&v1alpha2.Hardware{}, controller.HardwareBMCRefIndexKey, controller.HardwareBMCRefIndexFunc).
 		WithIndex(&v1alpha2.Hardware{}, controller.HardwareMachineIndexKey, controller.HardwareMachineIndexFunc).
+		WithIndex(&v1alpha2.Hardware{}, controller.HardwareSecretIndexKey, controller.HardwareSecretIndexFunc).
+		WithIndex(&bmc.Machine{}, controller.MachineSecretIndexKey, controller.MachineSecretIndexFunc).
+		WithIndex(&bmcv2.Job{}, controller.JobTargetIndexKey, controller.JobTargetIndexFunc).
+		WithIndex(&bmcv2.Job{}, controller.JobSecretIndexKey, controller.JobSecretIndexFunc).
 		WithIndex(&bmc.Task{}, ".metadata.controller", controller.TaskOwnerIndexFunc)
 }
 
@@ -304,4 +308,10 @@ func newTestClient(provider *testProvider) controller.ClientFunc {
 		cl := bmclib.NewClient(hostIP, username, password, o...)
 		return cl, cl.Open(ctx)
 	}
+}
+
+// mustCalls returns the provider calls recorded so far.
+func mustCalls(p *testProvider) []string {
+	calls, _ := p.recorded()
+	return calls
 }

@@ -29,6 +29,7 @@ import (
 	bmcv1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,6 +44,13 @@ import (
 
 // Index key for Job Owner UID.
 const jobOwnerKey = ".metadata.controller"
+
+// jobTargetIndexKey indexes unfinished Jobs by the BMC they run against.
+const jobTargetIndexKey = ".status.target"
+
+// jobQueueRequeueAfter is how long a Job waits before checking again whether the Job ahead of it
+// finished.
+const jobQueueRequeueAfter = 5 * time.Second
 
 // machineKind is the kind a Hardware's v1alpha1 bmcRef names for a bmc Machine.
 const machineKind = "Machine"
@@ -146,6 +154,12 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 			return ctrl.Result{}, err
 		}
 		completed = int(job.Status.CompletedOperations)
+		if wait, err := r.queueBehind(ctx, job, completed); err != nil || wait {
+			if wait {
+				return ctrl.Result{RequeueAfter: jobQueueRequeueAfter}, nil
+			}
+			return ctrl.Result{}, err
+		}
 		if job.Status.StartTime == nil {
 			now := metav1.NewTime(r.nowFunc())
 			job.Status.StartTime = &now
@@ -186,11 +200,13 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 			return ctrl.Result{}, reconcile.TerminalError(err)
 		}
 		// Requeue: the Hardware, Machine or Secret may not exist yet.
-		return ctrl.Result{}, fmt.Errorf("get Job %s/%s BMC connection: %w", job.Namespace, job.Name, err)
+		err = fmt.Errorf("get Job %s/%s BMC connection: %w", job.Namespace, job.Name, err)
+		return ctrl.Result{}, r.failIfStuck(job, ops[completed], completed, len(ops), performed, err)
 	}
 	username, password, opts, err := bmcCredentials(ctx, r.client, conn)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("resolving connection secret for Job %s/%s: %w", job.Namespace, job.Name, err)
+		err = fmt.Errorf("resolving connection secret for Job %s/%s: %w", job.Namespace, job.Name, err)
+		return ctrl.Result{}, r.failIfStuck(job, ops[completed], completed, len(ops), performed, err)
 	}
 	logger = logger.WithValues("host", conn.Host)
 
@@ -244,6 +260,26 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 	return ctrl.Result{}, nil
 }
 
+// failIfStuck returns err, made terminal and recorded in the Failed condition, when the
+// operation the Job is at was not performed yet and the Job could have started it for as long
+// as the operation's timeout. The operation timeout otherwise only runs from the moment an
+// operation is performed, so a Job whose BMC connection never resolves would retry forever and
+// hold up every later Job of its BMC. The Job could start the operation at its startTime: the
+// time an earlier operation completed is not recorded, and an operation is only left unperformed
+// across reconciles by a Job started before the first one was performed.
+func (r *JobReconciler) failIfStuck(job *bmc.Job, op bmc.Operations, completed, total int, performed bool, err error) error {
+	if performed || job.Status.StartTime == nil {
+		return err
+	}
+	waited := r.nowFunc().Sub(job.Status.StartTime.Time)
+	if waited < operationTimeout(op) {
+		return err
+	}
+	err = fmt.Errorf("operation %d of %d (%s) could not start within %s: %w", completed+1, total, describeOperation(op), waited.Round(time.Second), err)
+	r.setCondition(job, bmc.ConditionTypeFailed, err.Error())
+	return reconcile.TerminalError(err)
+}
+
 // performedAt returns when the operation the Job is at was performed, if it was.
 // That is the Running condition's lastUpdateTime: it is only recorded, and
 // changed, when an operation is performed. Jobs the v1alpha1 Job controller
@@ -266,6 +302,126 @@ func (r *JobReconciler) complete(job *bmc.Job) {
 	r.setCondition(job, bmc.ConditionTypeCompleted, "")
 	now := metav1.NewTime(r.nowFunc())
 	job.Status.CompletionTime = &now
+}
+
+// queueBehind reports whether job, which is not started yet, has to wait for another Job of its
+// BMC, and records it in the Queued condition. It clears the condition once job may start.
+func (r *JobReconciler) queueBehind(ctx context.Context, job *bmc.Job, completed int) (bool, error) {
+	if job.Status.StartTime != nil || completed != 0 {
+		return false, nil
+	}
+	ahead, err := r.jobAhead(ctx, job)
+	if err != nil {
+		return false, err
+	}
+	if ahead != nil {
+		r.setQueued(job, true, fmt.Sprintf("waiting for Job %s/%s, which runs against the same BMC", ahead.Namespace, ahead.Name))
+		return true, nil
+	}
+	if bmc.HasConditionStatus(job.Status.Conditions, bmc.ConditionTypeQueued, bmc.ConditionStatusTrue) {
+		r.setQueued(job, false, "")
+	}
+	return false, nil
+}
+
+// setQueued records whether the Job waits for another Job of its BMC.
+func (r *JobReconciler) setQueued(job *bmc.Job, queued bool, message string) {
+	status := bmc.ConditionStatusFalse
+	if queued {
+		status = bmc.ConditionStatusTrue
+	}
+	job.Status.Conditions = bmc.SetCondition(job.Status.Conditions, bmc.Condition{
+		Type:               bmc.ConditionTypeQueued,
+		Status:             status,
+		Message:            message,
+		LastUpdateTime:     metav1.NewTime(r.nowFunc()),
+		ObservedGeneration: job.Generation,
+	})
+}
+
+// jobAhead returns the unfinished Job of the same BMC that job has to wait for, or nil if job may
+// start. Jobs of one BMC run one at a time: a Job that started is never overtaken, and of the
+// ones that did not, the oldest (creationTimestamp, then name) goes first. Candidates are found
+// through the cache but read from the API server, as the Job's progress is decided by its
+// status; a Job too new to be in the cache is newer than job and does not go first.
+func (r *JobReconciler) jobAhead(ctx context.Context, job *bmc.Job) (*bmc.Job, error) {
+	target := jobTarget(job)
+	if target == "" {
+		return nil, nil
+	}
+	candidates := &bmc.JobList{}
+	if err := r.client.List(ctx, candidates, client.MatchingFields{jobTargetIndexKey: target}); err != nil {
+		return nil, fmt.Errorf("listing the Jobs of BMC %s: %w", target, err)
+	}
+	var ahead *bmc.Job
+	for i := range candidates.Items {
+		key := client.ObjectKeyFromObject(&candidates.Items[i])
+		if key == client.ObjectKeyFromObject(job) {
+			continue
+		}
+		other := &bmc.Job{}
+		if err := r.reader.Get(ctx, key, other); err != nil {
+			if client.IgnoreNotFound(err) == nil {
+				continue
+			}
+			return nil, fmt.Errorf("getting Job %s: %w", key, err)
+		}
+		if !other.DeletionTimestamp.IsZero() || jobFinished(other) {
+			continue
+		}
+		goesFirst := other.Status.StartTime != nil || jobOlder(other, job)
+		if !goesFirst {
+			continue
+		}
+		// Of several that go first, the one that started, then the oldest, is the one waited for.
+		if ahead == nil || (other.Status.StartTime != nil && ahead.Status.StartTime == nil) ||
+			((other.Status.StartTime != nil) == (ahead.Status.StartTime != nil) && jobOlder(other, ahead)) {
+			ahead = other
+		}
+	}
+	return ahead, nil
+}
+
+// jobFinished reports whether job completed or failed.
+func jobFinished(job *bmc.Job) bool {
+	return bmc.HasConditionStatus(job.Status.Conditions, bmc.ConditionTypeCompleted, bmc.ConditionStatusTrue) ||
+		bmc.HasConditionStatus(job.Status.Conditions, bmc.ConditionTypeFailed, bmc.ConditionStatusTrue)
+}
+
+// jobOlder reports whether a was created before b, the name breaking a tie.
+func jobOlder(a, b *bmc.Job) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+	}
+	return a.Name < b.Name
+}
+
+// jobTarget identifies the BMC a Job runs against, as far as it is known without resolving it:
+// the Hardware it refers to, the Machine of a v1alpha1 Job, or the host of its own connection.
+func jobTarget(job *bmc.Job) string {
+	switch {
+	case job.Spec.Connection != nil:
+		return "host/" + job.Spec.Connection.Host
+	case job.Spec.HardwareRef != nil && job.Spec.HardwareRef.Name != "":
+		return "hardware/" + job.Spec.HardwareRef.Namespace + "/" + job.Spec.HardwareRef.Name
+	default:
+		if m := job.Annotations[conversion.AnnotationMachine]; m != "" {
+			return "machine/" + m
+		}
+	}
+	return ""
+}
+
+// jobTargetIndexFunc is the IndexerFunc for jobTargetIndexKey.
+func jobTargetIndexFunc(obj client.Object) []string {
+	job, ok := obj.(*bmc.Job)
+	if !ok || jobFinished(job) {
+		return nil
+	}
+	if t := jobTarget(job); t != "" {
+		return []string{t}
+	}
+	return nil
 }
 
 // setCondition sets the condition t of the Job to True. A Job's conditions
@@ -378,7 +534,9 @@ func closeBMC(ctx context.Context, logger logr.Logger, bmcClient *bmclib.Client)
 func (r *JobReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opts ctrlcontroller.Options) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(opts).
-		For(&bmc.Job{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		For(&bmc.Job{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// A changed BMC credential is used at once, not at the next retry.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(jobForSecret(r.client)), builder.WithPredicates(secretChanged))
 	if !r.tasks {
 		return b.Complete(r)
 	}

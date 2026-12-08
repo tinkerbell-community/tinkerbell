@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
 	"github.com/go-logr/logr"
@@ -19,6 +20,18 @@ var (
 	HardwareBMCChanged       = hardwareBMCChanged
 	ToPowerState             = toPowerState
 	DisableConfigMapCache    = disableConfigMapCache
+	HardwareForSecret        = hardwareForSecret
+	MachineForSecret         = machineForSecret
+	JobForSecret             = jobForSecret
+	JobTargetIndexKey        = jobTargetIndexKey
+	JobTargetIndexFunc       = jobTargetIndexFunc
+	SecretChanged            = secretChanged
+	HardwareSecretIndexKey   = hardwareSecretIndexKey
+	HardwareSecretIndexFunc  = hardwareSecretIndexFunc
+	MachineSecretIndexKey    = machineSecretIndexKey
+	MachineSecretIndexFunc   = machineSecretIndexFunc
+	JobSecretIndexKey        = jobSecretIndexKey
+	JobSecretIndexFunc       = jobSecretIndexFunc
 )
 
 // ReconcileInventoryIfDueForTest exposes reconcileInventoryIfDue so tests can
@@ -27,3 +40,6 @@ var (
 func (r *MachineReconciler) ReconcileInventoryIfDueForTest(ctx context.Context, logger logr.Logger, bmcClient *bmclib.Client, bm *bmc.Machine) {
 	r.reconcileInventoryIfDue(ctx, logger, bmcClient, bm)
 }
+
+// SetNowFunc replaces the clock of the JobReconciler.
+func (r *JobReconciler) SetNowFunc(f func() time.Time) { r.nowFunc = f }

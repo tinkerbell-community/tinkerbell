@@ -32,8 +32,10 @@ import (
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 )
 
 // MachineReconciler reconciles a Machine object.
@@ -245,5 +247,7 @@ func (r *MachineReconciler) SetupWithManager(_ context.Context, mgr ctrl.Manager
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(opts).
 		For(&bmc.Machine{}).
+		// A changed BMC credential is used at once, not at the next poll.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(machineForSecret(r.client)), builder.WithPredicates(secretChanged)).
 		Complete(r)
 }
