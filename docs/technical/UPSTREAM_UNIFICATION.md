@@ -1,0 +1,82 @@
+# Unification targets after the 2026-12 upstream sync
+
+The 2026-12 sync merged upstream tinkerbell/tinkerbell twice into `upstream-sync-2026-12`: merge 1 (5c9ee971, upstream
+up to 6c3cb63c) and merge 2 (21d983d2, upstream a6e26721 with the v1alpha2 rework #797). This document lists what the
+merged tree does twice, what the fork and upstream each built their own way, and what upstream left out that the fork
+still carries. Each entry names where the code is (file and function, as of 21d983d2), what to do, and a rough effort
+(S/M/L) and risk. The analysis compared 21d983d2 with a6e26721 on 2026-12-08; nothing in it was built or run except
+where an entry says "verified".
+
+Kinds: **Fix** is a bug found during the analysis. **Dup** is the same behaviour implemented twice in the fork's tree.
+**Retire** is a compatibility path to delete after a deprecation window. **Upstream** is a fork feature upstream lacks,
+a candidate for an upstream pull request that would remove the divergence.
+
+Update the Status column as work lands.
+
+## Tier 1: fix before the next release
+
+| ID | Kind | Target | Where | Plan | Effort / risk | Status |
+|----|------|--------|-------|------|---------------|--------|
+| U1 | Fix | TFTP path traversal into sibling directories (verified) | `smee/internal/osie/osie.go` `tftpHandler`: `strings.HasPrefix(Clean(path), Clean(dir))` without a separator, so `../images-evil/x` passes for `/var/lib/images` | Delete the handler. Serve the files through upstream's `binary.DiskAssetRoute` (`os.OpenRoot`) behind a wrapper that strips the serial/MAC prefix. Keep `osie.Handle()` for HTTP | S / low | open |
+| U2 | Fix | Chart `optional.migration` template fails to render (verified: `nil pointer evaluating interface {}.deploy`) | `helm/tinkerbell/templates/migration/from-0.6.2.yaml` reads values the fork removed (`rufio.deploy`, `optional.osie`, `optional.hookos`) | Delete the template, the `optional.migration` key and the references to `docs/technical/HELM_VALUES_MIGRATION.md` | S / low | open |
+| U3 | Fix | The image has no `ipmitool`, so bmclib's ipmitool provider cannot run (verified: bmclib `internal/ipmi/ipmi.go` runs the binary) | `Dockerfile.tinkerbell` builds `FROM scratch` since 504d6b04 (2026-11-05); upstream builds on alpine with `ipmitool` | Go back to an alpine base with `ipmitool`, or remove the provider and document it | S / med | open |
+| U4 | Fix | Upstream changes merge 2 recorded but did not carry | #1248 (Smee dashed MAC in iPXE bootstrap URLs, `BootstrapMACAddrFormat`, commits 2a510541 and e8df402d), #1251 (go.mod update, templ v0.3.1118 and the UI regeneration), CI action bumps (setup-go 7.1.0, cosign-installer 4.1.4, install-nix-action v32) | Port them by hand: git counts them as merged, so a later upstream merge will not bring them. #1248 reuses `dhcp.FormatMACAddr` and `macAddrFormatParser`. Take the higher version of each module | S / low | open |
+| U5 | Fix | A v1alpha1 bmc Task skips the per-BMC queue and `jobs.disabled`, and can run alongside a Job on the same BMC | `rufio/internal/controller/task.go`: its own state machine beside `JobReconciler.run` | Decided 2026-12-08: a new standalone Task runs as a one-operation v1alpha2 Job that the Task owns, with the Job's status copied back. Tasks owned by a Job (taken over from an older Rufio) and Tasks already started keep running directly | M / med | in progress |
+
+## Tier 2: duplicated code in the fork
+
+| ID | Kind | Target | Where | Plan | Effort / risk | Status |
+|----|------|--------|-------|------|---------------|--------|
+| U6 | Dup | Two BMC pollers | `rufio/internal/controller/machine.go` `MachineReconciler` and `hardware.go` `HardwareReconciler`: client, power state, inventory-if-due, nearly the same | Extract one poll-and-inventory helper. The reconcilers keep only the mapping to their status | M / low | open |
+| U7 | Dup | `closeBMC` copied, `toPowerState` returns a v1alpha1 type | `job.go` `closeBMC`, copies in `task.go` and `machine.go`; `kube.go` `toPowerState` returns `bmcv1.PowerState` used by v1alpha2 paths | Call `closeBMC` everywhere. Give the power state a type outside v1alpha1 | S / low | open |
+| U8 | Dup | Boot mode filled in twice | `tink/internal/engine/engine.go` `BootMode`/`withMode` and `rufio/internal/controller/operation.go` `resolveOperations`, both from `conversion.HardwareFirmwareMode` | One helper in `api/conversion` that both call | S / low | open |
+| U9 | Dup | Two Hardware lookups by Machine | `rufio/internal/controller/inventory.go` `findLinkedHardware` and `translate.go` `hardwareOfMachine`, through two different indexes | One lookup that returns both match kinds; goes away with U28 | S / low | open |
+| U10 | Dup | The one-Workflow-per-Hardware rule (D22) exists twice | `tink/controller/internal/workflow/queue.go` `holds`/`cannotRender` and `tink/server/internal/grpc/grpc.go` `holdsHardware` | `engine.HoldsHardware` and `engine.CannotRender`, used by both. The controller keeps the age ordering | S / low | open |
+| U11 | Dup | Render condition setters split from their readers | `reconciler.go` `renderFailed`/`renderSucceeded`; readers in `queue.go` and the gRPC server | Move them to `engine` next to `SetSucceeded` (with U10) | S / low | open |
+| U12 | Dup | `.metadata_url` injected in three places | `tink/controller/internal/workflow/render.go` (two places), `api/conversion/template.go` | One `templateData()` for both render paths | S / low | open |
+| U13 | Dup | Three conversions of annotated Hardware back to v1alpha1 | `smee/internal/dhcp/compat.go` `v1alpha1CompatFor`, `tootles/internal/backend/backend.go` `toV1Alpha1`, `pkg/backend/kube/render_v1alpha2.go` `hardwareToV1Alpha1` | One `conversion.V1Alpha1View(hw)` with the annotation test | M / med (parity goldens guard it) | open |
+| U14 | Dup | IPAM address matching copied four times; the Kubernetes index does not unmap IPv4-mapped IPv6 addresses while the others do | `smee/internal/dhcp/conv.go` `interfaceHasIP`, `tootles/internal/backend/backend.go` `interfaceWithAddress`, `pkg/backend/file/hardware.go` `hardwareHasIP`, `pkg/backend/kube/index.go` `normalizeIP` | `IPAM.Addrs()` and `Hardware.HasIP(netip.Addr)` with one normalizer | S / low | open |
+| U15 | Dup | `pxelinux.cfg` and Raspberry Pi paths parsed three ways; the template handler returns a bare error instead of `ErrNetbootNotAllowed` | `smee/internal/ipxe/binary/route_pxelinux.go`, `smee/internal/ipxe/script/tftp.go`, `smee/internal/osie/osie.go`, `smee/internal/dhcp/dhcp.go` | One parser in `binary`; make the template handler a `Route` that returns `ErrNetbootNotAllowed` | M / med | open |
+| U16 | Dup | Netboot gate re-implemented | `smee/internal/bootstrap/handler.go` `netbootAllowed` versus `hardware.Info.AllowNetboot` | Use the hardware resolver | S / low | open |
+| U17 | Dup | Console kernel arguments defined in five places; the default Hook script ignores the per-Hardware console; `hardware.Info.Console` is never set | `smee/internal/ipxe/script/ipxe.go` `consoleForMAC`, `hook.go`, `script/tftp.go`, `smee/internal/iso/iso.go` | One console resolver keyed on the Hardware; drop `Info.Console` | M / med (changes boot output) | open |
+| U18 | Dup | `pkg/tftp` router and middleware unused; `binary.Router` dispatches | `pkg/tftp/server/routes.go`, `pkg/tftp/middleware`, `pkg/tftp/handler.NotFoundHandler` | Delete the unused surface | S / low | open |
+| U19 | Dup | Hardware rendering skip/protect lists duplicated per version | `pkg/backend/kube/render.go`, `render_v1alpha2.go` | One list per version now; the v1alpha1 pair goes with U27 | S / low | open |
+| U20 | Dup | Default-route lookup copied | `cmd/tinkerbell/broadcast.go` `defaultRouteInterface` and `defaults.go` `autoDetectPublicIpv4WithDefaultGateway` | One `defaultRouteLink()` | S / low | open |
+| U21 | Dup | Two ECDSA CA and leaf generators | `pkg/conversionwebhook/cert.go` and `pkg/kubecerts/kubecerts.go` | Share the key, serial, sign and PEM helpers; keep both storage layers | S / low | open |
+| U22 | Dup | The migration repeats the conversion's Hardware and Workflow helpers | `crd/internal/migrate/hardware.go` and `workflow.go` against `api/conversion/hardware.go` and `workflow.go`: the same regexes, prefix/VLAN/URL parsing, `mergeEnv` (byte-identical), `mergeVolumes`, `currentTask`, `jsonCopy`, `ptr` | Export the shared pieces from `api/conversion`; or delete with U29 | S-M / low | open |
+| U23 | Dup | Two Go-template rewriters | `api/conversion/template.go` `rewriteNode` and `crd/internal/migrate/templatepaths.go` | One parse-tree walk that takes a rule set; or delete with U29 | M / med | open |
+| U24 | Dup | Provider-name table not tested against bmclib, and Secret-namespace check done twice | `api/conversion/translate.go` `providerNames`, `sameNamespace`; `crd/internal/migrate/bmc.go` | Test that every bmclib provider name maps into the v1alpha2 enum; let `machineConnection` report dropped paths | S / low | open |
+| U25 | Dup | Three version sources and dead goreleaser flags (verified: no `main.version`, `commit`, `date` or `builtBy` exists) | `.goreleaser.yaml` `-X main.*`, `script/publish-version.sh`, `build.GitRevision()` | Drop the `-X` flags; feed the CI `version` job's output to goreleaser or document that only the chart uses it | S / low | open |
+| U26 | Dup | Tool versions pinned twice; UI handlers not on the shared list helper | `Makefile` and `.tool-versions` (golangci-lint, goreleaser); `ui/internal/http` `workflows.go`, `workflowrulesets.go`, `templates.go`, `hardware.go`, `bmc.go` versus `list.go` `newListRequest` | Make the Makefile read `.tool-versions`; move the handlers onto `newListRequest` | S-M / low | open |
+
+## Tier 3: compatibility paths to retire
+
+These hold most of the duplicated code. Each goes when the deprecated CRD it serves is removed; `--enable-deprecated-crd-removal`
+and its gating already exist.
+
+| ID | Kind | Target | Where | Plan | Effort / risk | Status |
+|----|------|--------|-------|------|---------------|--------|
+| U27 | Retire | Whole-Template rendering ("Compat") beside the Template-to-Task translation; two Policy/rule-set matchers on different attribute shapes; the v1alpha1 Hardware renderer | `tink/controller/internal/workflow/{template,template_validator,types,convert}.go`, `render.go` `renderCompat`, `engine.Compat` branches; `tink/server/internal/grpc/enrollment.go` `bestRuleSet`/`matchEvent`; `pkg/backend/kube/render.go` | Count Compat Workflows (metric or event); mark translated Policies with a label instead of the owner Kind; delete when the Template and WorkflowRuleSet CRDs go. Do not merge the two renderers | L / med | open |
+| U28 | Retire | Machine poller, Machine-to-Hardware translation, Task state machine | `rufio/internal/controller/machine.go`, `translate.go` `MachineTranslationReconciler`, `hardware.go` `machineConditions`, `task.go` | Delete when the Machine and Task CRDs go; U5 already shrinks `task.go` | M / med | open |
+| U29 | Retire | Startup migration from the fork's earlier v1alpha2 shape | `crd/internal/legacy`, `crd/internal/migrate`, `crd/shape*.go`, `crd/bridge.go`, `crd/backup.go` | Delete one release after the release that ships the migration | M / med | open |
+| U30 | Retire | Upstream's v1alpha1 Job leftovers used only by tests | `api/v1alpha1/bmc` `FormatTaskName`, `Job.SetCondition`/`HasCondition` | Delete if only tests use them; the conversion webhook still needs the v1alpha1 Job type | S / low | open |
+
+## Tier 4: fork features upstream lacks
+
+| ID | Kind | Target | Where | Plan | Effort / risk | Status |
+|----|------|--------|-------|------|---------------|--------|
+| U31 | Upstream | Upstream defines the v1alpha2 bmc `Job` and operations but nothing upstream runs them | `rufio/internal/controller/job.go`, `operation.go`, `secrets.go`, `translate.go`: queueing, Secret watch, resume from `completedOperations`, stuck detection, events, `jobs.disabled` | Propose the Job controller upstream. Only the `Queued` condition and the TLS/AMT fields are API deltas | L / med (upstream may reject the queue) | open |
+| U32 | Upstream | In-process OSIE serving, the DHCP conduit, Smee leader election | `smee/internal/osie`, `cmd/tinkerbell/broadcast.go`, `smee/smee.go` | Offer upstream as options; add flavor-aware kernel/initrd name defaults that upstream's chart derives (#1167) | M / low | open |
+| U33 | Upstream | Rebuilt iPXE binaries (serial console, `debug_shell` gate) conflict on every upstream refresh | `smee/internal/ipxe/binary/file/`, `ipxe-customizations/console.h`, `embed.ipxe` | Propose the source changes upstream | M / low | open |
+| U34 | Upstream | UI built with `go:generate` instead of bun and a Makefile | `ui/templates/types.go`, `ui/assets/assets.go`, `script/tailwindcss` | Propose upstream; bump templ to v0.3.1118 first (U4) | M / low | open |
+| U35 | Upstream | Action `retries` text says zero means no retries; the code (fork and upstream) runs once for 0 and 1 | `tink/agent/agent.go`, CRD text in `api/v1alpha2/tinkerbell/task.go` | Fix the text upstream, then drop the `// Fork:` delta | S / low | open |
+| U36 | Upstream | Agent attempts and retries | `tink/agent` `actionContext`, `Attempt`, `WillRetry`, the containerd and docker runtime changes | Propose upstream | M / low | open |
+| U37 | Upstream | Fork API extensions with partial upstream equivalents | `instance.sshKeys` (upstream reads it on v1alpha1 only); `TemplateRenderedSuccess` (upstream has the reason but treats a render failure as final) | Revisit these two; the other `// Fork:` deltas in `docs/technical/v1alpha2/FORK_EXTENSIONS.md` have no upstream equivalent | S / low | open |
+
+## Kept as they are
+
+- The chart and CI are forked on purpose: the generated env scheme, the consolidated RBAC and goreleaser stay. Bump the
+  action pins (U4). Image signing by goreleaser and chart signing in its own job are consistent and stay.
+- Not duplicated: BMC client construction (one path for Machine, Task, Job and Hardware); boot Job creation and adoption
+  in the Tink controller; the DHCPv6 handlers (upstream's); `pkg/template` (identical to upstream); the Tootles NoCloud
+  frontend.
