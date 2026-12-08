@@ -11,7 +11,7 @@
 
 **Tech Stack:** Go 1.26.8, controller-gen (`go tool -n controller-gen`, run via `go generate ./cmd/tinkerbell`), k8s client-go 0.37 (root module) and 0.35.3 (api module), envtest 1.37, golangci-lint 2.15.0, helm + helm-unittest 1.2.1, kind for e2e.
 
-**Spec:** `docs/superpowers/specs/2026-12-03-upstream-v1alpha2/design.md`. Its decisions D1-D18 win over the reports. The field-level specification is in the same directory:
+**Spec:** `docs/superpowers/specs/2026-12-03-upstream-v1alpha2/design.md`. Its decisions D1-D23 win over the reports. The field-level specification is in the same directory:
 - `hardware-bmc-report.md`, cited below as **HW §n**;
 - `workflow-task-policy-report.md`, cited below as **WF §n**.
 
@@ -400,6 +400,24 @@ Use the existing harness: env/kind recipe in the memory notes of the v1alpha2 mi
 - [ ] **Step 2:** Replace the tree with the port branch tip, `git read-tree -m -u v1alpha2-upstream-port`, and stage it. Check `git diff --cached v1alpha2-upstream-port --quiet`; expected exit 0.
 - [ ] **Step 3:** Commit `Merge upstream tinkerbell/tinkerbell main (v1alpha2 rework, #797)`. The message lists D1-D18, the ported upstream PRs (#797, #1239, #1229) and the verification results from Tasks 13-14, and names the port branch as the review record.
 - [ ] **Step 4:** Run Task 13 Steps 1-4 again on the merge commit. Expected: identical results.
+
+## Addendum, 2026-12-07 (decisions D19-D23)
+
+Before Task 1, merge `feat/rufio-metal3-parity`, `fix/agent-action-retries` and `feat/workflow-fifo-per-hardware`
+into `v1alpha2-migration`, then `v1alpha2-migration` into `upstream-sync-2026-12`, so the port starts from them. Merge
+`upstream/main` at a6e26721, not 39b5624f (D23). Then the tasks gain:
+
+- **Task 2:** the `// Fork:` deltas `IntelAMTOptions.PinnedCertSHA256` with its CEL rule (D20), the bmc condition type
+  `Queued`, and the Workflow condition type `Queued` with reasons `WaitingForWorkflow` and `Started` (D21). No
+  `bmcReset` (D19). `TestForkDeltasValidate` gains: a pin with `hostScheme: https` is accepted, a pin without it is
+  rejected.
+- **Task 4:** the migration carries `intelAMT.pinnedCertSHA256` unchanged.
+- **Task 9:** Rufio keeps the per-BMC Job queue, the Secret watch, the stuck-Job timeout and the AMT pin on the new
+  types.
+- **Task 10:** the one-Workflow-per-Hardware rule on upstream's status (D22): keep its tests and change their fixtures
+  to `status.startTime`, the `Succeeded` condition and the `tinkerbell.org/disabled` annotation.
+- **Task 13:** add the outside consumers listed in the design (talosmeta, Terraform, the Task template, the
+  runtime-extensions gate) to MIGRATION.md's upgrade procedure, as changes made in the same release.
 
 ## After this plan (not part of it)
 

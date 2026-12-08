@@ -1,6 +1,6 @@
 # Adopting upstream's v1alpha2 types (merge 2 of the 2026-12 upstream sync)
 
-Status: proposed, 2026-12-03. Implementation plan:
+Status: proposed, 2026-12-03; decisions D19-D23 added 2026-12-07. Implementation plan:
 `docs/superpowers/plans/2026-12-03-adopt-upstream-v1alpha2.md`.
 
 ## Context
@@ -59,6 +59,37 @@ new release, without losing data, and with in-flight Workflows continuing.
 | D16 | `renderPolicy: OnCheckIn` | Implemented. Status tasks exist from creation with state Pending and no actions; actions are rendered when the Agent checks in. | It is upstream API with defined semantics. |
 | D17 | `bmc.connection.port` (top-level, never read by Rufio) | Dropped. The migration moves it into the provider's own port field when exactly one provider with a port field is named; otherwise it reports the port as a lossy value (D3). | It duplicates provider ports. |
 | D18 | Fork deltas kept on upstream's types | Action `command` pattern `^\S+$` (translated Templates use `sh`); retry semantics (N and 1 both mean one run); `.metadata_url` template datum; `TemplateRenderedSuccess` condition; `tinkerbell.org/v1alpha1-template` and `bmc.tinkerbell.org/machine` annotations; `instance.sshKeys` (D2); `authentication.enrollment` (D8); the TLS doc line (D1). | Every other deviation from upstream's types is a bug. |
+
+## Decisions added on 2026-12-07
+
+A fresh schema comparison on 2026-12-07 found upstream's `api/` and `crd/` unchanged since 39b5624f, and every
+structural difference consistent with the two reports. These decisions cover what the fork built after 2026-12-03 and
+what upstream merged since.
+
+| # | Question | Decision | Why |
+|---|---|---|---|
+| D19 | The fork's `bmcReset` Job operation (`{type: Warm\|Cold}`, branch `feat/rufio-bmc-reset`) | Not carried. Upstream's `Operation` has no BMC reset: its `power` values all act on the host. The operation is removed from the fork; `feat/rufio-metal3-parity` is that branch rebuilt without it. A misbehaving BMC is recovered at its PDU outlet. | The owner's decision: the fork keeps to upstream's operations. |
+| D20 | Intel AMT certificate pin (`intelAMT.pinnedCertSHA256`) | A fork extension on upstream's `providerOptions.intelAMT`, with the CEL rule `!has(self.pinnedCertSHA256) \|\| (has(self.hostScheme) && self.hostScheme == 'https')`. Open: whether `tls.verificationDisabled: true` also turns the pin off (question 8 of the Metal3 discovery). | Only the AMT driver can pin a certificate, and AMT certificates are self-signed per device, so `tls.caBundleConfigMapRef` does not replace it. |
+| D21 | `Queued` conditions | The bmc Job gets the condition type `Queued` (Job conditions keep `bmc.Condition` upstream; no schema change). The Workflow gets the `metav1.Condition` type `Queued` with reasons `WaitingForWorkflow` and `Started`. Both join the D18 list. | Branches `feat/rufio-metal3-parity` and `feat/workflow-fifo-per-hardware` rely on them. |
+| D22 | One Workflow per Hardware on upstream's status | A peer Workflow has started when `status.startTime` is set, and has finished when its `Succeeded` condition is True or False. It is held by the annotation `tinkerbell.org/disabled`, not by `spec.disabled`. It cannot render while `TemplateRenderedSuccess` is False (D11). A started, unfinished peer always holds the Hardware; unstarted peers queue by age; one that cannot render holds nothing. | The rule `feat/workflow-fifo-per-hardware` implements, expressed on the new status and the immutable spec. |
+| D23 | Merge target | upstream/main as of 2026-12-07 (a6e26721) instead of 39b5624f. The commits since touch no file in `api/` or `crd/`: smee accepts dashed MACs in iPXE bootstrap URLs (07e44b9d), go.mod upgrades (a6e26721), a UI regeneration and Dependabot bumps. | Nothing in them changes the API, and merging the tip avoids a third sync. |
+
+Consumers outside the fork that read or write the current `v1alpha2` shape. They change in the same release as the
+storage migration, not earlier, because the cluster stores the old shape until then:
+
+- **`talosmeta`**, in `sidero-community/actions` (canonical) and `tinkerbell-community/actions`: `pkg/hardware/v1alpha2`
+  reads IPAM `prefix` and per-family `vlanID` as strings. Upstream has an integer `prefix` and one integer `vlanID`
+  per interface, so parsing fails and the VLAN would be lost.
+- **Terraform**, `tfc/cluster-bootstrap/modules/node/modules/hardware/main.tf` (and its copy in
+  `cluster-bootstrap-capi-migration`): writes `bmc.connection`, `bmc.bootMode`, `agentID`, `arch`,
+  `instance.lookupID` and `instance.userdata`. The strict CRD rejects them, and every apply would fight the migration.
+- **`tfc/cluster/modules/cluster/templates/task-talos-install.yaml`**: reads `spec.instance.userdata` and `spec.arch`.
+  The migration rewrites the stored Task text, but Terraform would apply the old text again.
+- **runtime-extensions** Workflow gate (`feat/workflow-gate-v1alpha2`): reads `tasks[].hardware.hardwareRef`, which
+  becomes `tasks[].target.hardwareRef`.
+- **CAPT `feat/metal3-parity`**, in addition to CAPT main: remediation builds Rufio Jobs with `powerAction`; retries,
+  deprovisioning and the outcome metrics read `status.metadata.workflow.state`; `spec.deprovision` embeds Tinkerbell
+  Task types (D14). The CAPT port plan covers these.
 
 ## Storage migration (summary; details in both reports, sections 6 and 5)
 
