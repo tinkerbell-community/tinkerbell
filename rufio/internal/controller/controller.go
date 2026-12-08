@@ -156,7 +156,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, bmc
 		}
 	}
 
-	jobs := NewJobReconciler(mgr.GetClient(), mgr.GetAPIReader(), bmcClient)
+	jobs := NewJobReconciler(mgr.GetClient(), mgr.GetAPIReader(), bmcClient).WithEventRecorder(mgr.GetEventRecorder("job-controller"))
 	jobs.tasks = tasks
 	if err := jobs.SetupWithManager(ctx, mgr, opts); err != nil {
 		return fmt.Errorf("unable to create Jobs controller: %w", err)

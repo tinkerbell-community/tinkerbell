@@ -42,3 +42,17 @@ tests:
       - equal:
           path: data.TINKERBELL_IPXE_HTTP_SCRIPT_INITRD_NAME
           value: "initramfs"
+
+  - it: does not let the storage migration drop data unless asked
+    asserts:
+      - equal:
+          path: data.TINKERBELL_MIGRATION_ALLOW_LOSSY
+          value: "false"
+
+  - it: lets the storage migration drop data when asked
+    set:
+      deployment.envs.globals.migrationAllowLossy: true
+    asserts:
+      - equal:
+          path: data.TINKERBELL_MIGRATION_ALLOW_LOSSY
+          value: "true"

@@ -2,11 +2,13 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/tink/internal/engine"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -15,21 +17,56 @@ import (
 
 var queueEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// queueWorkflow is a native Workflow created at queueEpoch+age that runs one Task on each Hardware named.
-func queueWorkflow(name string, age time.Duration, state v1alpha2.State, hardware ...string) *v1alpha2.Workflow {
+// qstate is how far a Workflow of the queue tests got.
+type qstate int
+
+const (
+	qNew qstate = iota
+	qRunning
+	qSucceeded
+	qFailed
+	qTimedOut
+)
+
+// queueWorkflow is a native Workflow created at queueEpoch+age that runs one Task on each Hardware named,
+// in the state given: new, started and running, or finished.
+func queueWorkflow(name string, age time.Duration, state qstate, hardware ...string) *v1alpha2.Workflow {
 	wf := &v1alpha2.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: "default", UID: types.UID(name + "-uid"),
 			CreationTimestamp: metav1.NewTime(queueEpoch.Add(age)),
 		},
 	}
-	for _, hw := range hardware {
+	for i, hw := range hardware {
 		wf.Spec.Tasks = append(wf.Spec.Tasks, v1alpha2.WorkflowTask{
-			TaskRef:  v1alpha2.SimpleReference{Name: "queue-task"},
-			Hardware: &v1alpha2.WorkflowHardware{HardwareRef: &v1alpha2.SimpleReference{Name: hw}},
+			Name:    fmt.Sprintf("t%d", i),
+			TaskRef: &v1alpha2.SimpleReference{Name: "queue-task"},
+			Target:  v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: hw}},
 		})
 	}
-	wf.Status.Metadata.Workflow.State = state
+	start := metav1.NewTime(queueEpoch.Add(age))
+	switch state {
+	case qNew:
+	case qRunning:
+		wf.Status.StartTime = &start
+		wf.Status.Conditions = []metav1.Condition{{Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionUnknown, Reason: v1alpha2.ReasonRunning, LastTransitionTime: start}}
+	case qSucceeded:
+		wf.Status.StartTime = &start
+		wf.Status.Conditions = []metav1.Condition{{Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionTrue, Reason: v1alpha2.ReasonSucceeded, LastTransitionTime: start}}
+	case qFailed, qTimedOut:
+		reason := v1alpha2.ReasonActionFailed
+		if state == qTimedOut {
+			reason = v1alpha2.ReasonTimedOut
+		}
+		wf.Status.StartTime = &start
+		wf.Status.Conditions = []metav1.Condition{{Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionFalse, Reason: reason, LastTransitionTime: start}}
+	}
+	return wf
+}
+
+// disable marks wf disabled.
+func disable(wf *v1alpha2.Workflow) *v1alpha2.Workflow {
+	wf.Annotations = map[string]string{engine.AnnotationDisabled: "maintenance"}
 	return wf
 }
 
@@ -41,7 +78,7 @@ func queueObjects(wfs ...*v1alpha2.Workflow) []client.Object {
 		},
 	}
 	for _, hw := range []string{"hw-a", "hw-b"} {
-		objs = append(objs, &v1alpha2.Hardware{ObjectMeta: metav1.ObjectMeta{Name: hw, Namespace: "default"}, Spec: v1alpha2.HardwareSpec{AgentID: "agent-" + hw}})
+		objs = append(objs, &v1alpha2.Hardware{ObjectMeta: metav1.ObjectMeta{Name: hw, Namespace: "default"}, Spec: v1alpha2.HardwareSpec{Agent: &v1alpha2.Agent{ID: "agent-" + hw}}})
 	}
 	for _, wf := range wfs {
 		objs = append(objs, wf)
@@ -50,7 +87,6 @@ func queueObjects(wfs ...*v1alpha2.Workflow) []client.Object {
 }
 
 func TestReconcileWorkflowQueue(t *testing.T) {
-	disabled := true
 	tests := map[string]struct {
 		workflows []*v1alpha2.Workflow
 		target    string
@@ -58,74 +94,74 @@ func TestReconcileWorkflowQueue(t *testing.T) {
 		wantBlocker string
 	}{
 		"older Workflow running": {
-			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-a"), queueWorkflow("second", time.Minute, 0, "hw-a")},
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, qRunning, "hw-a"), queueWorkflow("second", time.Minute, qNew, "hw-a")},
 			target:      "second",
 			wantBlocker: "default/first",
 		},
 		"older Workflow itself queued": {
-			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, 0, "hw-a"), queueWorkflow("second", time.Minute, 0, "hw-a")},
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, qNew, "hw-a"), queueWorkflow("second", time.Minute, qNew, "hw-a")},
 			target:      "second",
 			wantBlocker: "default/first",
 		},
 		"older Workflow pending": {
-			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StatePending, "hw-a"), queueWorkflow("second", time.Minute, 0, "hw-a")},
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, qRunning, "hw-a"), queueWorkflow("second", time.Minute, qNew, "hw-a")},
 			target:      "second",
 			wantBlocker: "default/first",
 		},
 		"older Workflow succeeded": {
-			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StateSuccess, "hw-a"), queueWorkflow("second", time.Minute, 0, "hw-a")},
+			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, qSucceeded, "hw-a"), queueWorkflow("second", time.Minute, qNew, "hw-a")},
 			target:    "second",
 		},
 		"older Workflow failed": {
-			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StateFailed, "hw-a"), queueWorkflow("second", time.Minute, 0, "hw-a")},
+			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, qFailed, "hw-a"), queueWorkflow("second", time.Minute, qNew, "hw-a")},
 			target:    "second",
 		},
 		"older Workflow timed out": {
-			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StateTimeout, "hw-a"), queueWorkflow("second", time.Minute, 0, "hw-a")},
+			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, qTimedOut, "hw-a"), queueWorkflow("second", time.Minute, qNew, "hw-a")},
 			target:    "second",
 		},
 		"older Workflow on other Hardware": {
-			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-b"), queueWorkflow("second", time.Minute, 0, "hw-a")},
+			workflows: []*v1alpha2.Workflow{queueWorkflow("first", 0, qRunning, "hw-b"), queueWorkflow("second", time.Minute, qNew, "hw-a")},
 			target:    "second",
 		},
 		"older Workflow disabled but not started": {
 			workflows: []*v1alpha2.Workflow{
 				func() *v1alpha2.Workflow {
-					w := queueWorkflow("first", 0, 0, "hw-a")
-					w.Spec.Disabled = &disabled
+					w := queueWorkflow("first", 0, qNew, "hw-a")
+					w = disable(w)
 					return w
 				}(),
-				queueWorkflow("second", time.Minute, 0, "hw-a"),
+				queueWorkflow("second", time.Minute, qNew, "hw-a"),
 			},
 			target: "second",
 		},
 		"older Workflow running but disabled still blocks": {
 			workflows: []*v1alpha2.Workflow{
 				func() *v1alpha2.Workflow {
-					w := queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-a")
-					w.Spec.Disabled = &disabled
+					w := queueWorkflow("first", 0, qRunning, "hw-a")
+					w = disable(w)
 					return w
 				}(),
-				queueWorkflow("second", time.Minute, 0, "hw-a"),
+				queueWorkflow("second", time.Minute, qNew, "hw-a"),
 			},
 			target:      "second",
 			wantBlocker: "default/first",
 		},
 		"newer Workflow running blocks an older unstarted one": {
-			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, 0, "hw-a"), queueWorkflow("second", time.Minute, v1alpha2.StateRunning, "hw-a")},
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, qNew, "hw-a"), queueWorkflow("second", time.Minute, qRunning, "hw-a")},
 			target:      "first",
 			wantBlocker: "default/second",
 		},
 		"same creation time, started one with the later name blocks": {
-			workflows:   []*v1alpha2.Workflow{queueWorkflow("a", 0, 0, "hw-a"), queueWorkflow("b", 0, v1alpha2.StateRunning, "hw-a")},
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("a", 0, qNew, "hw-a"), queueWorkflow("b", 0, qRunning, "hw-a")},
 			target:      "a",
 			wantBlocker: "default/b",
 		},
 		"a started Workflow is preferred over an older unstarted one": {
 			workflows: []*v1alpha2.Workflow{
-				queueWorkflow("oldest", 0, 0, "hw-a"),
-				queueWorkflow("running", time.Minute, v1alpha2.StateRunning, "hw-a"),
-				queueWorkflow("target", time.Hour, 0, "hw-a"),
+				queueWorkflow("oldest", 0, qNew, "hw-a"),
+				queueWorkflow("running", time.Minute, qRunning, "hw-a"),
+				queueWorkflow("target", time.Hour, qNew, "hw-a"),
 			},
 			target:      "target",
 			wantBlocker: "default/running",
@@ -133,34 +169,34 @@ func TestReconcileWorkflowQueue(t *testing.T) {
 		"older unstarted Workflow that cannot render does not block": {
 			workflows: []*v1alpha2.Workflow{
 				func() *v1alpha2.Workflow {
-					w := queueWorkflow("first", 0, 0, "hw-a")
-					w.Status.Conditions = []v1alpha2.WorkflowCondition{{Type: v1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionFalse, Reason: "Error", Message: "task missing"}}
+					w := queueWorkflow("first", 0, qNew, "hw-a")
+					w.Status.Conditions = []metav1.Condition{{Type: v1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionFalse, Reason: v1alpha2.ReasonRenderFailed, Message: "task missing"}}
 					return w
 				}(),
-				queueWorkflow("second", time.Minute, 0, "hw-a"),
+				queueWorkflow("second", time.Minute, qNew, "hw-a"),
 			},
 			target: "second",
 		},
 		"same creation time, name breaks the tie": {
-			workflows:   []*v1alpha2.Workflow{queueWorkflow("a", 0, v1alpha2.StateRunning, "hw-a"), queueWorkflow("b", 0, 0, "hw-a")},
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("a", 0, qRunning, "hw-a"), queueWorkflow("b", 0, qNew, "hw-a")},
 			target:      "b",
 			wantBlocker: "default/a",
 		},
 		"multi Hardware blocked by the second Hardware": {
-			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-b"), queueWorkflow("second", time.Minute, 0, "hw-a", "hw-b")},
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, qRunning, "hw-b"), queueWorkflow("second", time.Minute, qNew, "hw-a", "hw-b")},
 			target:      "second",
 			wantBlocker: "default/first",
 		},
 		"multi Hardware blocked by the first Hardware": {
-			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-a"), queueWorkflow("second", time.Minute, 0, "hw-a", "hw-b")},
+			workflows:   []*v1alpha2.Workflow{queueWorkflow("first", 0, qRunning, "hw-a"), queueWorkflow("second", time.Minute, qNew, "hw-a", "hw-b")},
 			target:      "second",
 			wantBlocker: "default/first",
 		},
 		"multi Hardware names the oldest blocker": {
 			workflows: []*v1alpha2.Workflow{
-				queueWorkflow("young", time.Minute, v1alpha2.StateRunning, "hw-b"),
-				queueWorkflow("old", 0, v1alpha2.StateRunning, "hw-a"),
-				queueWorkflow("third", time.Hour, 0, "hw-a", "hw-b"),
+				queueWorkflow("young", time.Minute, qRunning, "hw-b"),
+				queueWorkflow("old", 0, qRunning, "hw-a"),
+				queueWorkflow("third", time.Hour, qNew, "hw-a", "hw-b"),
 			},
 			target:      "third",
 			wantBlocker: "default/old",
@@ -185,13 +221,16 @@ func TestReconcileWorkflowQueue(t *testing.T) {
 				if cond != nil {
 					t.Fatalf("Queued condition = %+v; want none for a Workflow that never queued", cond)
 				}
-				if got.Status.Metadata.Workflow.State != v1alpha2.StatePending {
-					t.Fatalf("state = %v; want Pending (started)", got.Status.Metadata.Workflow.State)
+				if len(got.Status.Tasks) != 1 || got.Status.Tasks[0].State != v1alpha2.WorkflowTaskStateWaitingForAgent {
+					t.Fatalf("tasks = %+v; want the Workflow rendered and released", got.Status.Tasks)
 				}
 				return
 			}
-			if got.Status.Metadata.Workflow.State != 0 || len(got.Status.RenderedTasks) != 0 {
-				t.Fatalf("state = %v, tasks = %d; want an untouched new Workflow", got.Status.Metadata.Workflow.State, len(got.Status.RenderedTasks))
+			if len(got.Status.Tasks) != 0 || engine.Started(got) {
+				t.Fatalf("tasks = %d, started %v; want an untouched new Workflow", len(got.Status.Tasks), engine.Started(got))
+			}
+			if c := condition(got, v1alpha2.WorkflowConditionSucceeded); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != v1alpha2.ReasonPending {
+				t.Fatalf("Succeeded = %+v; want Unknown/%s while queued", c, v1alpha2.ReasonPending)
 			}
 			if cond == nil {
 				t.Fatal("no Queued condition")
@@ -208,8 +247,8 @@ func TestReconcileWorkflowQueue(t *testing.T) {
 
 // A queued Workflow starts, and sets Queued to False, once the Workflow it waited for finishes.
 func TestReconcileWorkflowQueueReleases(t *testing.T) {
-	first := queueWorkflow("first", 0, v1alpha2.StateRunning, "hw-a")
-	second := queueWorkflow("second", time.Minute, 0, "hw-a")
+	first := queueWorkflow("first", 0, qRunning, "hw-a")
+	second := queueWorkflow("second", time.Minute, qNew, "hw-a")
 	r := NewReconciler(GetFakeClientBuilder().WithObjects(queueObjects(first, second)...).Build(), fakeReferences{})
 	r.nowFunc = TestTime.Now
 	ctx := context.Background()
@@ -230,7 +269,7 @@ func TestReconcileWorkflowQueueReleases(t *testing.T) {
 	if err := r.client.Get(ctx, client.ObjectKeyFromObject(first), fresh); err != nil {
 		t.Fatal(err)
 	}
-	fresh.Status.Metadata.Workflow.State = v1alpha2.StateSuccess
+	engine.SetSucceeded(fresh, metav1.ConditionTrue, v1alpha2.ReasonSucceeded, "", metav1.NewTime(TestTime.Now()))
 	if err := r.client.Status().Update(ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -241,30 +280,24 @@ func TestReconcileWorkflowQueueReleases(t *testing.T) {
 	if err := r.client.Get(ctx, key, got); err != nil {
 		t.Fatal(err)
 	}
-	if c := queuedCondition(got); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha2.QueuedReasonStarted || got.Status.Metadata.Workflow.State != v1alpha2.StatePending {
-		t.Fatalf("condition = %+v, state = %v; want started with Queued False/%s", c, got.Status.Metadata.Workflow.State, v1alpha2.QueuedReasonStarted)
+	if c := queuedCondition(got); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha2.QueuedReasonStarted || len(got.Status.Tasks) != 1 {
+		t.Fatalf("condition = %+v, tasks = %+v; want started with Queued False/%s", c, got.Status.Tasks, v1alpha2.QueuedReasonStarted)
 	}
 }
 
-func queuedCondition(wf *v1alpha2.Workflow) *v1alpha2.WorkflowCondition {
-	for i := range wf.Status.Conditions {
-		if wf.Status.Conditions[i].Type == v1alpha2.Queued {
-			return &wf.Status.Conditions[i]
-		}
-	}
-	return nil
+func queuedCondition(wf *v1alpha2.Workflow) *metav1.Condition {
+	return condition(wf, v1alpha2.Queued)
 }
 
 // A finished Workflow queues the Workflows waiting for its Hardware.
 func TestQueuedPeers(t *testing.T) {
-	disabled := true
-	done := queueWorkflow("done", 0, v1alpha2.StateSuccess, "hw-a", "hw-b")
-	waitingA := queueWorkflow("waiting-a", time.Minute, 0, "hw-a")
-	waitingB := queueWorkflow("waiting-b", time.Minute, 0, "hw-b")
-	running := queueWorkflow("running", time.Minute, v1alpha2.StateRunning, "hw-a")
-	off := queueWorkflow("off", time.Minute, 0, "hw-a")
-	off.Spec.Disabled = &disabled
-	other := queueWorkflow("other", time.Minute, 0, "hw-c")
+	done := queueWorkflow("done", 0, qSucceeded, "hw-a", "hw-b")
+	waitingA := queueWorkflow("waiting-a", time.Minute, qNew, "hw-a")
+	waitingB := queueWorkflow("waiting-b", time.Minute, qNew, "hw-b")
+	running := queueWorkflow("running", time.Minute, qRunning, "hw-a")
+	off := queueWorkflow("off", time.Minute, qNew, "hw-a")
+	off = disable(off)
+	other := queueWorkflow("other", time.Minute, qNew, "hw-c")
 	r := NewReconciler(GetFakeClientBuilder().WithObjects(queueObjects(done, waitingA, waitingB, running, off, other)...).Build(), fakeReferences{})
 
 	got := map[string]bool{}
@@ -285,21 +318,22 @@ func TestQueuedPeers(t *testing.T) {
 // records success once it renders.
 func TestReconcileWorkflowRenderCondition(t *testing.T) {
 	ctx := context.Background()
-	wf := queueWorkflow("only", 0, 0, "hw-a")
+	wf := queueWorkflow("only", 0, qNew, "hw-a")
 	wf.Spec.Tasks[0].TaskRef.Name = "late-task"
 	r := NewReconciler(GetFakeClientBuilder().WithObjects(queueObjects(wf)...).Build(), fakeReferences{})
 	r.nowFunc = TestTime.Now
 	key := client.ObjectKeyFromObject(wf)
 
-	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err == nil {
-		t.Fatal("want the render error returned so that it retries")
+	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	if err != nil || res.RequeueAfter != renderRetry {
+		t.Fatalf("result = %+v, %v; want a retry after %v without an error", res, err, renderRetry)
 	}
 	got := &v1alpha2.Workflow{}
 	if err := r.client.Get(ctx, key, got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Status.HasCondition(v1alpha2.TemplateRenderedSuccess, metav1.ConditionFalse) || got.Status.Metadata.Workflow.State != 0 {
-		t.Fatalf("conditions = %+v, state = %v; want TemplateRenderedSuccess False in the initial state", got.Status.Conditions, got.Status.Metadata.Workflow.State)
+	if c := condition(got, v1alpha2.TemplateRenderedSuccess); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha2.ReasonRenderFailed || engine.Started(got) {
+		t.Fatalf("conditions = %+v; want TemplateRenderedSuccess False/%s and a Workflow that has not started", got.Status.Conditions, v1alpha2.ReasonRenderFailed)
 	}
 
 	late := &v1alpha2.Task{
@@ -315,7 +349,7 @@ func TestReconcileWorkflowRenderCondition(t *testing.T) {
 	if err := r.client.Get(ctx, key, got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Status.HasCondition(v1alpha2.TemplateRenderedSuccess, metav1.ConditionTrue) {
+	if c := condition(got, v1alpha2.TemplateRenderedSuccess); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("conditions = %+v; want TemplateRenderedSuccess True", got.Status.Conditions)
 	}
 }
@@ -323,35 +357,34 @@ func TestReconcileWorkflowRenderCondition(t *testing.T) {
 // The watch mapping wakes the queued Workflows when a started peer finishes or is deleted, and
 // when an unstarted older peer stops blocking.
 func TestQueuedPeersFollowTheBlockingRule(t *testing.T) {
-	disabled := true
 	now := metav1.NewTime(queueEpoch)
-	waiting := queueWorkflow("waiting", time.Hour, 0, "hw-a")
+	waiting := queueWorkflow("waiting", time.Hour, qNew, "hw-a")
 	tests := map[string]struct {
 		event *v1alpha2.Workflow
 		want  bool
 	}{
-		"started peer running": {event: queueWorkflow("p", 0, v1alpha2.StateRunning, "hw-a")},
+		"started peer running": {event: queueWorkflow("p", 0, qRunning, "hw-a")},
 		"started peer running, disabled": {event: func() *v1alpha2.Workflow {
-			w := queueWorkflow("p", 0, v1alpha2.StateRunning, "hw-a")
-			w.Spec.Disabled = &disabled
+			w := queueWorkflow("p", 0, qRunning, "hw-a")
+			w = disable(w)
 			return w
 		}()},
-		"started peer, younger than the waiting one, running": {event: queueWorkflow("p", 2*time.Hour, v1alpha2.StateRunning, "hw-a")},
-		"started peer finished":                               {event: queueWorkflow("p", 0, v1alpha2.StateSuccess, "hw-a"), want: true},
+		"started peer, younger than the waiting one, running": {event: queueWorkflow("p", 2*time.Hour, qRunning, "hw-a")},
+		"started peer finished":                               {event: queueWorkflow("p", 0, qSucceeded, "hw-a"), want: true},
 		"started peer being deleted": {event: func() *v1alpha2.Workflow {
-			w := queueWorkflow("p", 0, v1alpha2.StateRunning, "hw-a")
+			w := queueWorkflow("p", 0, qRunning, "hw-a")
 			w.DeletionTimestamp = &now
 			return w
 		}(), want: true},
-		"unstarted older peer": {event: queueWorkflow("p", 0, 0, "hw-a")},
+		"unstarted older peer": {event: queueWorkflow("p", 0, qNew, "hw-a")},
 		"unstarted older peer disabled": {event: func() *v1alpha2.Workflow {
-			w := queueWorkflow("p", 0, 0, "hw-a")
-			w.Spec.Disabled = &disabled
+			w := queueWorkflow("p", 0, qNew, "hw-a")
+			w = disable(w)
 			return w
 		}(), want: true},
 		"unstarted older peer cannot render": {event: func() *v1alpha2.Workflow {
-			w := queueWorkflow("p", 0, 0, "hw-a")
-			w.Status.Conditions = []v1alpha2.WorkflowCondition{{Type: v1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionFalse}}
+			w := queueWorkflow("p", 0, qNew, "hw-a")
+			w.Status.Conditions = []metav1.Condition{{Type: v1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionFalse, Reason: v1alpha2.ReasonRenderFailed}}
 			return w
 		}(), want: true},
 	}

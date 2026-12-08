@@ -1,0 +1,114 @@
+suite: rbac for the storage migration
+templates:
+  - templates/rbac.yaml
+set:
+  trustedProxies: [127.0.0.1/24]
+  publicIP: 1.1.1.1
+release:
+  namespace: tinkerbell
+tests:
+  - it: reads and writes the CRDs, and writes no Secret cluster-wide
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: ClusterRole
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apiextensions.k8s.io"]
+            resources: ["customresourcedefinitions"]
+            verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            verbs: ["create", "get", "update"]
+
+  - it: writes no Secret in the Role either
+    documentIndex: 0
+    set:
+      rbac.type: Role
+    asserts:
+      - isKind:
+          of: Role
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            verbs: ["create", "get", "update"]
+
+  - it: grants the backup Secret writes in the release namespace only, for a ClusterRole
+    asserts:
+      - hasDocuments:
+          count: 10
+      - isKind:
+          of: Role
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-tinkerbell-migration-backup
+        documentIndex: 4
+      - equal:
+          path: metadata.namespace
+          value: tinkerbell
+        documentIndex: 4
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["secrets"]
+              verbs: ["create", "get", "update"]
+        documentIndex: 4
+      - isKind:
+          of: RoleBinding
+        documentIndex: 5
+      - equal:
+          path: metadata.namespace
+          value: tinkerbell
+        documentIndex: 5
+      - equal:
+          path: roleRef.name
+          value: RELEASE-NAME-tinkerbell-migration-backup
+        documentIndex: 5
+      - equal:
+          path: subjects[0].namespace
+          value: tinkerbell
+        documentIndex: 5
+
+  - it: grants the same Role when rbac.type is Role
+    set:
+      rbac.type: Role
+    asserts:
+      - hasDocuments:
+          count: 10
+      - isKind:
+          of: Role
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-tinkerbell-migration-backup
+        documentIndex: 4
+      - equal:
+          path: metadata.namespace
+          value: tinkerbell
+        documentIndex: 4
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["secrets"]
+              verbs: ["create", "get", "update"]
+        documentIndex: 4
+
+  - it: grants no backup Role or binding when the migration is off
+    set:
+      deployment.envs.globals.enableCRDMigrations: false
+    asserts:
+      - hasDocuments:
+          count: 8
+      - notEqual:
+          path: metadata.name
+          value: RELEASE-NAME-tinkerbell-migration-backup
+        documentIndex: 4

@@ -799,14 +799,14 @@ func TestAttributesFromDevice_outOfRangeZeroed(t *testing.T) {
 		CPUs: []*common.CPU{
 			{
 				Common: common.Common{Model: "test"},
-				Cores:  -1, // negative cannot fit uint32
+				Cores:  1 << 31, // one more than int32's maximum
 			},
 		},
 		NICs: []*common.NIC{
 			{
 				ID: "NIC.1",
 				NICPorts: []*common.NICPort{
-					// 5e15 bits/s / 1e6 = 5e9 Mbps, above uint32's ~4.29e9 max
+					// 5e15 bits/s / 1e6 = 5e9 Mbps, above int32's ~2.15e9 max
 					{ID: "1", MacAddress: "aa:bb:cc:dd:ee:ff", SpeedBits: 5_000_000_000_000_000},
 				},
 			},

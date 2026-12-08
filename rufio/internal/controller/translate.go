@@ -90,8 +90,8 @@ func (r *MachineTranslationReconciler) Reconcile(ctx context.Context, req ctrl.R
 	machine := bmcRefMachine(hw)
 	translated := hw.Annotations[conversion.AnnotationMachine]
 	var current *bmc.Connection
-	if hw.Spec.BMC != nil {
-		current = hw.Spec.BMC.Connection
+	if hasBMCConnection(hw) {
+		current = &hw.Spec.BMC.Connection
 	}
 
 	switch {
@@ -120,7 +120,7 @@ func (r *MachineTranslationReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err != nil {
 		return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("translating Machine %s: %w", machine, err))
 	}
-	if translated == machine && current != nil && equality.Semantic.DeepEqual(normalizedConnection(current), normalizedConnection(conn)) {
+	if translated == machine && current != nil && equality.Semantic.DeepEqual(current, conn) {
 		return ctrl.Result{}, nil
 	}
 
@@ -131,18 +131,26 @@ func (r *MachineTranslationReconciler) Reconcile(ctx context.Context, req ctrl.R
 // patch sets the BMC connection of hw and the annotation naming the Machine it
 // was translated from, or removes both when machine is "". The patch fails if hw
 // changed since it was read, so a connection a user sets at the same time is not
-// overwritten.
+// overwritten. spec.bmc is the connection, and a connection needs a host, so
+// removing it removes spec.bmc with its other fields.
 func (r *MachineTranslationReconciler) patch(ctx context.Context, hw *v1alpha2.Hardware, conn *bmc.Connection, machine string) error {
 	patch := client.MergeFromWithOptions(hw.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	if hw.Spec.BMC == nil {
-		hw.Spec.BMC = &v1alpha2.BMC{}
-		// The boot mode the Hardware's v1alpha1 interfaces say with dhcp.uefi,
-		// rather than the CRD default, UEFI: v1alpha1 booted them that way.
-		if mode, ok := conversion.V1Alpha1FirmwareMode(hw); ok && conn != nil {
-			hw.Spec.BMC.BootMode = mode
+	if conn == nil {
+		hw.Spec.BMC = nil
+	} else {
+		if hw.Spec.BMC == nil {
+			hw.Spec.BMC = &v1alpha2.HardwareBMC{}
+			// The firmware the Hardware's v1alpha1 interfaces say with dhcp.uefi, rather than
+			// the default, UEFI: v1alpha1 booted them that way. Not when someone chose one.
+			if mode, ok := conversion.V1Alpha1FirmwareMode(hw); ok && !conversion.BootModeChosen(hw) && (hw.Spec.Platform == nil || hw.Spec.Platform.Firmware == "") {
+				if hw.Spec.Platform == nil {
+					hw.Spec.Platform = &v1alpha2.Platform{}
+				}
+				hw.Spec.Platform.Firmware = mode
+			}
 		}
+		hw.Spec.BMC.Connection = *conn
 	}
-	hw.Spec.BMC.Connection = conn
 	annotations := hw.GetAnnotations()
 	if machine == "" {
 		delete(annotations, conversion.AnnotationMachine)
@@ -159,10 +167,10 @@ func (r *MachineTranslationReconciler) patch(ctx context.Context, hw *v1alpha2.H
 	return nil
 }
 
-// translateBootMode sets the boot mode of a Hardware whose BMC connection was
+// translateBootMode sets the firmware of a Hardware whose BMC connection was
 // translated from a Machine to the one its v1alpha1 interfaces say with
-// dhcp.uefi, unless someone chose it. Before the boot mode was translated with
-// the connection, the translation gave such Hardware the CRD default, UEFI;
+// dhcp.uefi, unless someone chose it. Before the firmware was translated with
+// the connection, the translation gave such Hardware the default, UEFI;
 // v1alpha1 booted it with EFI only when an interface set dhcp.uefi.
 func (r *MachineTranslationReconciler) translateBootMode(ctx context.Context, logger logr.Logger, hw *v1alpha2.Hardware) error {
 	want, pending := conversion.TranslatedBootModePending(hw)
@@ -170,23 +178,16 @@ func (r *MachineTranslationReconciler) translateBootMode(ctx context.Context, lo
 		return nil
 	}
 
-	logger.Info("setting the boot mode of a Hardware whose BMC connection was translated from a Machine to the one its v1alpha1 interfaces say", "bootMode", want)
+	logger.Info("setting the firmware of a Hardware whose BMC connection was translated from a Machine to the one its v1alpha1 interfaces say", "firmware", want)
 	patch := client.MergeFromWithOptions(hw.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	hw.Spec.BMC.BootMode = want
+	if hw.Spec.Platform == nil {
+		hw.Spec.Platform = &v1alpha2.Platform{}
+	}
+	hw.Spec.Platform.Firmware = want
 	if err := r.client.Patch(ctx, hw, patch); err != nil {
-		return fmt.Errorf("failed to patch Hardware %s/%s boot mode: %w", hw.Namespace, hw.Name, err)
+		return fmt.Errorf("failed to patch Hardware %s/%s firmware: %w", hw.Namespace, hw.Name, err)
 	}
 	return nil
-}
-
-// normalizedConnection fills in what the API server defaults, so a connection
-// read back compares equal to the one written.
-func normalizedConnection(c *bmc.Connection) *bmc.Connection {
-	c = c.DeepCopy()
-	if po := c.ProviderOptions; po != nil && po.IntelAMT != nil && po.IntelAMT.HostScheme == "" {
-		po.IntelAMT.HostScheme = "http"
-	}
-	return c
 }
 
 // SetupWithManager sets up the controller with the Manager. It needs the

@@ -38,21 +38,21 @@ func TestConvertByMac(t *testing.T) {
 		"no interfaces":    {hw: &v1alpha2.Hardware{}, shouldErr: true},
 		"no matching MAC":  {hw: hardwareWith(v1alpha2.NetworkInterface{}), mac: net.HardwareAddr{0, 1, 2, 3, 4, 5}, shouldErr: true},
 		"bad iPXE URL":     {hw: hardwareWith(v1alpha2.NetworkInterface{Netboot: &v1alpha2.Netboot{IPXE: &v1alpha2.IPXE{URL: "bad"}}}), shouldErr: true},
-		"bad address":      {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "bad"}}}), shouldErr: true},
-		"IPv4 no prefix":   {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "192.168.2.4"}}}), shouldErr: true},
-		"IPv4 bad prefix":  {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "192.168.2.4", Prefix: "33"}}}), shouldErr: true},
-		"bad gateway":      {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "192.168.2.4", Prefix: "24", Gateway: "bad"}}}), shouldErr: true},
-		"bad IPv6 address": {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv6: &v1alpha2.IP{Address: "bad"}}}), shouldErr: true},
-		"bad route": {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{
+		"bad address":      {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: "bad"}}}), shouldErr: true},
+		"IPv4 no prefix":   {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: "192.168.2.4"}}}), shouldErr: true},
+		"IPv4 bad prefix":  {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: "192.168.2.4", Prefix: 33}}}), shouldErr: true},
+		"bad gateway":      {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: "192.168.2.4", Prefix: 24, Gateway: "bad"}}}), shouldErr: true},
+		"bad IPv6 address": {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv6: &v1alpha2.IPConfig{Address: "bad"}}}), shouldErr: true},
+		"bad route": {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{
 			ClasslessStaticRoutes: []v1alpha2.ClasslessStaticRoute{{DestinationDescriptor: "10.0.0.0/33", Router: "192.168.2.1"}},
 		}}}), shouldErr: true},
-		"bad route router": {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{
+		"bad route router": {hw: hardwareWith(v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{
 			ClasslessStaticRoutes: []v1alpha2.ClasslessStaticRoute{{DestinationDescriptor: "10.0.0.0/8", Router: "bad"}},
 		}}}), shouldErr: true},
 		"bad ISO URL": {
 			hw: func() *v1alpha2.Hardware {
 				hw := hardwareWith(v1alpha2.NetworkInterface{})
-				hw.Spec.Instance = &v1alpha2.Instance{OSIE: &v1alpha2.OSIE{ISOURL: "http://[::1"}}
+				hw.Spec.OSIE = &v1alpha2.OSIE{ISOURL: "http://[::1"}
 				return hw
 			}(),
 			shouldErr: true,
@@ -75,22 +75,23 @@ func TestConvertByMac(t *testing.T) {
 		},
 		"dual stack": {
 			hw: &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{
-				AgentID: "agent",
-				Arch:    "aarch64",
-				Instance: &v1alpha2.Instance{OSIE: &v1alpha2.OSIE{
+				Agent:    &v1alpha2.Agent{ID: "agent"},
+				Platform: &v1alpha2.Platform{Arch: "aarch64"},
+				OSIE: &v1alpha2.OSIE{
 					KernelURL:    "http://osie/vmlinuz-${arch}",
 					InitrdURL:    "initramfs",
 					KernelParams: []string{"a=1"},
 					ISOURL:       "http://iso/hook.iso",
-				}},
+				},
 				NetworkInterfaces: v1alpha2.NetworkInterfaces{"aa:bb:cc:dd:ee:ff": {
 					IPAM: &v1alpha2.IPAM{
-						IPv4: &v1alpha2.IP{
+						// The hostname and the VLAN are the interface's, served over both families.
+						Hostname: ptrTo("four"),
+						VLANID:   ptrTo[int32](40),
+						IPv4: &v1alpha2.IPConfig{
 							Address:          "192.168.2.10",
-							Prefix:           "24",
+							Prefix:           24,
 							Gateway:          "192.168.2.1",
-							Hostname:         ptrTo("four"),
-							VLANID:           ptrTo("40"),
 							Nameservers:      []v1alpha2.Nameserver{"1.1.1.1", "dns.example.com"},
 							NTPServers:       []v1alpha2.Timeserver{"132.163.96.2"},
 							DomainSearchList: []string{"example.com", "example.org"},
@@ -98,12 +99,10 @@ func TestConvertByMac(t *testing.T) {
 								{DestinationDescriptor: "10.0.0.0/8", Router: "192.168.2.254"},
 							},
 						},
-						IPv6: &v1alpha2.IP{
+						IPv6: &v1alpha2.IPConfig{
 							Address:          "2001:db8::10",
-							Prefix:           "64",
+							Prefix:           64,
 							Gateway:          "2001:db8::1",
-							Hostname:         ptrTo("six"),
-							VLANID:           ptrTo("60"),
 							Nameservers:      []v1alpha2.Nameserver{"2001:db8::53"},
 							NTPServers:       []v1alpha2.Timeserver{"2001:db8::123"},
 							DomainSearchList: []string{"six.example.com"},
@@ -111,13 +110,13 @@ func TestConvertByMac(t *testing.T) {
 					},
 					DHCP: &v1alpha2.DHCP{
 						IPv4: &v1alpha2.DHCPv4{LeaseTimeSeconds: ptrTo[int64](3600)},
-						IPv6: &v1alpha2.DHCPv6{Disabled: true, ValidLifetime: ptrTo[int64](7200)},
+						IPv6: &v1alpha2.DHCPv6{Disabled: ptrTo(true), ValidLifetimeSeconds: ptrTo[int64](7200)},
 					},
 					Netboot: &v1alpha2.Netboot{
 						IPv4:     &v1alpha2.Netbootv4{TFTPServerName: "192.168.2.5", BootFileName: "boot.efi"},
 						IPXE:     &v1alpha2.IPXE{URL: "http://boot/custom.ipxe", Binary: "ipxe.efi"},
 						PXELINUX: &v1alpha2.PXELINUX{Config: "default deploy"},
-						RPI:      &v1alpha2.RPI{SerialNum: "1234abcd", FirmwarePath: "fw", ConfigTxt: "x=1"},
+						RPI:      &v1alpha2.RPI{SerialNumber: "1234abcd", FirmwarePath: "fw", ConfigTxt: "x=1"},
 					},
 				}},
 			}},
@@ -149,10 +148,10 @@ func TestConvertByMac(t *testing.T) {
 					IPAddress:      netip.MustParseAddr("2001:db8::10"),
 					DefaultGateway: netip.MustParseAddr("2001:db8::1"),
 					NameServers:    []net.IP{net.ParseIP("2001:db8::53")},
-					Hostname:       "six",
+					Hostname:       "four",
 					DomainName:     "six.example.com",
 					NTPServers:     []net.IP{net.ParseIP("2001:db8::123")},
-					VLANID:         "60",
+					VLANID:         "40",
 					LeaseTime:      7200,
 					Arch:           "aarch64",
 					DomainSearch:   []string{"six.example.com"},
@@ -171,16 +170,15 @@ func TestConvertByMac(t *testing.T) {
 		},
 		"IPv4 only is served the IPv6 servers of it over DHCPv6": {
 			hw: hardwareWith(v1alpha2.NetworkInterface{
-				IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{
+				IPAM: &v1alpha2.IPAM{Hostname: ptrTo("four"), IPv4: &v1alpha2.IPConfig{
 					Address:          "192.168.2.10",
-					Prefix:           "24",
-					Hostname:         ptrTo("four"),
+					Prefix:           24,
 					Nameservers:      []v1alpha2.Nameserver{"1.1.1.1", "2001:db8::53"},
 					NTPServers:       []v1alpha2.Timeserver{"2001:db8::123"},
 					DomainSearchList: []string{"example.com"},
 				}},
-				DHCP:    &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{Disabled: true}},
-				Netboot: &v1alpha2.Netboot{Disabled: true, IPXE: &v1alpha2.IPXE{Script: "#!ipxe\nexit"}},
+				DHCP:    &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{Disabled: ptrTo(true)}},
+				Netboot: &v1alpha2.Netboot{Disabled: ptrTo(true), IPXE: &v1alpha2.IPXE{Script: "#!ipxe\nexit"}},
 			}),
 			want: Hardware{
 				DHCP: &DHCP{
@@ -209,7 +207,7 @@ func TestConvertByMac(t *testing.T) {
 		"lease times that do not fit are the defaults": {
 			hw: hardwareWith(v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{
 				IPv4: &v1alpha2.DHCPv4{LeaseTimeSeconds: ptrTo[int64](1 << 33)},
-				IPv6: &v1alpha2.DHCPv6{ValidLifetime: ptrTo[int64](-1)},
+				IPv6: &v1alpha2.DHCPv6{ValidLifetimeSeconds: ptrTo[int64](-1)},
 			}}),
 			want: Hardware{
 				DHCP:    &DHCP{MACAddress: testMAC, LeaseTime: defaultLeaseTime},
@@ -220,9 +218,9 @@ func TestConvertByMac(t *testing.T) {
 		"DHCPv6 lifetimes, refresh time and boot file": {
 			hw: hardwareWith(v1alpha2.NetworkInterface{
 				DHCP: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{
-					ValidLifetime:          ptrTo[int64](7200),
-					PreferredLifetime:      ptrTo[int64](3600),
-					InformationRefreshTime: ptrTo[int64](900),
+					ValidLifetimeSeconds:          ptrTo[int64](7200),
+					PreferredLifetimeSeconds:      ptrTo[int64](3600),
+					InformationRefreshTimeSeconds: ptrTo[int64](900),
 				}},
 				Netboot: &v1alpha2.Netboot{IPv6: &v1alpha2.Netbootv6{BootFileURL: "tftp://[2001:db8::1]/boot.efi", BootFileParams: []string{"a=1"}}},
 			}),
@@ -268,10 +266,10 @@ func TestConvertByMac(t *testing.T) {
 
 func TestConvertByIP(t *testing.T) {
 	hw := &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{NetworkInterfaces: v1alpha2.NetworkInterfaces{
-		"aa:bb:cc:dd:ee:01": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "192.168.2.1", Prefix: "24"}}},
+		"aa:bb:cc:dd:ee:01": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: "192.168.2.1", Prefix: 24}}},
 		"aa:bb:cc:dd:ee:02": {IPAM: &v1alpha2.IPAM{
-			IPv4: &v1alpha2.IP{Address: "192.168.2.2", Prefix: "24"},
-			IPv6: &v1alpha2.IP{Address: "2001:db8::2"},
+			IPv4: &v1alpha2.IPConfig{Address: "192.168.2.2", Prefix: 24},
+			IPv6: &v1alpha2.IPConfig{Address: "2001:db8::2"},
 		}},
 	}}}
 	tests := map[string]struct {
@@ -322,8 +320,8 @@ func TestConvertV1Alpha1Compat(t *testing.T) {
 	if err := conversion.HardwareToV1Alpha2(old, converted); err != nil {
 		t.Fatal(err)
 	}
-	// The API server defaults it.
-	converted.Spec.NetworkInterfaces["aa:bb:cc:dd:ee:ff"].DHCP.IPv4.LeaseTimeSeconds = ptrTo[int64](86400)
+	// The conversion sets no lease time for an interface that has none, and the CRD has no default
+	// for it: Smee serves upstream's 7 days (the fork's CRD default was 86400 seconds).
 
 	t.Run("with the conversion annotation", func(t *testing.T) {
 		got, err := ConvertByMac(context.Background(), testMAC, converted)
@@ -333,8 +331,8 @@ func TestConvertV1Alpha1Compat(t *testing.T) {
 		if got.Netboot.Facility != "onprem" {
 			t.Errorf("facility = %q, want onprem", got.Netboot.Facility)
 		}
-		if got.DHCP.LeaseTime != 86400 || got.DHCPv6.LeaseTime != 0 {
-			t.Errorf("lease times = %d, %d, want the v1alpha2 defaults 86400 and 0 (the DHCPv6 default lifetime)", got.DHCP.LeaseTime, got.DHCPv6.LeaseTime)
+		if got.DHCP.LeaseTime != defaultLeaseTime || got.DHCPv6.LeaseTime != 0 {
+			t.Errorf("lease times = %d, %d, want the v1alpha2 defaults 604800 and 0 (the DHCPv6 default lifetime)", got.DHCP.LeaseTime, got.DHCPv6.LeaseTime)
 		}
 		want := OSIE{BaseURL: &url.URL{Scheme: "http", Host: "osie:8080"}, Kernel: "k"}
 		if diff := cmp.Diff(want, got.Netboot.OSIE); diff != "" {
@@ -352,8 +350,8 @@ func TestConvertV1Alpha1Compat(t *testing.T) {
 		if got.Netboot.Facility != "" {
 			t.Errorf("facility = %q, want none", got.Netboot.Facility)
 		}
-		if got.DHCP.LeaseTime != 86400 || got.DHCPv6.LeaseTime != 0 {
-			t.Errorf("lease times = %d, %d, want 86400 and the DHCPv6 default, 0", got.DHCP.LeaseTime, got.DHCPv6.LeaseTime)
+		if got.DHCP.LeaseTime != defaultLeaseTime || got.DHCPv6.LeaseTime != 0 {
+			t.Errorf("lease times = %d, %d, want 604800 and the DHCPv6 default, 0", got.DHCP.LeaseTime, got.DHCPv6.LeaseTime)
 		}
 		want := OSIE{KernelURL: "http://osie:8080/k", InitrdURL: "http://osie:8080/initramfs-${arch}"}
 		if diff := cmp.Diff(want, got.Netboot.OSIE); diff != "" {
@@ -368,7 +366,7 @@ func TestConvertV1Alpha1Compat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Netboot.Facility != "" || got.DHCP.LeaseTime != 86400 {
+		if got.Netboot.Facility != "" || got.DHCP.LeaseTime != defaultLeaseTime {
 			t.Errorf("facility, lease time = %q, %d, want the v1alpha2 data alone", got.Netboot.Facility, got.DHCP.LeaseTime)
 		}
 	})

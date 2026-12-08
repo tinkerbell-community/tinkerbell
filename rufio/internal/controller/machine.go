@@ -121,13 +121,13 @@ func (r *MachineReconciler) doReconcile(ctx context.Context, bm *bmc.Machine, bm
 		return ctrl.Result{}, fmt.Errorf("machine %s/%s connection: %w", bm.Namespace, bm.Name, err)
 	}
 	// Requeue if error fetching secret
-	username, password, opts, err := bmcCredentials(ctx, r.client, conn)
+	creds, err := resolveCredentials(ctx, r.client, bm.Namespace, conn)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("resolving Machine %s/%s SecretReference: %w", bm.Namespace, bm.Name, err)
 	}
 
 	// Initializing BMC Client and Open the connection.
-	bmcClient, err := r.bmcClient(ctx, logger, bm.Spec.Connection.Host, username, password, opts)
+	bmcClient, err := r.bmcClient(ctx, logger, conn, creds)
 	if err != nil {
 		logger.Error(err, "BMC connection failed", "host", bm.Spec.Connection.Host)
 		bm.SetCondition(bmc.Contactable, bmc.ConditionFalse, bmc.WithMachineConditionMessage(err.Error()))
@@ -228,7 +228,7 @@ func (r *MachineReconciler) reconcileInventoryIfDue(ctx context.Context, logger 
 // hasOwnBMCConnection reports whether hw has a BMC connection that Rufio polls
 // through the Hardware itself: one that was not translated from a bmc Machine.
 func hasOwnBMCConnection(hw *v1alpha2.Hardware) bool {
-	return hw.Spec.BMC != nil && hw.Spec.BMC.Connection != nil && hw.Annotations[conversion.AnnotationMachine] == ""
+	return hasBMCConnection(hw) && hw.Annotations[conversion.AnnotationMachine] == ""
 }
 
 // patchStatus patches the specifies patch on the Machine.

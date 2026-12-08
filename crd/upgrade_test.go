@@ -214,14 +214,14 @@ func TestUpgradeFromV1Alpha1(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(hw), hw2); err != nil {
 		t.Fatal(err)
 	}
-	if ni := hw2.Spec.NetworkInterfaces["52:54:00:00:00:01"]; ni.IPAM == nil || ni.IPAM.IPv4.Address != "10.0.0.5" || ni.IPAM.IPv4.Prefix != "24" || hw2.Spec.Arch != "x86_64" {
+	if ni := hw2.Spec.NetworkInterfaces["52:54:00:00:00:01"]; ni.IPAM == nil || ni.IPAM.IPv4.Address != "10.0.0.5" || ni.IPAM.IPv4.Prefix != 24 || hw2.Spec.Platform == nil || hw2.Spec.Platform.Arch != "x86_64" {
 		t.Errorf("v1alpha2 Hardware: %+v", hw2.Spec)
 	}
 	wf2 := &v1alpha2.Workflow{}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(wf), wf2); err != nil {
 		t.Fatal(err)
 	}
-	if wf2.Annotations[apiconversion.AnnotationTemplate] != "tpl1" || wf2.Status.Metadata.Workflow.State != v1alpha2.StateRunning || wf2.Status.RenderedTasks[0].Actions[0].Command != "sh" {
+	if wf2.Annotations[apiconversion.AnnotationTemplate] != "tpl1" || len(wf2.Status.Tasks) == 0 || wf2.Status.Tasks[0].State != v1alpha2.WorkflowTaskStateRunning || wf2.Status.Tasks[0].Actions[0].Command != "sh" {
 		t.Errorf("v1alpha2 Workflow: %+v %+v", wf2.Annotations, wf2.Status)
 	}
 	job2 := &bmcv2.Job{}

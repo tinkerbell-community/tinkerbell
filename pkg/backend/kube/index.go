@@ -26,8 +26,8 @@ const (
 	// NameIndex is an index used with a controller-runtime client to lookup objects by name.
 	NameIndex = ".metadata.name"
 
-	// HardwareAgentIDIndex indexes Hardware by spec.agentID.
-	HardwareAgentIDIndex = ".spec.agentID"
+	// HardwareAgentIDIndex indexes Hardware by spec.agent.id.
+	HardwareAgentIDIndex = ".spec.agent.id"
 
 	// MACAddrIndex indexes Hardware by the MAC addresses, in lower case, that
 	// key spec.networkInterfaces.
@@ -42,19 +42,24 @@ const (
 	LookupIDIndex = ".spec.instance.lookupID"
 
 	// WorkflowAgentIDIndex indexes Workflows by the Agent running their
-	// current Task.
-	WorkflowAgentIDIndex = ".status.metadata.task.agentID"
+	// current Task (the agentID of the first Task in status.tasks that has not
+	// finished) and by every Agent the Workflow itself declares
+	// (spec.agents[].id), so that a Workflow-scoped Agent that has no Hardware
+	// finds its Workflows.
+	WorkflowAgentIDIndex = ".status.tasks.agentID"
 
 	// WorkflowTaskAgentIDIndex indexes Workflows by every Agent one of their
-	// Tasks is assigned to, so that the Workflows that will run on an Agent can
-	// be found before they start.
-	WorkflowTaskAgentIDIndex = ".spec.tasks.agentID"
+	// Tasks is assigned to (spec.tasks[].target.agentID, and the agentID the
+	// controller recorded in status.tasks[], which is also set for Tasks that
+	// target Hardware), so that the Workflows that will run on an Agent can be
+	// found before they start.
+	WorkflowTaskAgentIDIndex = ".spec.tasks.target.agentID"
 
 	// WorkflowHardwareIndex indexes Workflows by every Hardware their Tasks
-	// reference (spec.tasks[].hardware.hardwareRef), as "namespace/name", so
+	// reference (spec.tasks[].target.hardwareRef), as "namespace/name", so
 	// that the Workflows holding a Hardware can be found. A Hardware is always
 	// in its Workflow's namespace.
-	WorkflowHardwareIndex = ".spec.tasks.hardware.hardwareRef"
+	WorkflowHardwareIndex = ".spec.tasks.target.hardwareRef"
 )
 
 // Indexes that are currently known. Each index registered on a kind makes the
@@ -147,7 +152,7 @@ func IPAddrs(obj client.Object) []string {
 		if ni.IPAM == nil {
 			continue
 		}
-		for _, ip := range []*v1alpha2.IP{ni.IPAM.IPv4, ni.IPAM.IPv6} {
+		for _, ip := range []*v1alpha2.IPConfig{ni.IPAM.IPv4, ni.IPAM.IPv6} {
 			if ip != nil && ip.Address != "" {
 				ips = append(ips, normalizeIP(ip.Address))
 			}
@@ -165,16 +170,16 @@ func HardwareName(obj client.Object) []string {
 	return []string{hw.Name}
 }
 
-// HardwareAgentID returns the spec.agentID of a v1alpha2 Hardware.
+// HardwareAgentID returns the spec.agent.id of a v1alpha2 Hardware.
 func HardwareAgentID(obj client.Object) []string {
 	hw, ok := obj.(*v1alpha2.Hardware)
 	if !ok {
 		return nil
 	}
-	if hw.Spec.AgentID == "" {
+	if hw.Spec.Agent == nil || hw.Spec.Agent.ID == "" {
 		return []string{}
 	}
-	return []string{hw.Spec.AgentID}
+	return []string{hw.Spec.Agent.ID}
 }
 
 // LookupID returns the spec.instance.lookupID of a v1alpha2 Hardware.
@@ -189,21 +194,38 @@ func LookupID(obj client.Object) []string {
 	return []string{hw.Spec.Instance.LookupID}
 }
 
-// WorkflowAgentID returns the Agent running the current Task of a
-// v1alpha2 Workflow.
+// WorkflowAgentID returns the Agent running the current Task of a v1alpha2
+// Workflow, the agentID of the first Task in status.tasks that has not finished,
+// followed by the IDs of the Agents the Workflow declares in spec.agents.
 func WorkflowAgentID(obj client.Object) []string {
 	wf, ok := obj.(*v1alpha2.Workflow)
 	if !ok {
 		return nil
 	}
-	if wf.Status.Metadata.Task.AgentID == "" {
-		return []string{}
+	agents := []string{}
+	for _, task := range wf.Status.Tasks {
+		if task.State == v1alpha2.WorkflowTaskStateSucceeded || task.State == v1alpha2.WorkflowTaskStateFailed {
+			continue
+		}
+		// Tasks run in order, so the first one that has not finished is the
+		// current one, whether or not it has an Agent yet.
+		if task.AgentID != "" {
+			agents = append(agents, task.AgentID)
+		}
+		break
 	}
-	return []string{wf.Status.Metadata.Task.AgentID}
+	for _, agent := range wf.Spec.Agents {
+		if agent.ID != "" {
+			agents = append(agents, agent.ID)
+		}
+	}
+	return sortedUnique(agents)
 }
 
-// WorkflowTaskAgentIDs returns every Agent a Task of a v1alpha2
-// Workflow is assigned to.
+// WorkflowTaskAgentIDs returns every Agent a Task of a v1alpha2 Workflow is
+// assigned to: the Agents its Tasks target by ID and the Agents the controller
+// recorded for its Tasks in status, which includes those of Tasks that target
+// Hardware.
 func WorkflowTaskAgentIDs(obj client.Object) []string {
 	wf, ok := obj.(*v1alpha2.Workflow)
 	if !ok {
@@ -211,6 +233,11 @@ func WorkflowTaskAgentIDs(obj client.Object) []string {
 	}
 	agents := []string{}
 	for _, task := range wf.Spec.Tasks {
+		if task.Target.AgentID != "" {
+			agents = append(agents, task.Target.AgentID)
+		}
+	}
+	for _, task := range wf.Status.Tasks {
 		if task.AgentID != "" {
 			agents = append(agents, task.AgentID)
 		}
@@ -219,7 +246,8 @@ func WorkflowTaskAgentIDs(obj client.Object) []string {
 }
 
 // WorkflowHardwareKeys returns the index keys, "namespace/name", of the Hardware
-// the Tasks of a v1alpha2 Workflow reference.
+// the Tasks of a v1alpha2 Workflow target. A Hardware is in the Workflow's
+// namespace.
 func WorkflowHardwareKeys(obj client.Object) []string {
 	wf, ok := obj.(*v1alpha2.Workflow)
 	if !ok {
@@ -227,8 +255,8 @@ func WorkflowHardwareKeys(obj client.Object) []string {
 	}
 	keys := []string{}
 	for _, task := range wf.Spec.Tasks {
-		if task.Hardware != nil && task.Hardware.HardwareRef != nil && task.Hardware.HardwareRef.Name != "" {
-			keys = append(keys, wf.Namespace+"/"+task.Hardware.HardwareRef.Name)
+		if task.Target.HardwareRef != nil && task.Target.HardwareRef.Name != "" {
+			keys = append(keys, wf.Namespace+"/"+task.Target.HardwareRef.Name)
 		}
 	}
 	return sortedUnique(keys)

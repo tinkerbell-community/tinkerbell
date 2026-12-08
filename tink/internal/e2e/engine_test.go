@@ -19,6 +19,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/pkg/conversionwebhook"
 	"github.com/tinkerbell/tinkerbell/pkg/proto"
 	"github.com/tinkerbell/tinkerbell/tink/controller"
+	"github.com/tinkerbell/tinkerbell/tink/internal/engine"
 	"github.com/tinkerbell/tinkerbell/tink/server"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -35,8 +36,9 @@ import (
 
 const ns = "default"
 
-// translatable is a Template the controller translates to Tasks, so Workflows using it are rewritten onto
-// them. The second is not: its structure depends on the template.
+// translatable is a Template the controller translates to Tasks. The second is not: its structure depends
+// on the template. A Workflow created through v1alpha1 runs in v1alpha1 compatibility mode either way (the
+// Template is rendered for it; it is not rewritten onto the Tasks).
 const (
 	translatable = `version: "0.1"
 name: provision
@@ -77,8 +79,8 @@ tasks:
 
 // TestV1Alpha1Workflow creates a Hardware, Template and Workflow through v1alpha1, as Cluster API Provider
 // Tinkerbell does, runs the Workflow with an Agent through the tink server, and reads its status through
-// v1alpha1 at each step. A Workflow whose Template translates is rewritten onto Tasks and runs natively;
-// one whose Template does not runs in v1alpha1 compatibility mode. It needs a kube-apiserver and etcd:
+// v1alpha1 at each step. Workflows created through v1alpha1 run in v1alpha1 compatibility mode, whether
+// their Template translates to Tasks or not. It needs a kube-apiserver and etcd:
 // set KUBEBUILDER_ASSETS, e.g. KUBEBUILDER_ASSETS=$(setup-envtest use -p path). It runs once per test
 // process (no -count above 1): controller-runtime allows a controller name only once per process.
 func TestV1Alpha1Workflow(t *testing.T) {
@@ -105,10 +107,9 @@ func TestV1Alpha1Workflow(t *testing.T) {
 	tests := map[string]struct {
 		template    string
 		wantActions []string
-		wantNative  bool
 	}{
-		"rewritten onto Tasks":        {template: translatable, wantActions: []string{"stream-image", "reboot"}, wantNative: true},
-		"v1alpha1 compatibility mode": {template: structural, wantActions: []string{"wipe-0"}},
+		"translatable Template": {template: translatable, wantActions: []string{"stream-image", "reboot"}},
+		"structural Template":   {template: structural, wantActions: []string{"wipe-0"}},
 	}
 	i := 0
 	for name, tt := range tests {
@@ -133,8 +134,8 @@ func TestV1Alpha1Workflow(t *testing.T) {
 			if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: wfName}, stored); err != nil {
 				t.Fatal(err)
 			}
-			if native := stored.Spec.Tasks[0].TaskRef.Name != ""; native != tt.wantNative {
-				t.Errorf("runs Tasks natively = %v, want %v", native, tt.wantNative)
+			if !engine.Compat(stored) {
+				t.Error("a Workflow created through v1alpha1 runs in v1alpha1 compatibility mode")
 			}
 
 			// The Agent runs every action.

@@ -2,6 +2,7 @@ package paritytest
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -76,3 +77,28 @@ var hardwareSchema = sync.OnceValues(func() (*schema.Structural, error) {
 	}
 	return nil, fmt.Errorf("the Hardware CRD has no %s schema", v1alpha2.GroupVersion.Version)
 })
+
+// RestoreIPXEURLs puts the iPXE script URLs of v1, a v1alpha1 Hardware, back
+// into v2, its v1alpha2 form, where the conversion left an invalid one out. The
+// v1alpha2 CRD admits only a valid URL, but the file backend serves whatever
+// its file says; this is how tests build such Hardware from a v1alpha1 fixture.
+func RestoreIPXEURLs(v1 *v1alpha1.Hardware, v2 *v1alpha2.Hardware) {
+	for _, iface := range v1.Spec.Interfaces {
+		if iface.DHCP == nil || iface.Netboot == nil || iface.Netboot.IPXE == nil || iface.Netboot.IPXE.URL == "" {
+			continue
+		}
+		for mac, ni := range v2.Spec.NetworkInterfaces {
+			if !strings.EqualFold(string(mac), iface.DHCP.MAC) {
+				continue
+			}
+			if ni.Netboot == nil {
+				ni.Netboot = &v1alpha2.Netboot{}
+			}
+			if ni.Netboot.IPXE == nil {
+				ni.Netboot.IPXE = &v1alpha2.IPXE{}
+			}
+			ni.Netboot.IPXE.URL = iface.Netboot.IPXE.URL
+			v2.Spec.NetworkInterfaces[mac] = ni
+		}
+	}
+}

@@ -3,6 +3,7 @@ package webhttp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	tinkv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	tinkv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	bmcv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/ui/templates"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -34,6 +36,7 @@ const (
 	statusCompleted     = "Completed"
 	statusFailed        = "Failed"
 	statusRunning       = "Running"
+	statusQueued        = "Queued"
 	htmxRequestTrue     = "true"
 	// ContextKeyBaseURL is the key used to store the URL prefix in Gin context.
 	ContextKeyBaseURL = "baseURL"
@@ -439,15 +442,42 @@ func (k *KubeClient) GetWorkflow(ctx context.Context, namespace, name string) (*
 	return &wf, nil
 }
 
-// EnableWorkflow sets spec.disabled to false on a workflow resource and returns the updated object.
+// EnableWorkflow removes the disabled annotation from a workflow resource and
+// returns the updated object. Enabling a Workflow that is not disabled changes
+// nothing.
 func (k *KubeClient) EnableWorkflow(ctx context.Context, namespace, name string) (*tinkv1alpha2.Workflow, error) {
 	wf, err := k.GetWorkflow(ctx, namespace, name)
 	if err != nil {
 		return nil, err
 	}
+	if _, ok := wf.Annotations[constant.DisabledAnnotation]; !ok {
+		return wf, nil
+	}
 	patch := client.MergeFrom(wf.DeepCopy())
-	enabled := false
-	wf.Spec.Disabled = &enabled
+	delete(wf.Annotations, constant.DisabledAnnotation)
+	if err := k.Patch(ctx, wf, patch); err != nil {
+		return nil, fmt.Errorf("failed to patch workflow: %w", err)
+	}
+	return wf, nil
+}
+
+// DisableWorkflow sets the disabled annotation of a workflow resource to reason
+// and returns the updated object. The reason must not be empty: an annotation
+// without one does not disable the Workflow.
+func (k *KubeClient) DisableWorkflow(ctx context.Context, namespace, name, reason string) (*tinkv1alpha2.Workflow, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return nil, errors.New("a reason is required to disable a workflow")
+	}
+	wf, err := k.GetWorkflow(ctx, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	patch := client.MergeFrom(wf.DeepCopy())
+	if wf.Annotations == nil {
+		wf.Annotations = map[string]string{}
+	}
+	wf.Annotations[constant.DisabledAnnotation] = reason
 	if err := k.Patch(ctx, wf, patch); err != nil {
 		return nil, fmt.Errorf("failed to patch workflow: %w", err)
 	}
@@ -713,6 +743,10 @@ func GetBMCJobStatus(conditions []bmcv1alpha2.Condition) string {
 			continue
 		}
 		switch condition.Type { //nolint:exhaustive // only the Job conditions matter here.
+		case bmcv1alpha2.ConditionTypeQueued:
+			if status == statusPending {
+				status = statusQueued
+			}
 		case bmcv1alpha2.ConditionTypeCompleted:
 			return statusCompleted
 		case bmcv1alpha2.ConditionTypeFailed:

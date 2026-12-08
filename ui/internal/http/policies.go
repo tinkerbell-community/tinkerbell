@@ -76,12 +76,20 @@ func HandlePolicyDetail(c *gin.Context, log logr.Logger) {
 	renderHTML(c, templates.PolicyDetailPage(pageConfig(c, namespaces), d), log)
 }
 
+// workflowRules returns the workflowAutoCreation rules of a Policy.
+func workflowRules(p *tinkv1alpha2.Policy) []tinkv1alpha2.WorkflowRule {
+	if p.Spec.WorkflowAutoCreation == nil {
+		return nil
+	}
+	return p.Spec.WorkflowAutoCreation.Rules
+}
+
 func policyRow(p *tinkv1alpha2.Policy) templates.Policy {
 	return templates.Policy{
 		Name:            p.Name,
 		Namespace:       p.Namespace,
-		WorkflowRules:   len(p.Spec.Rules.WorkflowAutoCreation),
-		ReferenceAccess: p.Spec.Rules.ReferenceAccess != nil,
+		WorkflowRules:   len(workflowRules(p)),
+		ReferenceAccess: p.Spec.ReferenceAccess != nil,
 		RuleSet:         ownerName(p, "WorkflowRuleSet"),
 		CreatedAt:       p.GetCreationTimestamp().Format(timeFormat),
 	}
@@ -95,17 +103,17 @@ func policyDetail(p *tinkv1alpha2.Policy, baseURL string) templates.PolicyDetail
 		Labels:      p.Labels,
 		Annotations: p.Annotations,
 		Details: []templates.InfoRow{
-			{Name: "Workflow Auto-Creation Rules", Value: strconv.Itoa(len(p.Spec.Rules.WorkflowAutoCreation))},
-			{Name: "Reference Access", Value: yesNo(p.Spec.Rules.ReferenceAccess != nil)},
+			{Name: "Workflow Auto-Creation Rules", Value: strconv.Itoa(len(workflowRules(p)))},
+			{Name: "Reference Access", Value: yesNo(p.Spec.ReferenceAccess != nil)},
 		},
 	}
 	if rs := ownerName(p, "WorkflowRuleSet"); rs != "" {
 		d.Details = append(d.Details, templates.InfoRow{Name: "Translated From Rule Set", Value: rs, Link: baseURL + "/workflows/rulesets/" + p.Namespace + "/" + rs})
 	}
-	for _, r := range p.Spec.Rules.WorkflowAutoCreation {
+	for _, r := range workflowRules(p) {
 		d.Rules = append(d.Rules, policyWorkflowRule(r, p.Namespace))
 	}
-	if ra := p.Spec.Rules.ReferenceAccess; ra != nil {
+	if ra := p.Spec.ReferenceAccess; ra != nil {
 		if b, err := yaml.Marshal(ra); err == nil {
 			d.ReferenceAccessYAML = string(b)
 		}
@@ -115,12 +123,8 @@ func policyDetail(p *tinkv1alpha2.Policy, baseURL string) templates.PolicyDetail
 
 // policyWorkflowRule describes a workflowAutoCreation rule of a Policy in namespace.
 func policyWorkflowRule(r tinkv1alpha2.WorkflowRule, namespace string) templates.PolicyWorkflowRule {
-	var out templates.PolicyWorkflowRule
-	for _, pattern := range r.Rules {
-		b, err := json.MarshalIndent(pattern, "", "  ")
-		if err != nil {
-			continue
-		}
+	out := templates.PolicyWorkflowRule{Name: r.Name, Priority: r.Priority}
+	if b, err := json.MarshalIndent(r.AttributesPattern, "", "  "); err == nil {
 		out.Patterns = append(out.Patterns, string(b))
 	}
 	cfg := r.Config
@@ -130,15 +134,12 @@ func policyWorkflowRule(r tinkv1alpha2.WorkflowRule, namespace string) templates
 		{Name: "Timeout", Value: seconds(cfg.TimeoutSeconds)},
 		{Name: "References", Value: strings.Join(slices.Sorted(maps.Keys(cfg.References)), ", ")},
 	}
-	if g := cfg.Globals; g != nil {
-		out.Config = append(out.Config, templates.InfoRow{Name: "Template Map", Value: keyValues(g.TemplateMap)})
-	}
+	out.Config = append(out.Config,
+		templates.InfoRow{Name: "Environment", Value: keyValues(cfg.Env)},
+		templates.InfoRow{Name: "Vars", Value: keyValues(cfg.Vars)},
+	)
 	for _, t := range cfg.Tasks {
-		ns := t.TaskRef.Namespace
-		if ns == "" {
-			ns = namespace
-		}
-		out.Tasks = append(out.Tasks, templates.TaskRef{Name: t.TaskRef.Name, Namespace: ns, Timeout: seconds(t.TimeoutSeconds)})
+		out.Tasks = append(out.Tasks, templates.TaskRef{Task: t.Name, Name: t.TaskRef.Name, Namespace: namespace, Timeout: seconds(t.TimeoutSeconds)})
 	}
 	return out
 }

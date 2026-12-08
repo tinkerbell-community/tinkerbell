@@ -36,13 +36,13 @@ func dualStack(mac net.HardwareAddr, dhcp *v1alpha2.DHCP) *v1alpha2.Hardware {
 	return &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{NetworkInterfaces: v1alpha2.NetworkInterfaces{
 		v1alpha2.MAC(mac.String()): {
 			IPAM: &v1alpha2.IPAM{
-				IPv4: &v1alpha2.IP{
+				IPv4: &v1alpha2.IPConfig{
 					Address:          "192.168.2.10",
-					Prefix:           "24",
+					Prefix:           24,
 					Nameservers:      []v1alpha2.Nameserver{"192.168.2.53", "2001:db8::99"},
 					DomainSearchList: []string{"four.example.com"},
 				},
-				IPv6: &v1alpha2.IP{
+				IPv6: &v1alpha2.IPConfig{
 					Address:          "2001:db8::10",
 					Nameservers:      []v1alpha2.Nameserver{"2001:db8::53"},
 					NTPServers:       []v1alpha2.Timeserver{"2001:db8::123"},
@@ -66,17 +66,17 @@ func TestHandleV1Alpha2DualStack(t *testing.T) {
 			wantValid: defaultLeaseTime,
 		},
 		"IPv6 valid lifetime": {
-			dhcp:      &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{LeaseTimeSeconds: ptrTo[int64](600)}, IPv6: &v1alpha2.DHCPv6{ValidLifetime: ptrTo[int64](7200)}},
+			dhcp:      &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{LeaseTimeSeconds: ptrTo[int64](600)}, IPv6: &v1alpha2.DHCPv6{ValidLifetimeSeconds: ptrTo[int64](7200)}},
 			wantReply: true,
 			wantValid: 2 * time.Hour,
 		},
 		"DHCPv4 disabled": {
-			dhcp:      &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{Disabled: true}},
+			dhcp:      &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{Disabled: ptrTo(true)}},
 			wantReply: true,
 			wantValid: defaultLeaseTime,
 		},
 		"DHCPv6 disabled": {
-			dhcp: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{Disabled: true}},
+			dhcp: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{Disabled: ptrTo(true)}},
 		},
 	}
 	for name, tt := range tests {

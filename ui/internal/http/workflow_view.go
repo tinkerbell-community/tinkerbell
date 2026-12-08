@@ -5,33 +5,77 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	tinkv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	tinkv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/ui/templates"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// stateName returns the name of a v1alpha2 state, empty when it is unset.
-func stateName(s tinkv1alpha2.State) string {
-	if s == 0 {
+// workflowState returns the state of a Workflow, from its Succeeded and Queued
+// conditions: Queued, Pending, Running, Succeeded or Failed. It is empty when
+// the controller has not reported yet.
+func workflowState(wf *tinkv1alpha2.Workflow) string {
+	succeeded := apimeta.FindStatusCondition(wf.Status.Conditions, tinkv1alpha2.WorkflowConditionSucceeded)
+	switch {
+	case succeeded != nil && succeeded.Status == metav1.ConditionTrue:
+		return "Succeeded"
+	case succeeded != nil && succeeded.Status == metav1.ConditionFalse:
+		return "Failed"
+	case apimeta.IsStatusConditionTrue(wf.Status.Conditions, tinkv1alpha2.Queued):
+		return statusQueued
+	case succeeded == nil:
+		return ""
+	case succeeded.Reason == tinkv1alpha2.ReasonRunning:
+		return statusRunning
+	}
+	return statusPending
+}
+
+// workflowDisabledReason returns the reason the Workflow is disabled, and
+// whether it is. An annotation without a reason does not disable it.
+func workflowDisabledReason(wf *tinkv1alpha2.Workflow) (string, bool) {
+	reason := wf.Annotations[constant.DisabledAnnotation]
+	return reason, reason != ""
+}
+
+// currentTaskAction returns the index of the first Workflow Task of the status
+// that has not succeeded and, in it, of the first Action that has not (-1 when
+// none is left). ok is false when every Task has succeeded, or there are none.
+// It is the rule of the Tink engine's Current, which this package cannot import.
+func currentTaskAction(wf *tinkv1alpha2.Workflow) (task, action int, ok bool) {
+	for j := range wf.Status.Tasks {
+		t := &wf.Status.Tasks[j]
+		if t.State == tinkv1alpha2.WorkflowTaskStateSucceeded {
+			continue
+		}
+		action = -1
+		for k := range t.Actions {
+			if t.Actions[k].State != tinkv1alpha2.ActionStateSucceeded {
+				action = k
+				break
+			}
+		}
+		return j, action, true
+	}
+	return -1, -1, false
+}
+
+// workflowAgent returns the Agent running the Workflow's current Task, or its
+// last one when it is done.
+func workflowAgent(wf *tinkv1alpha2.Workflow) string {
+	j, _, ok := currentTaskAction(wf)
+	if !ok {
+		j = len(wf.Status.Tasks) - 1
+	}
+	if j < 0 {
 		return ""
 	}
-	return s.String()
-}
-
-// isWorkflowDisabled reports whether spec.disabled is set and true.
-func isWorkflowDisabled(wf *tinkv1alpha2.Workflow) bool {
-	return wf.Spec.Disabled != nil && *wf.Spec.Disabled
-}
-
-// workflowAgent returns the Agent running the Workflow's current Task.
-func workflowAgent(wf *tinkv1alpha2.Workflow) string {
-	if a := wf.Status.Metadata.Task.AgentID; a != "" {
-		return a
-	}
-	return wf.Status.Metadata.Workflow.AgentID
+	return wf.Status.Tasks[j].AgentID
 }
 
 // workflowTemplate returns the deprecated v1alpha1 Template a Workflow created
@@ -43,7 +87,7 @@ func workflowTemplate(wf *tinkv1alpha2.Workflow) (string, bool) {
 		return "", false
 	}
 	for _, t := range wf.Spec.Tasks {
-		if t.TaskRef.Name != "" {
+		if t.TaskRef != nil {
 			return tpl, false
 		}
 	}
@@ -54,45 +98,34 @@ func workflowTemplate(wf *tinkv1alpha2.Workflow) (string, bool) {
 func workflowTaskRefs(wf *tinkv1alpha2.Workflow) []templates.TaskRef {
 	refs := make([]templates.TaskRef, 0, len(wf.Spec.Tasks))
 	for _, t := range wf.Spec.Tasks {
-		ref := templates.TaskRef{
-			Name:      t.TaskRef.Name,
-			Namespace: t.TaskRef.Namespace,
-			AgentID:   t.AgentID,
-			Timeout:   seconds(t.TimeoutSeconds),
+		ref := templates.TaskRef{Task: t.Name, AgentID: t.Target.AgentID, Timeout: seconds(t.TimeoutSeconds)}
+		if t.TaskRef != nil {
+			ref.Name, ref.Namespace = t.TaskRef.Name, wf.Namespace
 		}
-		if ref.Name != "" && ref.Namespace == "" {
-			ref.Namespace = wf.Namespace
+		if r := t.Target.HardwareRef; r != nil && r.Name != "" {
+			ref.Hardware = wf.Namespace + "/" + r.Name
 		}
-		if h := t.Hardware; h != nil {
-			if r := h.HardwareRef; r != nil && r.Name != "" {
-				ns := r.Namespace
-				if ns == "" {
-					ns = wf.Namespace
-				}
-				ref.Hardware = ns + "/" + r.Name
-			}
-			if h.BootOptions != nil {
-				ref.BootOptions = describeBootOptions(*h.BootOptions)
-			}
+		if t.Boot != nil {
+			ref.BootOptions = describeBoot(*t.Boot)
 		}
 		refs = append(refs, ref)
 	}
 	return refs
 }
 
-// describeBootOptions summarizes boot options, e.g. "netboot, toggles netboot".
-func describeBootOptions(b tinkv1alpha2.BootOptions) string {
+// describeBoot summarizes boot options, e.g. "Netboot, EnabledDuringTask".
+func describeBoot(b tinkv1alpha2.Boot) string {
 	var parts []string
-	if b.BootMode != "" {
-		parts = append(parts, string(b.BootMode))
+	if b.Method != "" {
+		parts = append(parts, string(b.Method))
 	}
-	if b.ToggleNetboot {
-		parts = append(parts, "toggles netboot")
+	if b.NetbootPolicy != "" {
+		parts = append(parts, string(b.NetbootPolicy))
 	}
-	if b.ISOURL != "" {
-		parts = append(parts, "ISO "+b.ISOURL)
+	if b.ISOBoot != nil && b.ISOBoot.URL != "" {
+		parts = append(parts, "ISO "+b.ISOBoot.URL)
 	}
-	if c := b.Customboot; c != nil {
+	if c := b.CustomBoot; c != nil {
 		parts = append(parts, fmt.Sprintf("%d pre and %d post operations", len(c.PreOperations), len(c.PostOperations)))
 	}
 	return strings.Join(parts, ", ")
@@ -102,16 +135,10 @@ func describeBootOptions(b tinkv1alpha2.BootOptions) string {
 func workflowHardware(wf *tinkv1alpha2.Workflow) []string {
 	var out []string
 	for _, t := range wf.Spec.Tasks {
-		if t.Hardware == nil || t.Hardware.HardwareRef == nil || t.Hardware.HardwareRef.Name == "" {
-			continue
-		}
-		ref := t.Hardware.HardwareRef
-		ns := ref.Namespace
-		if ns == "" {
-			ns = wf.Namespace
-		}
-		if hw := ns + "/" + ref.Name; !slices.Contains(out, hw) {
-			out = append(out, hw)
+		if r := t.Target.HardwareRef; r != nil && r.Name != "" {
+			if hw := wf.Namespace + "/" + r.Name; !slices.Contains(out, hw) {
+				out = append(out, hw)
+			}
 		}
 	}
 	return out
@@ -142,18 +169,24 @@ func toWorkflowRow(wf tinkv1alpha2.Workflow) templates.Workflow {
 			tasks = append(tasks, t)
 		}
 	}
-	return templates.Workflow{
+	_, disabled := workflowDisabledReason(&wf)
+	row := templates.Workflow{
 		Name:        wf.Name,
 		Namespace:   wf.Namespace,
 		TemplateRef: tpl,
 		Tasks:       tasks,
-		State:       stateName(wf.Status.Metadata.Workflow.State),
-		Disabled:    isWorkflowDisabled(&wf),
-		Task:        wf.Status.Metadata.Task.Name,
-		Action:      wf.Status.Metadata.Action.Name,
+		State:       workflowState(&wf),
+		Disabled:    disabled,
 		Agent:       workflowAgent(&wf),
 		CreatedAt:   wf.GetCreationTimestamp().Format(timeFormat),
 	}
+	if j, k, ok := currentTaskAction(&wf); ok {
+		row.Task = wf.Status.Tasks[j].Name
+		if k >= 0 {
+			row.Action = wf.Status.Tasks[j].Actions[k].Name
+		}
+	}
+	return row
 }
 
 // workflowDetail builds the workflow detail page data, without the YAML views
@@ -175,42 +208,66 @@ func workflowDetail(wf *tinkv1alpha2.Workflow) templates.WorkflowDetail {
 		Labels:            wf.Labels,
 		Annotations:       wf.Annotations,
 		Tasks:             workflowTaskRefs(wf),
+		Conditions:        metaConditions(wf.Status.Conditions),
 	}
 	_, d.CompatibilityMode = workflowTemplate(wf)
-	d.Details = []templates.InfoRow{
-		{Name: "Timeout", Value: seconds(wf.Spec.TimeoutSeconds)},
-		{Name: "References", Value: strings.Join(slices.Sorted(maps.Keys(wf.Spec.References)), ", ")},
-		{Name: "Vars", Value: keyValues(wf.Spec.Vars)},
-	}
-	if g := wf.Spec.Globals; g != nil {
-		d.Details = append(d.Details,
-			templates.InfoRow{Name: "Template Map", Value: keyValues(g.TemplateMap)},
-			templates.InfoRow{Name: "Environment", Value: keyValues(g.Env)},
-			templates.InfoRow{Name: "Volumes", Value: joinStrings(g.Volumes)},
-		)
-	}
-	for _, rt := range wf.Status.RenderedTasks {
-		task := templates.RenderedTask{Name: rt.Name, AgentID: rt.Metadata.AgentID, State: stateName(rt.Metadata.State)}
-		for _, a := range rt.Actions {
+	d.Details = workflowDetailRows(wf)
+	for _, t := range wf.Status.Tasks {
+		task := templates.RenderedTask{Name: t.Name, AgentID: t.AgentID, State: string(t.State), Message: reasonMessage(t.Reason, t.Message)}
+		for _, a := range t.Actions {
 			task.Actions = append(task.Actions, templates.RenderedAction{
 				Name:     a.Name,
 				Image:    a.Image,
-				State:    stateName(a.Metadata.State),
-				Started:  formatTime(a.Metadata.StartTime),
-				Duration: a.Metadata.ExecutionDuration,
-				Message:  a.Metadata.Message,
+				State:    string(a.State),
+				Started:  formatTime(a.StartTime),
+				Duration: duration(a.StartTime, a.EndTime),
+				Message:  reasonMessage(a.Reason, a.Message),
 			})
 		}
 		d.RenderedTasks = append(d.RenderedTasks, task)
 	}
-	for _, c := range wf.Status.Conditions {
-		d.Conditions = append(d.Conditions, templates.Condition{
-			Type:    string(c.Type),
-			Status:  string(c.Status),
-			Reason:  c.Reason,
-			Message: c.Message,
-			Time:    formatTime(c.Time),
-		})
-	}
 	return d
+}
+
+// workflowDetailRows describes the Workflow as a whole.
+func workflowDetailRows(wf *tinkv1alpha2.Workflow) []templates.InfoRow {
+	agents := make([]string, 0, len(wf.Spec.Agents))
+	for _, a := range wf.Spec.Agents {
+		agents = append(agents, a.ID)
+	}
+	rows := []templates.InfoRow{
+		{Name: "Timeout", Value: seconds(wf.Spec.TimeoutSeconds)},
+		{Name: "Started", Value: formatTime(wf.Status.StartTime)},
+		{Name: "Agents", Value: strings.Join(agents, ", ")},
+		{Name: "References", Value: strings.Join(slices.Sorted(maps.Keys(wf.Spec.References)), ", ")},
+		{Name: "Environment", Value: keyValues(wf.Spec.Env)},
+		{Name: "Vars", Value: keyValues(wf.Spec.Vars)},
+		{Name: "Volumes", Value: joinStrings(wf.Spec.Volumes)},
+	}
+	if reason, ok := workflowDisabledReason(wf); ok {
+		rows = append(rows, templates.InfoRow{Name: "Disabled Reason", Value: reason})
+	}
+	if c := apimeta.FindStatusCondition(wf.Status.Conditions, tinkv1alpha2.WorkflowConditionSucceeded); c != nil && c.Status != metav1.ConditionUnknown {
+		rows = append(rows, templates.InfoRow{Name: "Result", Value: reasonMessage(c.Reason, c.Message)})
+	}
+	return rows
+}
+
+// reasonMessage joins a reason and a message, either of which may be empty.
+func reasonMessage(reason, message string) string {
+	switch {
+	case reason == "":
+		return message
+	case message == "":
+		return reason
+	}
+	return reason + ": " + message
+}
+
+// duration formats the time between two optional times, empty when unfinished.
+func duration(start, end *metav1.Time) string {
+	if start == nil || end == nil {
+		return ""
+	}
+	return end.Sub(start.Time).Round(time.Second).String()
 }

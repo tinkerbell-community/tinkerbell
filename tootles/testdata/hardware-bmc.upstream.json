@@ -1,0 +1,93 @@
+{
+  "kind": "Hardware",
+  "apiVersion": "tinkerbell.org/v1alpha2",
+  "metadata": {
+    "name": "node-1",
+    "namespace": "tinkerbell",
+    "uid": "0c7b0a4e-1a8e-4f7c-9a52-6d2b5f1e9a01",
+    "resourceVersion": "4242",
+    "generation": 3,
+    "creationTimestamp": "2025-12-06T05:46:40Z"
+  },
+  "spec": {
+    "agent": {
+      "id": "00:11:22:33:44:55"
+    },
+    "bmc": {
+      "credentialsSecretRef": {
+        "name": "node-1-bmc"
+      },
+      "host": "10.0.80.1",
+      "providerOptions": {
+        "intelAMT": {
+          "port": 16993,
+          "hostScheme": "https",
+          "pinnedCertSHA256": "ab12"
+        },
+        "redfish": {
+          "port": 443,
+          "useBasicAuth": true
+        }
+      },
+      "providerSelection": {
+        "policy": "Prefer",
+        "providers": [
+          "Redfish",
+          "IntelAMT"
+        ]
+      },
+      "tls": {
+        "verificationDisabled": true
+      }
+    },
+    "instance": {
+      "lookupID": "node-1",
+      "userData": "#cloud-config\n",
+      "sshKeys": [
+        "ssh-ed25519 AAAA key-1",
+        "ssh-ed25519 BBBB key-2"
+      ]
+    },
+    "networkInterfaces": {
+      "00:11:22:33:44:55": {
+        "dhcp": {
+          "ipv4": {
+            "leaseTimeSeconds": 86400
+          }
+        },
+        "ipam": {
+          "hostname": "node-1",
+          "ipv4": {
+            "address": "10.0.1.20",
+            "gateway": "10.0.1.1",
+            "nameservers": [
+              "10.0.1.2"
+            ],
+            "prefix": 24
+          },
+          "vlanID": 100
+        },
+        "netboot": {
+          "ipxe": {
+            "binary": "ipxe.efi"
+          }
+        }
+      }
+    },
+    "platform": {
+      "arch": "amd64",
+      "firmware": "UEFI"
+    },
+    "references": {
+      "cfg": {
+        "name": "cfg",
+        "resource": "configmaps",
+        "version": "v1"
+      }
+    },
+    "vars": {
+      "role": "worker"
+    }
+  },
+  "status": {}
+}

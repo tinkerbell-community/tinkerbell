@@ -1,0 +1,174 @@
+{
+  "kind": "Workflow",
+  "apiVersion": "tinkerbell.org/v1alpha2",
+  "metadata": {
+    "name": "node-1-two",
+    "namespace": "tinkerbell",
+    "uid": "0c7b0a4e-1a8e-4f7c-9a52-6d2b5f1e9a01",
+    "resourceVersion": "4242",
+    "generation": 3,
+    "creationTimestamp": "2025-12-06T05:46:40Z"
+  },
+  "spec": {
+    "globals": {
+      "templateMap": {
+        "x": "y"
+      }
+    },
+    "timeoutSeconds": 3600,
+    "tasks": [
+      {
+        "agentID": "00:11:22:33:44:55",
+        "hardware": {
+          "hardwareRef": {
+            "name": "node-1"
+          },
+          "bootOptions": {
+            "toggleNetboot": true,
+            "bootMode": "netboot"
+          }
+        },
+        "taskRef": {
+          "name": "prepare"
+        }
+      },
+      {
+        "agentID": "00:11:22:33:44:55",
+        "hardware": {
+          "hardwareRef": {
+            "name": "node-1"
+          }
+        },
+        "taskRef": {
+          "name": "install"
+        }
+      }
+    ]
+  },
+  "status": {
+    "bootOptions": {
+      "allowNetboot": {
+        "toggledTrue": true
+      },
+      "jobs": {
+        "netboot-node-1-two": {
+          "uid": "9d3c8a1e-0000-4000-8000-000000000001",
+          "complete": true
+        },
+        "iso-mount-node-1-two-1": {
+          "uid": "9d3c8a1e-0000-4000-8000-000000000002"
+        }
+      }
+    },
+    "metadata": {
+      "workflow": {
+        "id": "01JTASKULIDWORKFLOW000000",
+        "state": "Running",
+        "startTime": "2025-12-06T05:48:20Z"
+      },
+      "task": {
+        "agentID": "00:11:22:33:44:55",
+        "id": "01JTASKULIDTASK00000000000",
+        "name": "install",
+        "state": "Running",
+        "startTime": "2025-12-06T05:50:00Z"
+      },
+      "action": {
+        "id": "01JTASKULIDACTION000000000",
+        "name": "reboot",
+        "state": "Running",
+        "startTime": "2025-12-06T05:51:00Z",
+        "message": "rebooting"
+      }
+    },
+    "globalTimeout": 3600,
+    "renderedTasks": [
+      {
+        "name": "prepare",
+        "taskMetadata": {
+          "id": "01JTASKULIDPREPARE00000000",
+          "agentID": "00:11:22:33:44:55",
+          "state": "Success"
+        },
+        "env": {
+          "A": "1"
+        },
+        "volumes": [
+          "/t:/t"
+        ],
+        "actions": [
+          {
+            "name": "wipe",
+            "image": "img/wipe",
+            "env": {
+              "B": "2"
+            },
+            "volumes": [
+              "/a:/a"
+            ],
+            "actionMetadata": {
+              "id": "01JACTIONWIPE0000000000000",
+              "state": "Success"
+            }
+          }
+        ]
+      },
+      {
+        "name": "install",
+        "taskMetadata": {
+          "id": "01JTASKULIDTASK00000000000",
+          "agentID": "00:11:22:33:44:55",
+          "state": "Running"
+        },
+        "actions": [
+          {
+            "name": "stream",
+            "image": "img/stream",
+            "command": "sh",
+            "args": [
+              "-c",
+              "x"
+            ],
+            "retries": 2,
+            "timeoutSeconds": 90,
+            "background": true,
+            "actionMetadata": {
+              "id": "01JACTIONSTREAM00000000000",
+              "state": "Success"
+            }
+          },
+          {
+            "name": "reboot",
+            "image": "img/reboot",
+            "actionMetadata": {
+              "id": "01JTASKULIDACTION000000000",
+              "state": "Running"
+            }
+          },
+          {
+            "name": "verify",
+            "image": "img/verify",
+            "actionMetadata": {
+              "id": "01JACTIONVERIFY0000000000"
+            }
+          }
+        ]
+      }
+    ],
+    "conditions": [
+      {
+        "type": "TemplateRenderedSuccess",
+        "status": "True",
+        "reason": "Complete",
+        "time": "2025-12-06T05:48:20Z"
+      },
+      {
+        "type": "AllowNetbootTrue",
+        "status": "True",
+        "reason": "Complete",
+        "time": "2025-12-06T05:48:30Z"
+      }
+    ],
+    "globalExecutionStop": "2025-12-06T06:48:20Z"
+  }
+}

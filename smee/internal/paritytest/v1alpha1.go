@@ -298,8 +298,9 @@ func transform(i v1alpha1.Interface, m *v1alpha1.HardwareMetadata) (*dhcp.DHCP, 
 }
 
 // V1Alpha2LeaseDefault is the DHCPv4 lease time v1alpha2 gives an interface
-// that sets none (the CRD default of dhcp.ipv4.leaseTimeSeconds).
-const V1Alpha2LeaseDefault uint32 = 86400
+// that sets none: the 7 days upstream documents for an unset
+// dhcp.ipv4.leaseTimeSeconds. (The fork's CRD default was 86400 seconds.)
+const V1Alpha2LeaseDefault uint32 = 604800
 
 // ApplyLeaseDefaults updates d, from the v1alpha1 conversion above, to what Smee
 // serves now. Hardware created through v1alpha1 whose interface sets no

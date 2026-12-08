@@ -11,7 +11,11 @@ func TestActionRetries(t *testing.T) {
 		t.Errorf("an Action without retries sends none, got %d", *got)
 	}
 
-	if got := actionRetries(tinkerbell.Action{Retries: 3}); got == nil || *got != 3 {
+	if got := actionRetries(tinkerbell.Action{Retries: toPtr(int32(3))}); got == nil || *got != 3 {
 		t.Errorf("an Action with 3 retries must send 3, got %v", got)
+	}
+
+	if got := actionRetries(tinkerbell.Action{Retries: toPtr(int32(0))}); got != nil {
+		t.Errorf("an Action with no retries sends none, got %d", *got)
 	}
 }

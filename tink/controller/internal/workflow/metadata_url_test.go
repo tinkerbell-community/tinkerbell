@@ -34,25 +34,20 @@ func TestReconcileMetadataURL(t *testing.T) {
 		opts        []Option
 		hardwareMap map[string]string
 		wantConfig  string
-		// wantRewritten says whether the Workflow is rewritten onto the Template's Tasks, which see
-		// .metadata_url too.
-		wantRewritten bool
 	}{
 		{
-			name:          "configured URL is available to templates",
-			opts:          []Option{WithMetadataURL("http://192.0.2.10:7080")},
-			wantConfig:    "http://192.0.2.10:7080/2009-04-04/user-data",
-			wantRewritten: true,
+			name:       "configured URL is available to templates",
+			opts:       []Option{WithMetadataURL("http://192.0.2.10:7080")},
+			wantConfig: "http://192.0.2.10:7080/2009-04-04/user-data",
 		},
 		{
-			// A Task's .metadata_url is always the configured one, so this Workflow is not rewritten.
 			name:        "hardwareMap entry overrides the configured URL",
 			opts:        []Option{WithMetadataURL("http://192.0.2.10:7080")},
 			hardwareMap: map[string]string{"metadata_url": "http://198.51.100.7:7080"},
 			wantConfig:  "http://198.51.100.7:7080/2009-04-04/user-data",
 		},
 		{
-			// Its Tasks do not render either, so it is not rewritten, and compatibility mode reports why.
+			// The render fails, and the Workflow says why.
 			name: "unset URL fails the render instead of producing an empty URL",
 		},
 	}
@@ -88,27 +83,23 @@ func TestReconcileMetadataURL(t *testing.T) {
 			r.nowFunc = TestTime.Now
 
 			key := types.NamespacedName{Name: "talos", Namespace: "default"}
-			// The first reconcile rewrites a Workflow onto Tasks, the next renders them.
 			_, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
-			if err == nil {
-				_, err = r.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
-			}
 
 			stored := &v1alpha2.Workflow{}
 			if gerr := r.client.Get(context.Background(), key, stored); gerr != nil {
 				t.Fatalf("getting workflow: %v", gerr)
 			}
-			if rewritten := !engine.Compat(stored); rewritten != tt.wantRewritten {
-				t.Fatalf("rewritten onto Tasks = %v, want %v", rewritten, tt.wantRewritten)
+			if !engine.Compat(stored) {
+				t.Fatal("a Workflow created through v1alpha1 runs in compatibility mode")
 			}
-			got := v1Workflow(t, stored)
 
 			if tt.wantConfig == "" {
+				c := condition(stored, v1alpha2.TemplateRenderedSuccess)
 				if err == nil || !strings.Contains(err.Error(), "metadata_url") {
 					t.Fatalf("Reconcile error = %v, want a render error naming metadata_url", err)
 				}
-				if got.Status.TemplateRendering != v1alpha1.TemplateRenderingFailed {
-					t.Fatalf("TemplateRendering = %q, want %q", got.Status.TemplateRendering, v1alpha1.TemplateRenderingFailed)
+				if c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "metadata_url") {
+					t.Fatalf("TemplateRenderedSuccess = %+v, want False naming metadata_url", c)
 				}
 				return
 			}
@@ -116,10 +107,10 @@ func TestReconcileMetadataURL(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Reconcile: %v", err)
 			}
-			if len(got.Status.Tasks) != 1 || len(got.Status.Tasks[0].Actions) != 1 {
-				t.Fatalf("rendered tasks = %+v, want one task with one action", got.Status.Tasks)
+			if len(stored.Status.Tasks) != 1 || len(stored.Status.Tasks[0].Actions) != 1 {
+				t.Fatalf("rendered tasks = %+v, want one task with one action", stored.Status.Tasks)
 			}
-			if cfg := got.Status.Tasks[0].Actions[0].Environment["TALOS_CONFIG"]; cfg != tt.wantConfig {
+			if cfg := stored.Status.Tasks[0].Actions[0].Env["TALOS_CONFIG"]; cfg != tt.wantConfig {
 				t.Fatalf("TALOS_CONFIG = %q, want %q", cfg, tt.wantConfig)
 			}
 		})

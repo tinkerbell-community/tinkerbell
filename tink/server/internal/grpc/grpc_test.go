@@ -370,7 +370,8 @@ func TestGetAction(t *testing.T) {
 			},
 			wantErr: nil,
 		},
-		"nil currentState with non-pending first action": {
+		// The Workflow has no current pointer: the Action to serve is the first that has not succeeded.
+		"first Action succeeded, no current state": {
 			request: &proto.ActionRequest{
 				AgentId: toPtr("machine-mac-1"),
 			},
@@ -408,7 +409,17 @@ func TestGetAction(t *testing.T) {
 					},
 				},
 			},
-			wantErr: status.Errorf(codes.FailedPrecondition, "no current state available"),
+			want: &proto.ActionResponse{
+				WorkflowId:  toPtr("default/machine1"),
+				AgentId:     toPtr("machine-mac-1"),
+				TaskId:      toPtr("provision"),
+				ActionId:    toPtr("kexec"),
+				Name:        toPtr("kexec"),
+				Image:       toPtr("quay.io/tinkerbell-actions/kexec:v1.0.0"),
+				Timeout:     toPtr(int64(5)),
+				Environment: []string{},
+				Pid:         new(string),
+			},
 		},
 		"re-serve pending non-first Action after server restart": {
 			request: &proto.ActionRequest{
@@ -533,9 +544,15 @@ type mockBackendReadWriter struct {
 	updateOpts      data.UpdateOptions // captures the options passed to UpdateHardware
 
 	appliedInBand *inventory.Attributes // captures the attrs passed to ApplyHardwareInBandAttributes
+	// schemaStale makes StorageSchemaCurrent report the shape migration has not completed.
+	schemaStale bool
 
 	readHardwareCalls int // counts calls to ReadHardware, to catch redundant re-reads
 	hardwareFilter    data.HardwareFilter
+}
+
+func (m *mockBackendReadWriter) StorageSchemaCurrent(context.Context) (bool, error) {
+	return !m.schemaStale, nil
 }
 
 func (m *mockBackendReadWriter) ReadWorkflow(_ context.Context, _ string, _ string) (*v1alpha2.Workflow, error) {
@@ -1018,6 +1035,7 @@ func TestReportActionStatus(t *testing.T) {
 					Namespace: "default",
 				},
 				Status: tinkerbell.WorkflowStatus{
+					State: tinkerbell.WorkflowStateRunning,
 					Tasks: []tinkerbell.Task{
 						{
 							ID: "task1",
@@ -1053,6 +1071,7 @@ func TestReportActionStatus(t *testing.T) {
 					Namespace: "default",
 				},
 				Status: tinkerbell.WorkflowStatus{
+					State: tinkerbell.WorkflowStateRunning,
 					Tasks: []tinkerbell.Task{
 						{
 							ID: "task1",

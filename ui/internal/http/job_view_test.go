@@ -61,7 +61,7 @@ func TestBMCJobRowV1Alpha1Parity(t *testing.T) {
 			if row.Status != status || row.CompletedAt != completedAt {
 				t.Errorf("status = %q, completed = %q; want %q, %q", row.Status, row.CompletedAt, status, completedAt)
 			}
-			if row.Operations != "power off" {
+			if row.Operations != "power Off" {
 				t.Errorf("Operations = %q, want the v1alpha1 task as an operation", row.Operations)
 			}
 		})
@@ -69,20 +69,21 @@ func TestBMCJobRowV1Alpha1Parity(t *testing.T) {
 }
 
 func newHardwareJob() *bmcv1alpha2.Job {
-	on := bmcv1alpha2.PowerActionOn
-	off := bmcv1alpha2.PowerActionHardOff
+	on := bmcv1alpha2.PowerOperationOn
+	off := bmcv1alpha2.PowerOperationOff
 	httpBoot := true
+	timeout := int64(60)
 	url := "http://boot.example/ipxe.efi"
 	return &bmcv1alpha2.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "provision", Namespace: "default", CreationTimestamp: metav1.Now()},
 		Spec: bmcv1alpha2.JobSpec{
-			HardwareRef: &bmcv1alpha2.SimpleReference{Name: "hw-v2", Namespace: "default"},
-			Operations: []bmcv1alpha2.Operations{
-				{PowerAction: &off, TimeoutSeconds: 60},
-				{BootDevice: &bmcv1alpha2.BootDeviceConfig{Name: bmcv1alpha2.BootDevicePXE, EFIBoot: true}},
-				{NetworkBootConfig: &bmcv1alpha2.NetworkBootConfig{HTTPBootEnabled: &httpBoot, HTTPBootURL: &url}},
-				{VirtualMediaAction: &bmcv1alpha2.VirtualMediaAction{Kind: bmcv1alpha2.VirtualMediaCD}},
-				{PowerAction: &on},
+			HardwareRef: &bmcv1alpha2.SimpleReference{Name: "hw-v2"},
+			Operations: []bmcv1alpha2.Operation{
+				{Power: &off, TimeoutSeconds: &timeout},
+				{BootDevice: &bmcv1alpha2.BootDeviceOperation{Name: bmcv1alpha2.BootDevicePXE, Mode: bmcv1alpha2.BootDeviceModeUEFI}},
+				{NetworkBootConfig: &bmcv1alpha2.NetworkBootConfigOperation{HTTP: &bmcv1alpha2.HTTPBootConfig{Enabled: &httpBoot, URL: &url}}},
+				{VirtualMedia: &bmcv1alpha2.VirtualMediaOperation{Kind: bmcv1alpha2.VirtualMediaCD, State: bmcv1alpha2.VirtualMediaStateEjected}},
+				{Power: &on},
 			},
 		},
 		Status: bmcv1alpha2.JobStatus{
@@ -98,7 +99,7 @@ func TestBMCJobV1Alpha2(t *testing.T) {
 	if row.TargetKind != targetHardware || row.TargetPath != "/hardware/default/hw-v2" || row.Status != statusRunning {
 		t.Errorf("row = %+v", row)
 	}
-	if want := "power off, boot device pxe (EFI), network boot HTTP boot on, HTTP boot URL http://boot.example/ipxe.efi, virtual media CD: eject, power on"; row.Operations != want {
+	if want := "power Off, boot device PXE (Once, UEFI), network boot HTTP boot on, HTTP boot URL http://boot.example/ipxe.efi, virtual media CD Ejected, power On"; row.Operations != want {
 		t.Errorf("Operations = %q\nwant %q", row.Operations, want)
 	}
 
@@ -106,7 +107,7 @@ func TestBMCJobV1Alpha2(t *testing.T) {
 	if d.Progress != "2 of 5" || len(d.Operations) != 5 {
 		t.Fatalf("progress = %q, operations = %+v", d.Progress, d.Operations)
 	}
-	if op := d.Operations[0]; op.Kind != "Power" || op.Details != "off" || op.Timeout != "60s" || !op.Done {
+	if op := d.Operations[0]; op.Kind != "Power" || op.Details != "Off" || op.Timeout != "60s" || !op.Done {
 		t.Errorf("first operation = %+v", op)
 	}
 	if d.Operations[2].Done {
@@ -120,15 +121,17 @@ func TestBMCJobV1Alpha2(t *testing.T) {
 }
 
 func TestDescribeSecureBootOperation(t *testing.T) {
-	enable, allow := true, false
-	ops := []bmcv1alpha2.Operations{
-		{SecureBoot: &bmcv1alpha2.SecureBootAction{Enable: &enable}},
-		{SecureBoot: &bmcv1alpha2.SecureBootAction{AllowCustomKeys: &allow, ResetKeys: &bmcv1alpha2.SecureBootResetKeysAction{ResetType: "ResetAllKeysToDefault"}}},
+	enable := true
+	ops := []bmcv1alpha2.Operation{
+		{SecureBoot: &bmcv1alpha2.SecureBootOperation{Enabled: &enable}},
+		{SecureBoot: &bmcv1alpha2.SecureBootOperation{Policy: bmcv1alpha2.SecureBootPolicyCustom}},
+		{SecureBoot: &bmcv1alpha2.SecureBootOperation{ResetKeys: &bmcv1alpha2.SecureBootResetKeys{ResetType: "ResetAllKeysToDefault"}}},
+		{SecureBoot: &bmcv1alpha2.SecureBootOperation{ResetKeys: &bmcv1alpha2.SecureBootResetKeys{Database: "db", ResetType: "DeleteAllKeys"}}},
 	}
 	if kind, details := describeOperation(ops[0]); kind != "Secure Boot" || details != "on" {
 		t.Errorf("describeOperation = %q, %q", kind, details)
 	}
-	if want := "secure boot on, secure boot custom keys off, reset keys ResetAllKeysToDefault"; operationsSummary(ops) != want {
+	if want := "secure boot on, secure boot policy Custom, secure boot reset keys ResetAllKeysToDefault, secure boot reset db keys DeleteAllKeys"; operationsSummary(ops) != want {
 		t.Errorf("operationsSummary = %q, want %q", operationsSummary(ops), want)
 	}
 }

@@ -21,14 +21,14 @@ func TestV1Alpha2DualStack(t *testing.T) {
 		return &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{NetworkInterfaces: v1alpha2.NetworkInterfaces{
 			v1alpha2.MAC(mac.String()): {
 				IPAM: &v1alpha2.IPAM{
-					IPv4: &v1alpha2.IP{
+					IPv4: &v1alpha2.IPConfig{
 						Address:          "192.168.2.10",
-						Prefix:           "24",
+						Prefix:           24,
 						Gateway:          "192.168.2.1",
 						Nameservers:      []v1alpha2.Nameserver{"192.168.2.53", "2001:db8::99"},
 						DomainSearchList: []string{"four.example.com", "example.com"},
 					},
-					IPv6: &v1alpha2.IP{Address: "2001:db8::10", Nameservers: []v1alpha2.Nameserver{"2001:db8::53"}},
+					IPv6: &v1alpha2.IPConfig{Address: "2001:db8::10", Nameservers: []v1alpha2.Nameserver{"2001:db8::53"}},
 				},
 				DHCP: dhcp,
 			},
@@ -39,13 +39,14 @@ func TestV1Alpha2DualStack(t *testing.T) {
 		wantDisabled bool
 		wantLease    time.Duration
 	}{
-		"IPv4 address and settings": {wantLease: 24 * time.Hour},
+		// An interface without dhcp.ipv4.leaseTimeSeconds gets upstream's 7 days (the fork's CRD default was 24 hours).
+		"IPv4 address and settings": {wantLease: 7 * 24 * time.Hour},
 		"IPv4 lease time": {
-			dhcp:      &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{LeaseTimeSeconds: ptrTo[int64](600)}, IPv6: &v1alpha2.DHCPv6{ValidLifetime: ptrTo[int64](7200)}},
+			dhcp:      &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{LeaseTimeSeconds: ptrTo[int64](600)}, IPv6: &v1alpha2.DHCPv6{ValidLifetimeSeconds: ptrTo[int64](7200)}},
 			wantLease: 10 * time.Minute,
 		},
-		"DHCPv6 disabled": {dhcp: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{Disabled: true}}, wantLease: 24 * time.Hour},
-		"DHCPv4 disabled": {dhcp: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{Disabled: true}}, wantDisabled: true},
+		"DHCPv6 disabled": {dhcp: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{Disabled: ptrTo(true)}}, wantLease: 7 * 24 * time.Hour},
+		"DHCPv4 disabled": {dhcp: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{Disabled: ptrTo(true)}}, wantDisabled: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

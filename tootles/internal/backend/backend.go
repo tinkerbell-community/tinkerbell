@@ -271,17 +271,11 @@ func toEC2Instance(hw v1alpha1.Hardware) data.Ec2Instance {
 // v1alpha2 serves these empty: public-ipv4 (v1alpha2 addresses are neither public nor private),
 // plan and facility, tags, iqn, and operating-system.
 func addInterfaceMetadata(i *data.Ec2Instance, hw *v1alpha2.Hardware, ip string) {
-	ipam, matched := interfaceWithAddress(hw, ip)
+	ipam, _ := interfaceWithAddress(hw, ip)
 	if ipam == nil {
 		return
 	}
-	hostname := ""
-	for _, addr := range []*v1alpha2.IP{matched, ipam.IPv4, ipam.IPv6} {
-		if addr != nil && addr.Hostname != nil && *addr.Hostname != "" {
-			hostname = *addr.Hostname
-			break
-		}
-	}
+	hostname := deref(ipam.Hostname)
 	i.Metadata.Hostname, i.Metadata.LocalHostname = hostname, hostname
 	if ipam.IPv4 != nil {
 		i.Metadata.LocalIPv4 = ipam.IPv4.Address
@@ -294,7 +288,7 @@ func addInterfaceMetadata(i *data.Ec2Instance, hw *v1alpha2.Hardware, ip string)
 // interfaceWithAddress returns the IPAM of the network interface of hw with the address ip, and
 // that address. When no interface has it, it returns the IPAM of the only interface with IPAM,
 // if there is exactly one, and no matched address.
-func interfaceWithAddress(hw *v1alpha2.Hardware, ip string) (*v1alpha2.IPAM, *v1alpha2.IP) {
+func interfaceWithAddress(hw *v1alpha2.Hardware, ip string) (*v1alpha2.IPAM, *v1alpha2.IPConfig) {
 	want, _ := netip.ParseAddr(ip)
 	var withIPAM []*v1alpha2.IPAM
 	for _, mac := range slices.Sorted(maps.Keys(hw.Spec.NetworkInterfaces)) {
@@ -306,7 +300,7 @@ func interfaceWithAddress(hw *v1alpha2.Hardware, ip string) (*v1alpha2.IPAM, *v1
 		if !want.IsValid() {
 			continue
 		}
-		for _, addr := range []*v1alpha2.IP{ipam.IPv4, ipam.IPv6} {
+		for _, addr := range []*v1alpha2.IPConfig{ipam.IPv4, ipam.IPv6} {
 			if addr == nil {
 				continue
 			}
@@ -342,10 +336,10 @@ func noCloudInstance(hw *v1alpha2.Hardware, ip string) (nocloud.Instance, error)
 	var i nocloud.Instance
 	i.NetworkConfig, i.NetworkConfigErr = noCloudNetworkConfig(hw, ip)
 	if inst := hw.Spec.Instance; inst != nil {
-		i.UserData = deref(inst.Userdata)
-		i.VendorData = deref(inst.Vendordata)
-		if inst.Metadata != nil {
-			i.MetaData = *inst.Metadata
+		i.UserData = deref(inst.UserData)
+		i.VendorData = deref(inst.VendorData)
+		if inst.MetaData != nil {
+			i.MetaData = *inst.MetaData
 			return i, nil
 		}
 	}
@@ -380,22 +374,12 @@ func noCloudInstance(hw *v1alpha2.Hardware, ip string) (nocloud.Instance, error)
 // that interface has none or none has the address, of the first interface in MAC order with one;
 // else the Hardware's name when it is a valid hostname, else nothing.
 func fallbackHostname(hw *v1alpha2.Hardware, ip string) string {
-	if ipam, matched := interfaceWithAddress(hw, ip); ipam != nil && matched != nil {
-		for _, addr := range []*v1alpha2.IP{matched, ipam.IPv4, ipam.IPv6} {
-			if addr != nil && addr.Hostname != nil && *addr.Hostname != "" {
-				return *addr.Hostname
-			}
-		}
+	if ipam, matched := interfaceWithAddress(hw, ip); ipam != nil && matched != nil && deref(ipam.Hostname) != "" {
+		return *ipam.Hostname
 	}
 	for _, mac := range slices.Sorted(maps.Keys(hw.Spec.NetworkInterfaces)) {
-		ipam := hw.Spec.NetworkInterfaces[mac].IPAM
-		if ipam == nil {
-			continue
-		}
-		for _, addr := range []*v1alpha2.IP{ipam.IPv4, ipam.IPv6} {
-			if addr != nil && addr.Hostname != nil && *addr.Hostname != "" {
-				return *addr.Hostname
-			}
+		if ipam := hw.Spec.NetworkInterfaces[mac].IPAM; ipam != nil && deref(ipam.Hostname) != "" {
+			return *ipam.Hostname
 		}
 	}
 	if isHostname(hw.Name) {

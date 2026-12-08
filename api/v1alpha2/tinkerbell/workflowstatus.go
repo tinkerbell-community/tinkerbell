@@ -1,112 +1,124 @@
 package tinkerbell
 
 import (
-	"encoding/json"
-	"fmt"
-	"strings"
-
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
 // WorkflowStatus defines the observed state of a Workflow.
 type WorkflowStatus struct {
-	// BootOptions holds the state of any boot options.
-	BootOptions BootOptionsStatus `json:"bootOptions,omitempty"`
-
-	// Metadata tracks where the Workflow is in its execution.
-	// It holds the current state of the Workflow as a whole,
-	// the current Task, and the current Action.
-	Metadata WorkflowMetadata `json:"metadata,omitempty"`
-
-	// GlobalTimeout represents the max execution duration time.
-	GlobalTimeout int64 `json:"globalTimeout,omitempty"`
-
-	// GlobalExecutionStop represents the time when the Workflow should stop executing.
-	// After this time, if the Workflow has not completed it will be marked as timed out.
-	GlobalExecutionStop *metav1.Time `json:"globalExecutionStop,omitempty"`
-
-	// RenderedTasks are the Tasks to be run by this Workflow.
-	RenderedTasks []TaskWithMetadata `json:"renderedTasks,omitempty"`
-
-	// Conditions are the latest available observations of an object's current state.
-	//
+	// StartTime is when the Workflow first acted, by running a Workflow Task's boot operations or by
+	// an Agent picking up a Task. The Workflow's timeout counts from it.
 	// +optional
-	// +patchMergeKey=type
-	// +patchStrategy=merge
-	// +listType=atomic
-	Conditions []WorkflowCondition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
-}
-
-// TaskWithMetadata is a copy of TaskSpec with the addition of the ActionWithMetadata.
-// Users don't need Metadata in the CRD Spec so we don't include it but we need
-// it in the CRD Status.
-type TaskWithMetadata struct {
-	// Actions that the Task runs.
-	Actions []ActionWithMetadata `json:"actions"`
-
-	// Env variables here are added to all Actions in the Task.
-	// +optional
-	Env map[string]string `json:"env,omitempty"`
-
-	// Name is a human readable name for the Task.
-	Name string `json:"name"`
-
-	// Volumes defined here are added to all Actions in the Task.
-	// +optional
-	Volumes []Volume `json:"volumes,omitempty"`
-
-	Metadata Metadata `json:"taskMetadata,omitempty"`
-}
-
-// ActionWithMetadata
-type ActionWithMetadata struct {
-	Action `json:",inline"`
-
-	Metadata Metadata `json:"actionMetadata,omitempty"`
-}
-
-// BootOptionsStatus holds the state of any boot options.
-type BootOptionsStatus struct {
-	// AllowNetboot holds the state of the controller's interactions with the netboot disabled field in a Hardware object.
-	AllowNetboot AllowNetbootStatus `json:"allowNetboot,omitempty"`
-
-	// Jobs holds the state of any job.bmc.tinkerbell.org objects created.
-	Jobs map[string]JobStatus `json:"jobs,omitempty"`
-}
-
-type AllowNetbootStatus struct {
-	ToggledTrue  bool `json:"toggledTrue,omitempty"`
-	ToggledFalse bool `json:"toggledFalse,omitempty"`
-}
-
-// WorkflowMetadata tracks the execution progress at each level: Workflow, Task, and Action.
-type WorkflowMetadata struct {
-	Workflow Metadata `json:"workflow,omitempty"`
-	Task     Metadata `json:"task,omitempty"`
-	Action   Metadata `json:"action,omitempty"`
-}
-
-// Metadata tracks the state and timing of a single execution unit (Workflow, Task, or Action).
-type Metadata struct {
-	AgentID string `json:"agentID,omitempty"`
-
-	ID types.UID `json:"id,omitempty"`
-
-	Name string `json:"name,omitempty"`
-
-	Hardware string `json:"hardware,omitempty"`
-
-	State State `json:"state,omitempty"`
-
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 
+	// Conditions are the latest observations of the Workflow's state. The Succeeded condition
+	// summarizes it: Unknown while the Workflow is active, then True or False.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +patchStrategy=merge
+	// +patchMergeKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+
+	// Tasks are the observed states of the Workflow's Workflow Tasks.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	Tasks []WorkflowTaskStatus `json:"tasks,omitempty"`
+}
+
+// WorkflowTaskStatus is the observed state of a Workflow Task.
+type WorkflowTaskStatus struct {
+	// Name is the name of the Workflow Task in spec.tasks.
+	// +required
+	Name string `json:"name"`
+
+	// ID uniquely identifies the Workflow Task across all Workflows.
+	// +optional
+	ID types.UID `json:"id,omitempty"`
+
+	// State is where the Workflow Task is in its run.
+	// +optional
+	State WorkflowTaskState `json:"state,omitempty"`
+
+	// Reason is a CamelCase word for why the Workflow Task is in its State, such as TimedOut.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+
+	// Message is a human readable explanation of the Workflow Task's State.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// AgentID is the ID of the Agent that runs the Workflow Task's Task.
+	// +optional
+	AgentID string `json:"agentID,omitempty"`
+
+	// StartTime is when the Workflow Task started. Its timeout counts from it.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// EndTime is when the Workflow Task finished.
+	// +optional
 	EndTime *metav1.Time `json:"endTime,omitempty"`
 
-	ExecutionDuration string `json:"executionDuration,omitempty"`
+	// Boot is the observed state of the Workflow Task's boot operations.
+	// +optional
+	Boot *BootStatus `json:"boot,omitempty"`
 
-	// Message is a human readable description of the most recent state, such as why an Action failed.
+	// Actions are the Actions of the Task after rendering, with the env and volumes of the Task,
+	// the Workflow and the Workflow Task merged in, and their observed states.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Actions []ActionStatus `json:"actions,omitempty"`
+}
+
+// ActionStatus is a rendered Action and its observed state.
+type ActionStatus struct {
+	Action `json:",inline"`
+
+	// ID uniquely identifies the Action across all Workflows.
+	// +optional
+	ID types.UID `json:"id,omitempty"`
+
+	// State is where the Action is in its run.
+	// +optional
+	State ActionState `json:"state,omitempty"`
+
+	// Reason is a CamelCase word for why the Action is in its State, such as TimedOut.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+
+	// Message is a human readable explanation of the Action's State.
+	// +optional
 	Message string `json:"message,omitempty"`
+
+	// StartTime is when the Action started. Its timeout counts from it.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// EndTime is when the Action finished.
+	// +optional
+	EndTime *metav1.Time `json:"endTime,omitempty"`
+}
+
+// BootStatus is the observed state of a Workflow Task's boot operations.
+type BootStatus struct {
+	// NetbootEnabledTime is when the Workflow enabled netboot on the Hardware, under the
+	// EnabledDuringTask netboot policy.
+	// +optional
+	NetbootEnabledTime *metav1.Time `json:"netbootEnabledTime,omitempty"`
+
+	// NetbootDisabledTime is when the Workflow disabled netboot on the Hardware again, after the
+	// Task succeeded.
+	// +optional
+	NetbootDisabledTime *metav1.Time `json:"netbootDisabledTime,omitempty"`
+
+	// Jobs are the job.bmc.tinkerbell.org objects the Workflow created to boot the Hardware, by name.
+	// +optional
+	Jobs map[string]JobStatus `json:"jobs,omitempty"`
 }
 
 // JobStatus holds the state of a specific job.bmc.tinkerbell.org object created.
@@ -126,203 +138,109 @@ type JobStatus struct {
 	ExistingJobDeleted bool `json:"existingJobDeleted,omitempty"`
 }
 
-// WorkflowCondition describes the current state of a Workflow condition.
-type WorkflowCondition struct {
-	// Type of condition.
-	Type ConditionType `json:"type" protobuf:"bytes,1,opt,name=type,casttype=ConditionType"`
-	// Status of the condition, one of True, False, Unknown.
-	Status metav1.ConditionStatus `json:"status" protobuf:"bytes,2,opt,name=status,casttype=k8s.io/api/core/v1.ConditionStatus"`
-	// Reason is a (brief) reason for the condition's last transition.
-	// +optional
-	Reason string `json:"reason,omitempty" protobuf:"bytes,5,opt,name=reason"`
-	// Message is a human readable message indicating details about last transition.
-	// +optional
-	Message string `json:"message,omitempty" protobuf:"bytes,6,opt,name=message"`
-	// Time when the condition was created.
-	// +optional
-	Time *metav1.Time `json:"time,omitempty" protobuf:"bytes,7,opt,name=time"`
-}
-
-// HasCondition checks if the condition of type ct is present with status cs.
-func (w *WorkflowStatus) HasCondition(ct ConditionType, cs metav1.ConditionStatus) bool {
-	for _, c := range w.Conditions {
-		if c.Type == ct {
-			return c.Status == cs
-		}
-	}
-
-	return false
-}
-
-// SetCondition updates conditions. If the condition already exists, it updates it.
-// If the condition doesn't exist then it appends the new one (wc).
-func (w *WorkflowStatus) SetCondition(wc WorkflowCondition) {
-	index := -1
-	for i, c := range w.Conditions {
-		if c.Type == wc.Type {
-			index = i
-			break
-		}
-	}
-	if index != -1 {
-		w.Conditions[index] = wc
-		return
-	}
-
-	w.Conditions = append(w.Conditions, wc)
-}
-
-// SetConditionIfDifferent updates the status with a condition, if:
-//
-// 1. the condition does not exist
-//
-// 2. the condition exists but any field except the .Time field is different
-//
-// This is needed so as to not overwhelm the kubernetes event system if failures grow.
-// This limits the number of updates to the status so that we don't continually
-// update the status with the same information and cause unnecessary Kubernetes events.
-func (w *WorkflowStatus) SetConditionIfDifferent(wc WorkflowCondition) {
-	index := -1
-	for i, c := range w.Conditions {
-		if c.Type == wc.Type {
-			index = i
-			break
-		}
-	}
-	if index != -1 {
-		if w.Conditions[index].Status == wc.Status && w.Conditions[index].Reason == wc.Reason && w.Conditions[index].Message == wc.Message {
-			return
-		}
-		w.Conditions[index] = wc
-		return
-	}
-
-	w.Conditions = append(w.Conditions, wc)
-}
+// WorkflowTaskState is where a Workflow Task is in its run.
+// +kubebuilder:validation:Enum=Pending;Preparing;WaitingForAgent;Running;Finishing;Succeeded;Failed
+type WorkflowTaskState string
 
 const (
-	BootJobFailed        ConditionType = "BootJobFailed"
-	BootJobComplete      ConditionType = "BootJobComplete"
-	BootJobRunning       ConditionType = "BootJobRunning"
-	BootJobSetupFailed   ConditionType = "BootJobSetupFailed"
-	BootJobSetupComplete ConditionType = "BootJobSetupComplete"
+	// WorkflowTaskStatePending means the Workflow Task hasn't started; it waits for the Workflow Tasks before it.
+	WorkflowTaskStatePending WorkflowTaskState = "Pending"
 
-	ToggleNetbootTrue  ConditionType = "AllowNetbootTrue"
-	ToggleNetbootFalse ConditionType = "AllowNetbootFalse"
+	// WorkflowTaskStatePreparing means the boot operations that run before the Task are running.
+	WorkflowTaskStatePreparing WorkflowTaskState = "Preparing"
 
-	TemplateRenderedSuccess ConditionType = "TemplateRenderedSuccess"
+	// WorkflowTaskStateWaitingForAgent means the Hardware is booted and no Agent has picked up the
+	// Task yet.
+	WorkflowTaskStateWaitingForAgent WorkflowTaskState = "WaitingForAgent"
 
-	DisabledCondition ConditionType = "Disabled"
+	// WorkflowTaskStateRunning means an Agent is running the Task's Actions.
+	WorkflowTaskStateRunning WorkflowTaskState = "Running"
 
-	// Queued is True while the Workflow waits, before it touches anything, for an older
-	// Workflow that targets the same Hardware to finish. Its message names that Workflow.
-	Queued ConditionType = "Queued"
-	// QueuedReasonWaitingForWorkflow is the Reason of the Queued condition.
+	// WorkflowTaskStateFinishing means the boot operations that run after the Task are running.
+	WorkflowTaskStateFinishing WorkflowTaskState = "Finishing"
+
+	// WorkflowTaskStateSucceeded means the Workflow Task finished successfully.
+	WorkflowTaskStateSucceeded WorkflowTaskState = "Succeeded"
+
+	// WorkflowTaskStateFailed means the Workflow Task failed. Its Reason says why.
+	WorkflowTaskStateFailed WorkflowTaskState = "Failed"
+)
+
+// ActionState is where an Action is in its run.
+// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed
+type ActionState string
+
+const (
+	// ActionStatePending means the Action hasn't started.
+	ActionStatePending ActionState = "Pending"
+
+	// ActionStateRunning means an Agent is running the Action.
+	ActionStateRunning ActionState = "Running"
+
+	// ActionStateSucceeded means the Action finished successfully.
+	ActionStateSucceeded ActionState = "Succeeded"
+
+	// ActionStateFailed means the Action failed. Its Reason says why.
+	ActionStateFailed ActionState = "Failed"
+)
+
+// Condition types of a Workflow.
+const (
+	// WorkflowConditionSucceeded summarizes the Workflow: Unknown while it is active, True when
+	// all of its Workflow Tasks succeeded, and False when one failed.
+	WorkflowConditionSucceeded = "Succeeded"
+
+	// WorkflowConditionDisabled is True while the tinkerbell.org/disabled annotation keeps the
+	// Workflow from starting.
+	WorkflowConditionDisabled = "Disabled"
+
+	// Fork: TemplateRenderedSuccess is False, with the error as its message, while a Workflow Task
+	// cannot render: a Task, Hardware or reference it needs is missing or its template fails. The
+	// Task stays Pending and rendering is retried; the failure becomes final only when the Workflow
+	// times out (decision D11). CAPT reads this condition.
+	TemplateRenderedSuccess = "TemplateRenderedSuccess"
+
+	// Fork: Queued is True while the Workflow waits, before it touches anything, for an older
+	// Workflow that targets the same Hardware to finish (decisions D21, D22). Its message names
+	// that Workflow. It is False, with the reason QueuedReasonStarted, once the Workflow no longer
+	// waits, and absent on a Workflow that never queued.
+	Queued = "Queued"
+)
+
+// Fork: reasons of the Queued condition (decision D21).
+const (
+	// QueuedReasonWaitingForWorkflow is the reason of the Queued condition while the Workflow waits
+	// for an older Workflow of the same Hardware.
 	QueuedReasonWaitingForWorkflow = "WaitingForWorkflow"
-	// QueuedReasonStarted is the Reason of the Queued condition once the Workflow no longer waits.
+
+	// QueuedReasonStarted is the reason of the Queued condition once the Workflow no longer waits.
 	QueuedReasonStarted = "Started"
-
-	BootModeNetboot    BootMode = "netboot"
-	BootModeIsoboot    BootMode = "isoboot"
-	BootModeCustomboot BootMode = "customboot"
 )
 
-// State is the execution state of a Workflow, Task or Action. It is stored by
-// name ("Pending", "Running", ...), so it reads well in kubectl and the API.
-// Workflows written by Tinkerbell v0.27 stored the number; those still decode.
-// +kubebuilder:validation:Type=string
-// +kubebuilder:validation:Enum=Preparing;Pending;Running;Post;Success;Failed;Timeout
-type State int
-
-type (
-	ConditionType string
-	BootMode      string
-)
-
+// Reasons of a Workflow's conditions, and of a Workflow Task's or an Action's State.
 const (
-	StatePreparing State = iota + 1
-	StatePending
-	StateRunning
-	StatePost
-	StateSuccess
-	StateFailed
-	StateTimeout
+	// ReasonPending means the Workflow hasn't started.
+	ReasonPending = "Pending"
 
-	ActionStatePending = StatePending
-	ActionStateRunning = StateRunning
-	ActionStateSuccess = StateSuccess
-	ActionStateFailed  = StateFailed
-	ActionStateTimeout = StateTimeout
+	// ReasonRunning means the Workflow is running.
+	ReasonRunning = "Running"
 
-	TaskStatePreparing = StatePreparing
-	TaskStatePending   = StatePending
-	TaskStateRunning   = StateRunning
-	TaskStatePost      = StatePost
-	TaskStateSuccess   = StateSuccess
-	TaskStateFailed    = StateFailed
-	TaskStateTimeout   = StateTimeout
+	// ReasonSucceeded means the Workflow finished successfully.
+	ReasonSucceeded = "Succeeded"
 
-	WorkflowStatePending = StatePending
-	WorkflowStateRunning = StateRunning
-	WorkflowStateSuccess = StateSuccess
-	WorkflowStateFailed  = StateFailed
-	WorkflowStateTimeout = StateTimeout
+	// ReasonDisabled means the tinkerbell.org/disabled annotation keeps the Workflow from starting.
+	ReasonDisabled = "Disabled"
+
+	// ReasonTimedOut means the Workflow, Workflow Task or Action ran longer than its timeoutSeconds.
+	ReasonTimedOut = "TimedOut"
+
+	// ReasonBootFailed means a Workflow Task's boot operations failed.
+	ReasonBootFailed = "BootFailed"
+
+	// ReasonRenderFailed means a Workflow Task's Task, or the Hardware or Workflow it reads, failed
+	// to render.
+	ReasonRenderFailed = "RenderFailed"
+
+	// ReasonActionFailed means an Action failed.
+	ReasonActionFailed = "ActionFailed"
 )
-
-// Terminal reports whether a Workflow, Task or Action in state s has finished and will not change.
-func (s State) Terminal() bool {
-	return s == StateSuccess || s == StateFailed || s == StateTimeout
-}
-
-func (s State) String() string {
-	switch s {
-	case StatePreparing:
-		return "Preparing"
-	case StatePending:
-		return "Pending"
-	case StateRunning:
-		return "Running"
-	case StatePost:
-		return "Post"
-	case StateSuccess:
-		return "Success"
-	case StateFailed:
-		return "Failed"
-	case StateTimeout:
-		return "Timeout"
-	}
-	return fmt.Sprintf("State(%d)", s)
-}
-
-// MarshalJSON encodes a known State by name and any other value as its number.
-func (s State) MarshalJSON() ([]byte, error) {
-	if s >= StatePreparing && s <= StateTimeout {
-		return json.Marshal(s.String())
-	}
-	return json.Marshal(int(s))
-}
-
-// UnmarshalJSON decodes a State from its name, in any case (so the v1alpha1
-// names such as "PENDING" work too), or from the number Tinkerbell v0.27 stored.
-func (s *State) UnmarshalJSON(b []byte) error {
-	var n int
-	if err := json.Unmarshal(b, &n); err == nil {
-		*s = State(n)
-		return nil
-	}
-	var name string
-	if err := json.Unmarshal(b, &name); err != nil {
-		return fmt.Errorf("state must be a name or a number: %w", err)
-	}
-	if name == "" {
-		*s = 0
-		return nil
-	}
-	for st := StatePreparing; st <= StateTimeout; st++ {
-		if strings.EqualFold(name, st.String()) {
-			*s = st
-			return nil
-		}
-	}
-	return fmt.Errorf("unknown state %q", name)
-}

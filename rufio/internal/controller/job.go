@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -67,6 +68,8 @@ type JobReconciler struct {
 	// tasks is whether bmc Tasks are served. Once their CRD is removed, there
 	// are no Tasks of an older Rufio's Jobs to take over.
 	tasks bool
+	// recorder records the events of Jobs; nil records none.
+	recorder events.EventRecorder
 }
 
 // NewJobReconciler returns a new JobReconciler. reader is used to read the Jobs
@@ -79,6 +82,12 @@ func NewJobReconciler(c client.Client, reader client.Reader, bmcClientFactory Cl
 		nowFunc:          time.Now,
 		tasks:            true,
 	}
+}
+
+// WithEventRecorder sets the recorder the Job's events are sent to. Without one, none are.
+func (r *JobReconciler) WithEventRecorder(recorder events.EventRecorder) *JobReconciler {
+	r.recorder = recorder
+	return r
 }
 
 //+kubebuilder:rbac:groups=bmc.tinkerbell.org,resources=jobs,verbs=get;list;watch;create;update;patch;delete
@@ -193,7 +202,7 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 		return ctrl.Result{}, fmt.Errorf("job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 
-	conn, err := r.connection(ctx, job)
+	target, err := r.connection(ctx, job)
 	if err != nil {
 		if errors.Is(err, errNoBMC) {
 			r.setCondition(job, bmc.ConditionTypeFailed, err.Error())
@@ -203,14 +212,20 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 		err = fmt.Errorf("get Job %s/%s BMC connection: %w", job.Namespace, job.Name, err)
 		return ctrl.Result{}, r.failIfStuck(job, ops[completed], completed, len(ops), performed, err)
 	}
-	username, password, opts, err := bmcCredentials(ctx, r.client, conn)
+	// No operation is performed against a BMC whose Hardware disables its Jobs. The Hardware is the
+	// one connection() read: this adds no API call. An operation performed already is still waited for.
+	if !performed && r.failIfJobsDisabled(job, target, completed) {
+		return ctrl.Result{}, reconcile.TerminalError(errJobsDisabled)
+	}
+	creds, err := resolveCredentials(ctx, r.client, target.namespace, target.conn)
 	if err != nil {
 		err = fmt.Errorf("resolving connection secret for Job %s/%s: %w", job.Namespace, job.Name, err)
 		return ctrl.Result{}, r.failIfStuck(job, ops[completed], completed, len(ops), performed, err)
 	}
-	logger = logger.WithValues("host", conn.Host)
+	logger = logger.WithValues("host", target.conn.Host)
+	ops = resolveOperations(ops, bootTarget{hardware: target.hardware})
 
-	bmcClient, err := r.bmcClientFactory(ctx, logger, conn.Host, username, password, opts)
+	bmcClient, err := r.bmcClientFactory(ctx, logger, target.conn, creds)
 	if err != nil {
 		if performed {
 			// BMCs are routinely slow or unreachable for a few seconds right after a
@@ -225,6 +240,10 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 	defer closeBMC(ctx, logger, bmcClient)
 
 	for completed < len(ops) {
+		// Between operations of the Job, before the next one is performed.
+		if !performed && completed > 0 && r.failIfJobsDisabled(job, target, completed) {
+			return ctrl.Result{}, reconcile.TerminalError(errJobsDisabled)
+		}
 		op := ops[completed]
 		oplog := logger.WithValues("operation", completed+1, "action", describeOperation(op))
 		if !performed {
@@ -260,6 +279,30 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 	return ctrl.Result{}, nil
 }
 
+// errJobsDisabled is the error of a Job that is not run because its Hardware disables Jobs.
+var errJobsDisabled = errors.New("job execution is disabled on the BMC")
+
+// failIfJobsDisabled fails job, and says so in an event, when the Hardware it runs against has
+// spec.bmc.jobs.disabled set, and reports whether it did. completed is the number of operations
+// that are done: the Job stops before the next one. Jobs without a Hardware are not affected.
+func (r *JobReconciler) failIfJobsDisabled(job *bmc.Job, target *jobConnection, completed int) bool {
+	if target.hardware == nil || !jobsDisabled(target.hardware) {
+		return false
+	}
+	hw := target.hardware
+	msg := fmt.Sprintf("Job execution is disabled on its BMC: Hardware %s/%s has spec.bmc.jobs.disabled set", hw.Namespace, hw.Name)
+	if completed > 0 {
+		msg += fmt.Sprintf("; stopped before the next operation, %d of %d operations completed", completed, len(job.Spec.Operations))
+	} else {
+		msg += "; no operation was performed"
+	}
+	r.setCondition(job, bmc.ConditionTypeFailed, msg)
+	if r.recorder != nil {
+		r.recorder.Eventf(job, nil, corev1.EventTypeWarning, "JobsDisabled", "Run", "%s", msg)
+	}
+	return true
+}
+
 // failIfStuck returns err, made terminal and recorded in the Failed condition, when the
 // operation the Job is at was not performed yet and the Job could have started it for as long
 // as the operation's timeout. The operation timeout otherwise only runs from the moment an
@@ -267,7 +310,7 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 // hold up every later Job of its BMC. The Job could start the operation at its startTime: the
 // time an earlier operation completed is not recorded, and an operation is only left unperformed
 // across reconciles by a Job started before the first one was performed.
-func (r *JobReconciler) failIfStuck(job *bmc.Job, op bmc.Operations, completed, total int, performed bool, err error) error {
+func (r *JobReconciler) failIfStuck(job *bmc.Job, op bmc.Operation, completed, total int, performed bool, err error) error {
 	if performed || job.Status.StartTime == nil {
 		return err
 	}
@@ -403,7 +446,7 @@ func jobTarget(job *bmc.Job) string {
 	case job.Spec.Connection != nil:
 		return "host/" + job.Spec.Connection.Host
 	case job.Spec.HardwareRef != nil && job.Spec.HardwareRef.Name != "":
-		return "hardware/" + job.Spec.HardwareRef.Namespace + "/" + job.Spec.HardwareRef.Name
+		return "hardware/" + job.Namespace + "/" + job.Spec.HardwareRef.Name
 	default:
 		if m := job.Annotations[conversion.AnnotationMachine]; m != "" {
 			return "machine/" + m
@@ -475,34 +518,60 @@ func (r *JobReconciler) takeOverV1Alpha1Tasks(ctx context.Context, job *bmc.Job)
 // errNoBMC is returned for Jobs that name no BMC at all.
 var errNoBMC = errors.New("job has no connection, hardwareRef or machine")
 
+// jobConnection is the BMC a Job runs against.
+type jobConnection struct {
+	conn *bmc.Connection
+	// namespace is where the connection's Secrets and ConfigMap are read: the namespace of the object
+	// that holds the connection.
+	namespace string
+	// hardware is the Hardware the Job is for, if it is for one.
+	hardware *v1alpha2.Hardware
+}
+
 // connection returns the BMC connection of the Job, in order: its own
 // connection; the BMC connection of the Hardware it refers to; for Jobs created
 // through v1alpha1, the connection of the bmc Machine they named.
-func (r *JobReconciler) connection(ctx context.Context, job *bmc.Job) (*bmc.Connection, error) {
+func (r *JobReconciler) connection(ctx context.Context, job *bmc.Job) (*jobConnection, error) {
 	if job.Spec.Connection != nil {
-		return job.Spec.Connection, nil
+		return &jobConnection{conn: job.Spec.Connection, namespace: job.Namespace}, nil
 	}
 
 	if ref := job.Spec.HardwareRef; ref != nil && ref.Name != "" {
 		hw := &v1alpha2.Hardware{}
-		if err := r.client.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, hw); err != nil {
-			return nil, fmt.Errorf("failed to get Hardware %s/%s: %w", ref.Namespace, ref.Name, err)
+		if err := r.client.Get(ctx, types.NamespacedName{Namespace: job.Namespace, Name: ref.Name}, hw); err != nil {
+			return nil, fmt.Errorf("failed to get Hardware %s/%s: %w", job.Namespace, ref.Name, err)
 		}
-		if hw.Spec.BMC != nil && hw.Spec.BMC.Connection != nil {
-			return hw.Spec.BMC.Connection, nil
+		if hasBMCConnection(hw) {
+			return &jobConnection{conn: &hw.Spec.BMC.Connection, namespace: hw.Namespace, hardware: hw}, nil
 		}
 		// Hardware created through v1alpha1 whose Machine is not translated yet.
 		if ref := conversion.HardwareBMCRef(hw); ref != nil && ref.Kind == machineKind {
-			return machineConnection(ctx, r.client, hw.Namespace, ref.Name)
+			conn, err := machineConnection(ctx, r.client, hw.Namespace, ref.Name)
+			if err != nil {
+				return nil, err
+			}
+			return &jobConnection{conn: conn, namespace: hw.Namespace, hardware: hw}, nil
 		}
 		return nil, fmt.Errorf("hardware %s/%s has no BMC connection", hw.Namespace, hw.Name)
 	}
 
 	if ns, name, ok := strings.Cut(job.Annotations[conversion.AnnotationMachine], "/"); ok {
-		return machineConnection(ctx, r.client, ns, name)
+		conn, err := machineConnection(ctx, r.client, ns, name)
+		if err != nil {
+			return nil, err
+		}
+		// The Hardware the Machine belongs to says the firmware the Job's boot devices use.
+		// Without one (none, or an ambiguous link) boot devices use UEFI, as they do for any Job without a Hardware.
+		hw, _ := findLinkedHardware(ctx, r.client, ns, name)
+		return &jobConnection{conn: conn, namespace: ns, hardware: hw}, nil
 	}
 
 	return nil, errNoBMC
+}
+
+// hasBMCConnection reports whether hw has a BMC connection: its spec.bmc is the connection.
+func hasBMCConnection(hw *v1alpha2.Hardware) bool {
+	return hw.Spec.BMC != nil && hw.Spec.BMC.Host != ""
 }
 
 // machineConnection returns the connection of a bmc Machine in its v1alpha2 form.

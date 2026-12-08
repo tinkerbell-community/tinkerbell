@@ -22,6 +22,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// StashSchema is the version of the stash JSON. A stash without it was written before the fork took
+// upstream's v1alpha2 shape: its spec has the old fields and cannot be decoded into the new types, so it
+// is ignored (never restored) and the object converts from its own fields alone. Conversions write the
+// current schema, and the storage migration rewrites the stashes it finds.
+const StashSchema = "2"
+
 const (
 	// AnnotationV1Alpha1 is set on v1alpha2 objects converted from v1alpha1. It holds
 	// the v1alpha1 data the object was converted from, so that it converts back to
@@ -43,10 +49,18 @@ const (
 // field by field and only restores from Spec what the other version cannot
 // represent. Status holds status data the other version cannot represent; it
 // is always restored, because only Tinkerbell writes status.
+//
+// Schema is StashSchema; takeStash ignores stashes with another one.
 type stash[Spec, Status any] struct {
+	Schema   string `json:"schema"`
 	Spec     Spec   `json:"spec"`
 	SpecHash string `json:"specHash"`
 	Status   Status `json:"status"`
+}
+
+// newStash returns a stash of the current schema.
+func newStash[Spec, Status any](spec Spec, specHash string, status Status) stash[Spec, Status] {
+	return stash[Spec, Status]{Schema: StashSchema, Spec: spec, SpecHash: specHash, Status: status}
 }
 
 // hashOf returns a stable hash of v's JSON encoding. encoding/json sorts map
@@ -76,11 +90,21 @@ func putStash(obj metav1.Object, key string, s any) error {
 }
 
 // takeStash decodes the annotation key of src into into and removes the
-// annotation from dst. It reports whether the annotation was present.
+// annotation from dst. It reports whether a usable stash was present: one
+// without the current schema is not decoded and counts as absent.
 func takeStash(src, dst metav1.Object, key string, into any) (bool, error) {
 	dropAnnotation(dst, key)
 	v, ok := src.GetAnnotations()[key]
 	if !ok {
+		return false, nil
+	}
+	var head struct {
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal([]byte(v), &head); err != nil {
+		return false, fmt.Errorf("decoding conversion data in annotation %s: %w", key, err)
+	}
+	if head.Schema != StashSchema {
 		return false, nil
 	}
 	if err := json.Unmarshal([]byte(v), into); err != nil {

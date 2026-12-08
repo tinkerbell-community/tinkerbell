@@ -189,10 +189,12 @@ func TestYAMLToStatus(t *testing.T) {
 			status := YAMLToStatus(tc.inputWf)
 			var got *v1alpha1.WorkflowStatus
 			if status != nil {
-				// As a v1alpha1 client reads it.
-				got = &v1Workflow(t, &v1alpha2.Workflow{Status: *status}).Status
+				// As a v1alpha1 client reads it. The Template's global_timeout is not part of the status
+				// (the Workflow's spec holds the timeout), so it is given as the spec's.
+				timeout := int64(tc.inputWf.GlobalTimeout)
+				got = &v1Workflow(t, &v1alpha2.Workflow{Spec: v1alpha2.WorkflowSpec{TimeoutSeconds: &timeout}, Status: *status}).Status
 			}
-			if diff := cmp.Diff(got, tc.want, cmpopts.IgnoreFields(v1alpha1.Task{}, "ID"), cmpopts.IgnoreFields(v1alpha1.Action{}, "ID")); diff != "" {
+			if diff := cmp.Diff(got, tc.want, cmpopts.IgnoreFields(v1alpha1.Task{}, "ID"), cmpopts.IgnoreFields(v1alpha1.Action{}, "ID"), cmpopts.IgnoreFields(v1alpha1.WorkflowStatus{}, "CurrentState")); diff != "" {
 				t.Errorf("unexpected difference:\n%v", diff)
 			}
 		})

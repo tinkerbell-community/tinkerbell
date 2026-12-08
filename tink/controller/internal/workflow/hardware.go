@@ -12,7 +12,6 @@ import (
 	"github.com/cenkalti/backoff/v5"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -111,9 +110,6 @@ func setNetboot(ctx context.Context, cc client.Client, key client.ObjectKey, h *
 
 // hardwareFrom retrieves the in cluster Hardware ref names, in the Workflow's namespace.
 func hardwareFrom(ctx context.Context, cc client.Client, wf *v1alpha2.Workflow, ref v1alpha2.SimpleReference) (*v1alpha2.Hardware, error) {
-	if ref.Namespace != "" && ref.Namespace != wf.Namespace {
-		return nil, fmt.Errorf("hardware %s/%s is not in the workflow's namespace", ref.Namespace, ref.Name)
-	}
 	h := &v1alpha2.Hardware{}
 	if err := cc.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: wf.Namespace}, h); err != nil {
 		return nil, fmt.Errorf("hardware not found: name=%v; namespace=%v, error: %w", ref.Name, wf.Namespace, err)
@@ -123,72 +119,31 @@ func hardwareFrom(ctx context.Context, cc client.Client, wf *v1alpha2.Workflow, 
 }
 
 // toggleHardware allows (or disallows) netbooting on the network interfaces of the Hardware ref names.
-// It is idempotent and uses the Workflow.Status.BootOptions.AllowNetboot fields for idempotent checks.
-// This function will update the Workflow status.
+// It is idempotent: the times the boot status of the Workflow Task records when it allowed and disallowed
+// netboot (netbootEnabledTime, netbootDisabledTime) say it was done. This function will update the
+// Workflow status.
 func (s *state) toggleHardware(ctx context.Context, ref v1alpha2.SimpleReference, allow bool) error {
-	// 1. check if we've already set the netboot field to the desired value
-	// 2. if not, set the netboot field to the desired value
-	// 3. return a WorkflowCondition with the result of the operation
-
+	b := s.bootStatus(true)
+	done := b.NetbootDisabledTime
+	if allow {
+		done = b.NetbootEnabledTime
+	}
+	if done != nil {
+		return nil
+	}
 	hw, err := hardwareFrom(ctx, s.client, s.workflow, ref)
 	if err != nil {
-		s.workflow.Status.SetConditionIfDifferent(v1alpha2.WorkflowCondition{
-			Type:    v1alpha2.ToggleNetbootTrue,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonError,
-			Message: fmt.Sprintf("error getting hardware: %v", err),
-			Time:    &metav1.Time{Time: metav1.Now().UTC()},
-		})
-
 		return err
-	}
-
-	if allow {
-		if s.workflow.Status.BootOptions.AllowNetboot.ToggledTrue {
-			return nil
-		}
-		if err := setNetboot(ctx, s.client, client.ObjectKeyFromObject(hw), hw, allow); err != nil {
-			s.workflow.Status.SetConditionIfDifferent(v1alpha2.WorkflowCondition{
-				Type:    v1alpha2.ToggleNetbootTrue,
-				Status:  metav1.ConditionFalse,
-				Reason:  reasonError,
-				Message: fmt.Sprintf("error setting allowPXE to %v: %v", allow, err),
-				Time:    &metav1.Time{Time: metav1.Now().UTC()},
-			})
-			return err
-		}
-		s.workflow.Status.BootOptions.AllowNetboot.ToggledTrue = true
-		s.workflow.Status.SetCondition(v1alpha2.WorkflowCondition{
-			Type:    v1alpha2.ToggleNetbootTrue,
-			Status:  metav1.ConditionTrue,
-			Reason:  "Complete",
-			Message: fmt.Sprintf("set allowPXE to %v", allow),
-			Time:    &metav1.Time{Time: metav1.Now().UTC()},
-		})
-		return nil
-	}
-
-	if s.workflow.Status.BootOptions.AllowNetboot.ToggledFalse {
-		return nil
 	}
 	if err := setNetboot(ctx, s.client, client.ObjectKeyFromObject(hw), hw, allow); err != nil {
-		s.workflow.Status.SetConditionIfDifferent(v1alpha2.WorkflowCondition{
-			Type:    v1alpha2.ToggleNetbootFalse,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonError,
-			Message: fmt.Sprintf("error setting allowPXE to %v: %v", allow, err),
-			Time:    &metav1.Time{Time: metav1.Now().UTC()},
-		})
-		return err
+		return fmt.Errorf("error setting netboot allowed to %v: %w", allow, err)
 	}
-	s.workflow.Status.BootOptions.AllowNetboot.ToggledFalse = true
-	s.workflow.Status.SetCondition(v1alpha2.WorkflowCondition{
-		Type:    v1alpha2.ToggleNetbootFalse,
-		Status:  metav1.ConditionTrue,
-		Reason:  "Complete",
-		Message: fmt.Sprintf("set allowPXE to %v", allow),
-		Time:    &metav1.Time{Time: metav1.Now().UTC()},
-	})
+	now := s.clock()
+	if allow {
+		b.NetbootEnabledTime = &now
+	} else {
+		b.NetbootDisabledTime = &now
+	}
 	return nil
 }
 

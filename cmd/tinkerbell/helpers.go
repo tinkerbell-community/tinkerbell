@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"maps"
 	"os"
 	"path"
@@ -90,6 +91,12 @@ func podNamespace() string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// migrationBackupNamespace returns the namespace the CRD migration writes its backups in: the one
+// --migration-backup-namespace names, else the namespace of Tinkerbell's pod, else "default" outside a pod.
+func migrationBackupNamespace(flagValue, podNS string) string {
+	return cmp.Or(flagValue, podNS, "default")
 }
 
 // inCluster checks if we are running in cluster.

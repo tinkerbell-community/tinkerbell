@@ -12,6 +12,7 @@ import (
 	bmcv2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,10 +51,10 @@ func rebootJobs(t *testing.T, cl ctrlclient.Client) []bmcv2.Job {
 }
 
 func TestHardwareRebootAnnotation(t *testing.T) {
-	for value, want := range map[string][]bmcv2.PowerAction{
-		"":     {bmcv2.PowerActionHardOff, bmcv2.PowerActionOn},
-		"hard": {bmcv2.PowerActionHardOff, bmcv2.PowerActionOn},
-		"Soft": {bmcv2.PowerActionSoftOff, bmcv2.PowerActionOn},
+	for value, want := range map[string][]bmcv2.PowerOperation{
+		"":     {bmcv2.PowerOperationOff, bmcv2.PowerOperationOn},
+		"hard": {bmcv2.PowerOperationOff, bmcv2.PowerOperationOn},
+		"Soft": {bmcv2.PowerOperationGracefulShutdown, bmcv2.PowerOperationOn},
 	} {
 		t.Run("value="+value, func(t *testing.T) {
 			hw := hardwareWithConnection()
@@ -68,10 +69,10 @@ func TestHardwareRebootAnnotation(t *testing.T) {
 			if job.Spec.HardwareRef == nil || job.Spec.HardwareRef.Name != hw.Name || job.Namespace != hw.Namespace {
 				t.Errorf("Job %s/%s references %+v, want the Hardware", job.Namespace, job.Name, job.Spec.HardwareRef)
 			}
-			var got []bmcv2.PowerAction
+			var got []bmcv2.PowerOperation
 			for _, op := range job.Spec.Operations {
-				if op.PowerAction != nil {
-					got = append(got, *op.PowerAction)
+				if op.Power != nil {
+					got = append(got, *op.Power)
 				}
 			}
 			if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
@@ -138,8 +139,8 @@ func TestHardwareReportsComponentHealth(t *testing.T) {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
-	healthy := condition(getHardware(t, cl, hw).Status.Conditions, bmcv2.ConditionTypeHealthy)
-	if healthy == nil || healthy.Status != bmcv2.ConditionStatusFalse || healthy.Message == "" {
+	healthy := meta.FindStatusCondition(getHardware(t, cl, hw).Status.Conditions, v1alpha2.HardwareConditionHealthy)
+	if healthy == nil || healthy.Status != metav1.ConditionFalse || healthy.Reason != v1alpha2.HardwareReasonComponentCritical || healthy.Message == "" {
 		t.Errorf("Healthy = %+v, want False naming the PSU", healthy)
 	}
 }
@@ -199,5 +200,43 @@ func TestHardwareRebootJobIsOwnedByTheHardware(t *testing.T) {
 	jobs := rebootJobs(t, cl)
 	if len(jobs) != 1 || len(jobs[0].OwnerReferences) != 1 || jobs[0].OwnerReferences[0].Name != hw.Name || jobs[0].OwnerReferences[0].Kind != "Hardware" {
 		t.Errorf("want one Job owned by the Hardware, got %+v", jobs)
+	}
+}
+
+// spec.bmc.jobs.disabled stops the Jobs Rufio creates: a reboot request is dropped with a Warning
+// event, and no Job is created, however many times the Hardware is reconciled.
+func TestHardwareRebootWithJobsDisabledCreatesNoJob(t *testing.T) {
+	disabled := true
+	hw := hardwareWithConnection()
+	hw.Spec.BMC.Jobs = &v1alpha2.BMCJobs{Disabled: &disabled}
+	hw.Annotations = map[string]string{controller.RebootAnnotation: "hard"}
+
+	cl, recorder := reconcileReboot(t, hw)
+
+	if got := rebootJobs(t, cl); len(got) != 0 {
+		t.Errorf("got %d Jobs, want none while jobs are disabled", len(got))
+	}
+	for key := range getHardware(t, cl, hw).Annotations {
+		if strings.HasPrefix(key, "bmc.tinkerbell.org/reboot") {
+			t.Errorf("annotation %s left on the Hardware", key)
+		}
+	}
+	select {
+	case e := <-recorder.Events:
+		if !strings.Contains(e, "RebootJobsDisabled") {
+			t.Errorf("event = %q, want a RebootJobsDisabled warning", e)
+		}
+	default:
+		t.Error("no event, want a warning that the reboot was not done")
+	}
+
+	// A jobs.disabled that is false does not stop it.
+	enabled := false
+	hw2 := hardwareWithConnection()
+	hw2.Spec.BMC.Jobs = &v1alpha2.BMCJobs{Disabled: &enabled}
+	hw2.Annotations = map[string]string{controller.RebootAnnotation: "hard"}
+	cl2, _ := reconcileReboot(t, hw2)
+	if got := len(rebootJobs(t, cl2)); got != 1 {
+		t.Errorf("got %d Jobs with jobs.disabled false, want 1", got)
 	}
 }

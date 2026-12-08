@@ -144,7 +144,7 @@ Marks: `=` lossless rename or retype; `~` lossless with a rule; `L` lossy; `?` a
 | `spec.bmc.connection.host` | `spec.bmc.host` | = | Required, MinLength 1. |
 | `spec.bmc.connection.credentialsRef.name` | `spec.bmc.credentialsSecretRef.name` | = | |
 | `spec.bmc.connection.credentialsRef.namespace` | (none) | L | If different from the Hardware namespace: cannot migrate; report. The migrator may copy the Secret into the Hardware's namespace only with an explicit flag. |
-| `spec.bmc.connection.port` | `providerOptions.<single provider>.port` | L | See 2.1. Dropped when no unique provider. |
+| `spec.bmc.connection.port` | (none) | L | Dropped; never moved into a provider's port (D17 as amended 2026-12-08). |
 | `spec.bmc.connection.insecureTLS` | `spec.bmc.tls.verificationDisabled` | ~ | true to true; false or unset: no `tls` (2.5). |
 | `...providerOptions.preferredOrder` | `spec.bmc.providerSelection{policy: Prefer, providers}` | ~ | Name map in 3.3. Unknown or duplicate names dropped. |
 | `...providerOptions.ipmi.{port,cipherSuite}` | `...providerOptions.ipmiTool.{port,cipherSuite}` | = | Port retyped to int32, range 1-65535 (port 0 becomes omitted). |

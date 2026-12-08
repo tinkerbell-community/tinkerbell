@@ -55,6 +55,7 @@ ui/
 - 🔍 Global search across all resources
 - 🗂️ Collapsible navigation with BMC dropdown
 - ⚡ Server-side rendering with templ
+- 🧭 Workflow state comes from the Workflow's conditions and task states; enabling a Workflow removes its `tinkerbell.org/disabled` annotation
 - 🎨 Tailwind CSS styling with custom Tinkerbell theme
 
 ## Development

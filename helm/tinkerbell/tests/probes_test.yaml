@@ -1,0 +1,19 @@
+suite: probes
+templates:
+  - templates/deployment.yaml
+  - templates/configmap.yaml
+set:
+  trustedProxies: [127.0.0.1/24]
+  publicIP: 1.1.1.1
+tests:
+  # The startup migration of an upgrade (docs/technical/v1alpha2/MIGRATION.md) runs before /healthcheck is
+  # served, at about five API requests per stored object: the startup probe must outlast it on a large fleet.
+  - it: gives the startup, which includes the CRD migration, 30 minutes
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.periodSeconds
+          value: 5
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.failureThreshold
+          value: 360

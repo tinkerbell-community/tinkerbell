@@ -17,24 +17,24 @@ const Dir = "osie_files"
 // Files returns the per-host files to deliver.
 //
 // Content is entirely user defined: every file comes from the Hardware's
-// spec.instance.osie.files, placed under Dir. Nothing is synthesized, so a
+// spec.osie.files, placed under Dir. Nothing is synthesized, so a
 // Hardware with no files produces an empty archive.
 func Files(hw *v1alpha2.Hardware) ([]File, error) {
-	if hw == nil || hw.Spec.Instance == nil || hw.Spec.Instance.OSIE == nil {
+	if hw == nil || hw.Spec.OSIE == nil {
 		return nil, nil
 	}
 
-	files := make([]File, 0, len(hw.Spec.Instance.OSIE.Files))
-	for i, f := range hw.Spec.Instance.OSIE.Files {
+	files := make([]File, 0, len(hw.Spec.OSIE.Files))
+	for i, f := range hw.Spec.OSIE.Files {
 		// Paths are relative to Dir; a leading "/" is a common way to write one
 		// and means the same thing.
 		p := strings.TrimSpace(strings.TrimPrefix(f.Path, "/"))
 		if p == "" {
-			return nil, fmt.Errorf("spec.instance.osie.files[%d] has an empty path", i)
+			return nil, fmt.Errorf("spec.osie.files[%d] has an empty path", i)
 		}
 		mode, err := parseMode(f.Mode)
 		if err != nil {
-			return nil, fmt.Errorf("spec.instance.osie.files[%d] (%s): %w", i, p, err)
+			return nil, fmt.Errorf("spec.osie.files[%d] (%s): %w", i, p, err)
 		}
 		files = append(files, File{Name: Dir + "/" + p, Mode: mode, Data: []byte(f.Contents)})
 	}

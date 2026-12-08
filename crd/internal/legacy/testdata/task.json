@@ -1,0 +1,43 @@
+{
+  "kind": "Task",
+  "apiVersion": "tinkerbell.org/v1alpha2",
+  "metadata": {
+    "name": "install",
+    "namespace": "tinkerbell",
+    "uid": "0c7b0a4e-1a8e-4f7c-9a52-6d2b5f1e9a01",
+    "resourceVersion": "4242",
+    "generation": 3,
+    "creationTimestamp": "2025-12-06T05:46:40Z"
+  },
+  "spec": {
+    "actions": [
+      {
+        "name": "stream",
+        "image": "img",
+        "command": "sh",
+        "args": [
+          "-c",
+          "echo {{ .hardware.spec.arch }} {{ .hardware.spec.instance.userdata }}"
+        ],
+        "retries": 3,
+        "timeoutSeconds": 600
+      }
+    ],
+    "env": {
+      "IMG": "{{ .workflow.spec.globals.templateMap.x }}"
+    },
+    "references": {
+      "cfg": {
+        "name": "cfg",
+        "resource": "configmaps",
+        "version": "v1"
+      }
+    },
+    "vars": {
+      "disk": "/dev/sda"
+    },
+    "volumes": [
+      "/dev:/dev"
+    ]
+  }
+}

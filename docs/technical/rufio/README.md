@@ -28,7 +28,7 @@ spec:
     insecureTLS: false
 ```
 
-The `connection` object contains the required fields for establishing a BMC connection. Fields `host`, `port` represent the BMC IP for the physical machine and `insecureTLS` instructs weather to use insecure TLS connectivity for performing BMC API calls. Field `authSecretRef` is a `SecretReference` which points to a kubernetes secret that contains the username/password for authenticating BMC API calls. If `authSecretRef.namespace` is empty, the secret is looked up in the namespace of the Machine. The same goes for the Secret references of the `rpc` provider's `hmac.secrets`. `v1alpha2` has no such default: a reference there names its namespace, so Rufio spells it out when it translates a Machine's connection into `Hardware.spec.bmc.connection`, and when a Job runs against a Machine's connection.
+The `connection` object contains the required fields for establishing a BMC connection. Fields `host`, `port` represent the BMC IP for the physical machine and `insecureTLS` instructs weather to use insecure TLS connectivity for performing BMC API calls. Field `authSecretRef` is a `SecretReference` which points to a kubernetes secret that contains the username/password for authenticating BMC API calls. If `authSecretRef.namespace` is empty, the secret is looked up in the namespace of the Machine. The same goes for the Secret references of the `rpc` provider's `hmac.secrets`. `v1alpha2` has no such field: a reference there is in the namespace of the object that holds it, so a Machine whose Secret is in another namespace cannot be translated into `Hardware.spec.bmc` (see [bmc connection](../v1alpha2/MIGRATION.md#bmc-connection)). The Machine's `port` is not translated; the providers' own ports are.
 
 ### Machine controller
 
@@ -73,19 +73,81 @@ An operation can also manage UEFI Secure Boot (`secureBoot`): enable or disable 
 
 A power action is done once the BMC reports the power state it asked for. A state in transition, such as Redfish's `PoweringOn` and `PoweringOff`, is not that state: the controller keeps checking.
 
-Rufio watches the Secrets that BMC connections refer to (the `credentialsRef` and the RPC provider's HMAC secrets). When the data of such a Secret changes, or the Secret is created, the Hardware (and, while they are served, the `v1alpha1` Machines) that refer to it are reconciled at once, so the new credentials are used without waiting for the next poll, and so are unfinished Jobs with their own `connection`. Rufio needs `get`, `list` and `watch` on Secrets for this; the Helm chart grants them with `rbac.secrets.enabled`.
+Rufio watches the Secrets that BMC connections refer to (the `credentialsSecretRef` and the RPC provider's HMAC secret references). When the data of such a Secret changes, or the Secret is created, the Hardware (and, while they are served, the `v1alpha1` Machines) that refer to it are reconciled at once, so the new credentials are used without waiting for the next poll, and so are unfinished Jobs with their own `connection`. Rufio needs `get`, `list` and `watch` on Secrets for this; the Helm chart grants them with `rbac.secrets.enabled`.
 
-The BMC connection of a Job is, in order: its `connection`; the `spec.bmc.connection` of the Hardware its `hardwareRef` names; for Jobs created through `v1alpha1`, the connection of the Machine their `machineRef` names.
+The BMC connection of a Job is, in order: its `connection`; the `spec.bmc` of the Hardware its `hardwareRef` names; for Jobs created through `v1alpha1`, the connection of the Machine their `machineRef` names.
 
 ### Hardware BMC
 
-A `v1alpha2` Hardware can hold its BMC connection itself, in `spec.bmc.connection`. Rufio polls such a BMC like the machine controller polls a Machine, and records the state in the Hardware's `status.conditions`: `Contactable` (`True` or `False`) and `PowerState` (`On`, `Off` or `Unknown`). It also collects its [out-of-band inventory](../HARDWARE_INVENTORY.md#out-of-band-collection).
+A `v1alpha2` Hardware can hold its BMC connection itself, in `spec.bmc`. Rufio polls such a BMC like the machine controller polls a Machine, and records the state in the Hardware's `status.conditions` (see [Conditions](#conditions)). It also collects its [out-of-band inventory](../HARDWARE_INVENTORY.md#out-of-band-collection).
 
-A Hardware created through `v1alpha1` whose `bmcRef` names a Machine gets that Machine's connection as `spec.bmc.connection`, with the annotation `bmc.tinkerbell.org/machine: <namespace>/<name>`. While the annotation is there, the connection follows the Machine, and the Hardware conditions show the Machine's state: the machine controller keeps polling the Machine, and the BMC is not polled a second time. A connection without the annotation is never changed; remove the annotation to manage the connection on the Hardware.
+```yaml
+apiVersion: tinkerbell.org/v1alpha2
+kind: Hardware
+metadata:
+  name: node-01
+  namespace: tinkerbell
+spec:
+  bmc:
+    host: 10.0.80.1
+    credentialsSecretRef:
+      name: node-01-bmc        # a Secret in the Hardware's namespace; keys username and password
+    tls:
+      verificationDisabled: true
+    providerSelection:
+      policy: Prefer
+      providers: [Redfish]
+    providerOptions:
+      redfish:
+        port: 443
+```
+
+The connection fields are those of a Machine's `connection` (see [bmc connection](../v1alpha2/MIGRATION.md#bmc-connection)), except that the Secret must be in the Hardware's namespace and there is no top-level `port`: each provider has its own (`redfish.port`, `ipmiTool.port`, `intelAMT.port`).
+
+#### Conditions
+
+Rufio sets `metav1` conditions with `observedGeneration`:
+
+| Condition     | Status and reason                                                                                          |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `Contactable` | `True` / `Reachable`; `False` / `Unreachable`; `Unknown` / `Unknown` when the connection or its credentials cannot be resolved |
+| `PoweredOn`   | `True` / `On`; `False` / `Off`; `Unknown` / `Unknown` when the BMC cannot say                              |
+| `Healthy`     | `True` / `ComponentsHealthy`; `False` / `ComponentWarning` or `ComponentCritical` (the worst component), see [Health](#health); absent when the BMC reports no component health |
+
+When the BMC is unreachable and a `Healthy` condition exists, it becomes `Unknown` (reason `Unknown`) with a message that starts with `BMCUnreachable:` and gives the cause; otherwise it is removed. Job conditions are `Running`, `Completed`, `Failed` and `Queued`.
+
+#### TLS
+
+`spec.bmc.tls` says how the BMC's certificate is verified:
+
+- `tls` unset follows Rufio's `--rufio-verify-bmc-tls` flag (off by default), so a BMC with a self-signed certificate keeps working. This differs from upstream, where unset verifies.
+- `tls.verificationDisabled: true` never verifies, whatever the flag says.
+- `tls.verificationDisabled: false` always verifies, against the system CAs and the `--rufio-bmc-ca-file` CAs.
+- `tls.caBundleConfigMapRef` (name and key of a ConfigMap in the Hardware's namespace that holds PEM CA certificates) implies verification, unless `verificationDisabled` says otherwise, even with the flag off. The bundle is added to the CAs above; it does not replace them. Setting it together with `verificationDisabled: true` is rejected.
+
+See [BMC TLS](BMC_TLS.md).
+
+#### Provider selection
+
+`spec.bmc.providerSelection` chooses which bmclib providers are tried: `policy: Prefer` tries `providers` first, in order, then every other provider in bmclib's order; `policy: Only` tries only `providers`, in order. Names are `ASRockRack`, `Compal`, `Dell`, `HomeAssistant`, `IntelAMT`, `IPMI`, `IPMITool`, `Lenovo`, `OpenBMC`, `Redfish`, `RPC` and `Supermicro` (`Redfish` is bmclib's `gofish`). Unset means every provider. `RPC` and `HomeAssistant` are registered only when their `providerOptions` are set, and then alone. With certificate verification on, providers that cannot verify one (IPMI, and Intel AMT) are used only when the selection names them, or, for AMT, when it pins the certificate.
+
+#### Intel AMT certificate pin
+
+`providerOptions.intelAMT.pinnedCertSHA256` (a fork extension, D20) is the SHA-256 fingerprint of the AMT device's DER certificate, as hex with or without colons. AMT devices present self-signed certificates, so a pin is the only way to authenticate one: the connection fails unless the device presents that certificate. It requires `hostScheme: https` (the API rejects it otherwise), and it is enforced whatever `tls` says, even with `verificationDisabled: true`. With verification on, a pin also keeps Intel AMT in use when the selection does not name it.
+
+```sh
+openssl s_client -connect <host>:16993 </dev/null | openssl x509 -noout -fingerprint -sha256
+```
+
+#### Disabling Jobs
+
+`spec.bmc.jobs.disabled: true` stops every bmc Job that targets the Hardware: a Job that has not started fails (`Failed=True`, terminal, a Warning event `JobsDisabled`, no contact with the BMC), a running one stops before its next operation, and both leave the queue. Jobs that run against a Machine's connection are not affected. Rufio reads the Hardware once per reconcile, so a change applies at the next one.
+
+A Hardware created through `v1alpha1` whose `bmcRef` names a Machine gets that Machine's connection as `spec.bmc`, with the annotation `bmc.tinkerbell.org/machine: <namespace>/<name>`. While the annotation is there, the connection follows the Machine, and the Hardware conditions show the Machine's state: the machine controller keeps polling the Machine, and the BMC is not polled a second time. A connection without the annotation is never changed; remove the annotation to manage the connection on the Hardware.
 
 #### Health
 
-When the out-of-band inventory holds the health the BMC reports for components (Redfish `Status.Health`), the Hardware also gets a `Healthy` condition: `True` when every component that reports a health reports `OK`, `False` when any does not, with the components named in the message, for example `psus[1] (PWS-1K): Critical`. A BMC that reports no component health gives no condition. The condition follows the stored inventory, so it changes on the poll after a new collection.
+When the out-of-band inventory holds the health the BMC reports for components (Redfish `Status.Health`), the Hardware also gets a `Healthy` condition: `True` (`ComponentsHealthy`) when every component that reports a health reports `OK`, `False` (`ComponentWarning` or `ComponentCritical`, by the worst component) when any does not, with the components named in the message, for example `psus[1] (PWS-1K): Critical`. A BMC that reports no component health gives no condition. The condition follows the stored inventory, so it changes on the poll after a new collection.
 
 #### Reboot requests
 
@@ -100,7 +162,7 @@ Rufio runs the reboot as a Job named `<hardware>-reboot-<time>` that references 
 
 #### Certificate verification
 
-Rufio does not verify BMC certificates unless it is started with `--rufio-verify-bmc-tls`; see [BMC TLS](BMC_TLS.md).
+Rufio verifies a BMC's certificate when its `spec.bmc.tls` says so, and otherwise only when it is started with `--rufio-verify-bmc-tls`; see [TLS](#tls) and [BMC TLS](BMC_TLS.md).
 
 ### Task API
 

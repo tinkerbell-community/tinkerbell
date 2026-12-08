@@ -183,6 +183,10 @@ type PolicyPageData struct {
 
 // TaskRef references a Task, as listed in a Workflow or Policy.
 type TaskRef struct {
+	// Task is the name of the Workflow Task (or of the Policy's task config).
+	Task string
+	// Name and Namespace are the Task it references, empty for a Workflow
+	// Task that only boots.
 	Name      string
 	Namespace string
 	AgentID   string
@@ -195,6 +199,10 @@ type TaskRef struct {
 
 // PolicyWorkflowRule is a workflowAutoCreation rule of a Policy.
 type PolicyWorkflowRule struct {
+	// Name identifies the rule within the Policy.
+	Name string
+	// Priority decides between rules that match: the highest wins.
+	Priority int32
 	// Patterns are the Agent attribute patterns, as JSON, any of which matches.
 	Patterns []string
 	// Config describes the Workflow the rule creates.
@@ -293,8 +301,11 @@ type HardwareInterface struct {
 	// when it has none of that family.
 	IPv4Address string
 	IPv6Address string
-	// IPv4 and IPv6 describe ipam.ipv4 and ipam.ipv6, DHCP the DHCP options and
-	// Netboot the network boot options. Rows with no value are not shown.
+	// IPAM describes the interface's ipam settings that belong to neither
+	// family (hostname, VLAN), IPv4 and IPv6 describe ipam.ipv4 and ipam.ipv6,
+	// DHCP the DHCP options and Netboot the network boot options. Rows with no
+	// value are not shown.
+	IPAM    []InfoRow
 	IPv4    []InfoRow
 	IPv6    []InfoRow
 	DHCP    []InfoRow
@@ -518,9 +529,9 @@ type OOBCPUSocket struct {
 	Slot            string
 	Vendor          string
 	Model           string
-	Cores           uint32
-	Threads         uint32
-	ClockSpeedMHz   uint32
+	Cores           int32
+	Threads         int32
+	ClockSpeedMHz   int32
 	SerialNumber    string
 	FirmwareVersion string
 }
@@ -533,7 +544,7 @@ type OOBMemoryModule struct {
 	SerialNumber    string
 	PartNumber      string
 	SizeBytes       int64
-	SpeedMHz        uint32
+	SpeedMHz        int32
 	FormFactor      string
 	FirmwareVersion string
 }
@@ -552,8 +563,8 @@ type OOBNetworkPort struct {
 	PortID     string
 	MAC        string
 	LinkStatus string
-	SpeedMbps  uint32
-	MTU        uint32
+	SpeedMbps  int32
+	MTU        int32
 }
 
 // MACAddresses joins every port's MAC address for display in a single table
@@ -633,8 +644,8 @@ type OOBGPU struct {
 type OutOfBandAttributes struct {
 	LastUpdated        string // pre-formatted, same convention as HardwareDetail.CreatedAt
 	CollectionMethod   string
-	TotalCores         uint32
-	TotalThreads       uint32
+	TotalCores         int32
+	TotalThreads       int32
 	CPUs               []OOBCPUSocket
 	TotalMemoryBytes   int64
 	MemoryModules      []OOBMemoryModule
@@ -689,6 +700,8 @@ type RenderedTask struct {
 	Name    string
 	AgentID string
 	State   string
+	// Message is why the Task is in its state, when its status says.
+	Message string
 	Actions []RenderedAction
 }
 
@@ -870,3 +883,12 @@ const (
 	DeprecatedBMCMachine      = "bmc.tinkerbell.org Machine is deprecated; set the BMC connection in Hardware.spec.bmc. A Hardware that refers to a Machine gets its connection from it, unless it already has one."
 	DeprecatedBMCTask         = "bmc.tinkerbell.org Task is deprecated; a bmc.tinkerbell.org/v1alpha2 Job runs its spec.operations itself. Tasks of Jobs created through v1alpha1 still run as before."
 )
+
+// policyRuleTitle titles the section of the i-th workflowAutoCreation rule of a Policy.
+func policyRuleTitle(i int, rule PolicyWorkflowRule) string {
+	title := "Workflow Auto-Creation Rule " + strconv.Itoa(i+1)
+	if rule.Name != "" {
+		title += ": " + rule.Name
+	}
+	return title + " (priority " + strconv.Itoa(int(rule.Priority)) + ")"
+}

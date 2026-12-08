@@ -9,7 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	tinkv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
-	tinkv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/ui/templates"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -63,6 +62,12 @@ func v1alpha1WorkflowFixtures() map[string]*tinkv1alpha1.Workflow {
 	running.Status.CurrentState = &tinkv1alpha1.CurrentState{
 		AgentID: "52:54:00:00:00:01", TaskName: "os-installation", ActionName: "stream-image", State: tinkv1alpha1.WorkflowStateRunning,
 	}
+	// v1alpha2 derives the current task and action from the tasks of the
+	// status, as the engine does, not from v1alpha1's currentState.
+	running.Status.Tasks = []tinkv1alpha1.Task{{
+		ID: "t1", Name: "os-installation", AgentID: "52:54:00:00:00:01",
+		Actions: []tinkv1alpha1.Action{{ID: "a1", Name: "stream-image", State: tinkv1alpha1.WorkflowStateRunning}},
+	}}
 	running.Status.TemplateRendering = tinkv1alpha1.TemplateRenderingSuccessful
 	running.Status.Conditions = []tinkv1alpha1.WorkflowCondition{{Type: tinkv1alpha1.TemplateRenderedSuccess, Status: metav1.ConditionTrue}}
 
@@ -87,11 +92,13 @@ func TestWorkflowRowV1Alpha1Parity(t *testing.T) {
 	for name, v1 := range v1alpha1WorkflowFixtures() {
 		t.Run(name, func(t *testing.T) {
 			want := legacyWorkflowRow(*v1)
-			// v1alpha2 names states rather than upper-casing them: SUCCESS is
-			// Success.
-			if want.State != "" {
-				want.State = conversion.StateToV1Alpha2(tinkv1alpha1.WorkflowState(want.State)).String()
-			}
+			// v1alpha2 reports the state in the Succeeded condition: SUCCESS is
+			// Succeeded, FAILED and TIMEOUT are Failed, and what has not
+			// finished is Pending or Running.
+			want.State = map[string]string{
+				"": "", "PENDING": "Pending", "RUNNING": "Running", "SUCCESS": "Succeeded",
+				"FAILED": "Failed", "TIMEOUT": "Failed",
+			}[want.State]
 			got := toWorkflowRow(*workflowV1Alpha2(v1))
 			if got.Tasks != nil {
 				t.Errorf("Tasks = %v, want none: the Workflow runs its Template", got.Tasks)
@@ -120,10 +127,10 @@ func TestWorkflowDetailV1Alpha1Parity(t *testing.T) {
 			}
 		})
 	}
-	// The v1alpha1 hardwareMap is the v1alpha2 template map.
+	// The v1alpha1 hardwareMap is the v1alpha2 vars.
 	d := workflowDetail(workflowV1Alpha2(v1alpha1WorkflowFixtures()["pending"]))
-	if got := rowValue(d.Details, "Template Map"); got != "device_1=52:54:00:00:00:01" {
-		t.Errorf("Template Map = %q, want the hardwareMap", got)
+	if got := rowValue(d.Details, "Vars"); got != "device_1=52:54:00:00:00:01" {
+		t.Errorf("Vars = %q, want the hardwareMap", got)
 	}
 }
 
@@ -146,99 +153,55 @@ tasks:
 	if err != nil {
 		t.Fatal(err)
 	}
-	wf := workflowV1Alpha2(v1alpha1WorkflowFixtures()["not started"])
-	wf.Spec.Globals = &tinkv1alpha2.Extra{TemplateMap: map[string]string{"device_1": "52:54:00:00:00:01"}}
+	wf := workflowV1Alpha2(v1alpha1WorkflowFixtures()["pending"])
 	if err := conversion.RewriteWorkflowToTasks(wf, tpl, c); err != nil {
 		t.Fatal(err)
 	}
 
 	row := toWorkflowRow(*wf)
-	if len(row.Tasks) != 1 || row.Tasks[0].Name != "ubuntu-os-installation" || row.Tasks[0].Namespace != "default" {
+	if len(row.Tasks) != 1 || row.Tasks[0].Name != "ubuntu-os-installation" || row.Tasks[0].Namespace != "default" || row.Tasks[0].Hardware != "default/hw-1" {
 		t.Errorf("Tasks = %+v, want the translated Task", row.Tasks)
 	}
 	d := workflowDetail(wf)
 	if d.CompatibilityMode || d.TemplateRef != "ubuntu" {
 		t.Errorf("CompatibilityMode = %v, TemplateRef = %q; want the Template named but not run", d.CompatibilityMode, d.TemplateRef)
 	}
-	if len(d.Tasks) != 1 || d.Tasks[0].AgentID != "52:54:00:00:00:01" {
-		t.Errorf("Tasks = %+v, want the Task on the hardwareMap Agent", d.Tasks)
-	}
-}
-
-func newTaskWorkflow() *tinkv1alpha2.Workflow {
-	timeout := int64(600)
-	start := metav1.Now()
-	return &tinkv1alpha2.Workflow{
-		ObjectMeta: metav1.ObjectMeta{Name: "provision", Namespace: "default", CreationTimestamp: metav1.Now()},
-		Spec: tinkv1alpha2.WorkflowSpec{
-			TimeoutSeconds: &timeout,
-			Tasks: []tinkv1alpha2.WorkflowTask{
-				{
-					AgentID: "52:54:00:00:00:02",
-					TaskRef: tinkv1alpha2.SimpleReference{Name: "install", Namespace: "default"},
-					Hardware: &tinkv1alpha2.WorkflowHardware{
-						HardwareRef: &tinkv1alpha2.SimpleReference{Name: "hw-v2", Namespace: "default"},
-						BootOptions: &tinkv1alpha2.BootOptions{BootMode: tinkv1alpha2.BootModeNetboot, ToggleNetboot: true},
-					},
-				},
-				{AgentID: "52:54:00:00:00:02", TaskRef: tinkv1alpha2.SimpleReference{Name: "reboot"}},
-			},
-		},
-		Status: tinkv1alpha2.WorkflowStatus{
-			Metadata: tinkv1alpha2.WorkflowMetadata{
-				Workflow: tinkv1alpha2.Metadata{State: tinkv1alpha2.StateRunning},
-				Task:     tinkv1alpha2.Metadata{Name: "install", AgentID: "52:54:00:00:00:02"},
-				Action:   tinkv1alpha2.Metadata{Name: "stream", State: tinkv1alpha2.StateRunning},
-			},
-			RenderedTasks: []tinkv1alpha2.TaskWithMetadata{{
-				Name:     "install",
-				Metadata: tinkv1alpha2.Metadata{AgentID: "52:54:00:00:00:02", State: tinkv1alpha2.StateRunning},
-				Actions: []tinkv1alpha2.ActionWithMetadata{
-					{Action: tinkv1alpha2.Action{Name: "wipe", Image: "alpine"}, Metadata: tinkv1alpha2.Metadata{State: tinkv1alpha2.StateSuccess, ExecutionDuration: "3s", StartTime: &start}},
-					{Action: tinkv1alpha2.Action{Name: "stream", Image: "image2disk"}, Metadata: tinkv1alpha2.Metadata{State: tinkv1alpha2.StateRunning}},
-				},
-			}},
-			Conditions: []tinkv1alpha2.WorkflowCondition{{Type: tinkv1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionTrue, Reason: "Rendered"}},
-		},
+	// The Task runs on its Hardware's Agent; the hardwareMap is in the vars it reads.
+	if len(d.Tasks) != 1 || d.Tasks[0].Hardware != "default/hw-1" || rowValue(d.Details, "Vars") != "device_1=52:54:00:00:00:01" {
+		t.Errorf("Tasks = %+v, Vars = %q; want the Task on its Hardware, the hardwareMap in the vars", d.Tasks, rowValue(d.Details, "Vars"))
 	}
 }
 
 func TestWorkflowDetailV1Alpha2(t *testing.T) {
-	wf := newTaskWorkflow()
+	wf := newNamedTaskWorkflow()
 	row := toWorkflowRow(*wf)
-	if row.State != "Running" || row.Task != "install" || row.Action != "stream" || row.Agent != "52:54:00:00:00:02" || row.TemplateRef != "" {
+	if row.State != "Running" || row.Task != "install" || row.Action != "stream" || row.Agent != agentOne || row.TemplateRef != "" {
 		t.Errorf("row = %+v", row)
 	}
-	if len(row.Tasks) != 2 || row.Tasks[1].Namespace != "default" {
-		t.Errorf("Tasks = %+v, want both, defaulting the namespace to the Workflow's", row.Tasks)
+	if len(row.Tasks) != 3 || row.Tasks[1].Namespace != "default" {
+		t.Errorf("Tasks = %+v, want all, in the Workflow's namespace", row.Tasks)
 	}
 
 	d := workflowDetail(wf)
 	if d.CompatibilityMode {
 		t.Error("a v1alpha2 Workflow runs Tasks")
 	}
-	if len(d.Hardware) != 1 || d.Hardware[0] != "default/hw-v2" {
-		t.Errorf("Hardware = %v", d.Hardware)
-	}
-	if d.Tasks[0].BootOptions != "netboot, toggles netboot" || d.Tasks[0].Hardware != "default/hw-v2" {
+	if d.Tasks[0].BootOptions != "Netboot, EnabledDuringTask" || d.Tasks[0].Hardware != "default/hw-v2" {
 		t.Errorf("first task = %+v", d.Tasks[0])
 	}
 	if got := rowValue(d.Details, "Timeout"); got != "600s" {
 		t.Errorf("Timeout = %q", got)
 	}
-	if len(d.RenderedTasks) != 1 || len(d.RenderedTasks[0].Actions) != 2 {
+	if len(d.RenderedTasks) != 3 || len(d.RenderedTasks[1].Actions) != 2 {
 		t.Fatalf("RenderedTasks = %+v", d.RenderedTasks)
 	}
-	if a := d.RenderedTasks[0].Actions[0]; a.State != "Success" || a.Duration != "3s" || a.Started == "" {
+	if a := d.RenderedTasks[0].Actions[0]; a.State != "Succeeded" || a.Started == "" {
 		t.Errorf("first action = %+v", a)
-	}
-	if d.TemplateRendering != "successful" || len(d.Conditions) != 1 || d.Conditions[0].Reason != "Rendered" {
-		t.Errorf("rendering = %q, conditions = %+v", d.TemplateRendering, d.Conditions)
 	}
 }
 
 func TestHandleWorkflowDetailV1Alpha2(t *testing.T) {
-	kubeClient := newFakeKubeClient(newTestNamespace("default"), newTaskWorkflow())
+	kubeClient := newFakeKubeClient(newTestNamespace("default"), newNamedTaskWorkflow())
 	c, w := setupTestContext("/workflows/default/provision", kubeClient)
 	c.Params = gin.Params{{Key: "namespace", Value: "default"}, {Key: "name", Value: "provision"}}
 
@@ -248,7 +211,7 @@ func TestHandleWorkflowDetailV1Alpha2(t *testing.T) {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"Rendered Tasks", "image2disk", `href="/tasks/default/install"`, `href="/hardware/default/hw-v2"`, "TemplateRenderedSuccess"} {
+	for _, want := range []string{"Rendered Tasks", "image2disk", `href="/tasks/default/install-os"`, `href="/hardware/default/hw-v2"`, "TemplateRenderedSuccess"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("response should contain %q", want)
 		}

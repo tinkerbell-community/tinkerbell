@@ -31,15 +31,15 @@ func TestMachineName(t *testing.T) {
 
 func TestHardwareIndexes(t *testing.T) {
 	hw := &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{
-		AgentID:  "agent1",
+		Agent:    &v1alpha2.Agent{ID: "agent1"},
 		Instance: &v1alpha2.Instance{LookupID: "lookup1"},
 		NetworkInterfaces: v1alpha2.NetworkInterfaces{
 			"00:00:00:00:00:02": {IPAM: &v1alpha2.IPAM{
-				IPv4: &v1alpha2.IP{Address: "192.168.2.2"},
-				IPv6: &v1alpha2.IP{Address: "2001:DB8:0::2"},
+				IPv4: &v1alpha2.IPConfig{Address: "192.168.2.2"},
+				IPv6: &v1alpha2.IPConfig{Address: "2001:DB8:0::2"},
 			}},
-			"AA:00:00:00:00:01": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "192.168.2.1"}}},
-			"00:00:00:00:00:03": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{}}},
+			"AA:00:00:00:00:01": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: "192.168.2.1"}}},
+			"00:00:00:00:00:03": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{}}},
 			"00:00:00:00:00:04": {},
 		},
 	}}
@@ -79,20 +79,48 @@ func TestHardwareIndexes(t *testing.T) {
 
 func TestWorkflowIndexes(t *testing.T) {
 	running := &v1alpha2.Workflow{
-		Spec: v1alpha2.WorkflowSpec{Tasks: []v1alpha2.WorkflowTask{{AgentID: "agent2"}, {AgentID: "agent1"}, {AgentID: "agent2"}, {}}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tink"},
+		Spec: v1alpha2.WorkflowSpec{
+			Agents: []v1alpha2.WorkflowAgent{{ID: "scoped2"}, {ID: "scoped1"}},
+			Tasks: []v1alpha2.WorkflowTask{
+				{Name: "a", Target: v1alpha2.WorkflowTaskTarget{AgentID: "agent2"}},
+				{Name: "b", Target: v1alpha2.WorkflowTaskTarget{AgentID: "agent1"}},
+				{Name: "c", Target: v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: "hw2"}}},
+				{Name: "d", Target: v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: "hw1"}}},
+				{Name: "e", Target: v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: "hw2"}}},
+			},
+		},
+		Status: v1alpha2.WorkflowStatus{Tasks: []v1alpha2.WorkflowTaskStatus{
+			{Name: "a", AgentID: "finished", State: v1alpha2.WorkflowTaskStateSucceeded},
+			{Name: "b", AgentID: "agent2", State: v1alpha2.WorkflowTaskStateRunning},
+			{Name: "c", AgentID: "hw-agent", State: v1alpha2.WorkflowTaskStatePending},
+		}},
 	}
-	running.Status.Metadata.Task.AgentID = "agent2"
+	// The current Task is the first that has not finished, even before it has an Agent.
+	unassigned := &v1alpha2.Workflow{Status: v1alpha2.WorkflowStatus{Tasks: []v1alpha2.WorkflowTaskStatus{
+		{Name: "a", State: v1alpha2.WorkflowTaskStatePending},
+		{Name: "b", AgentID: "later", State: v1alpha2.WorkflowTaskStatePending},
+	}}}
+	finished := &v1alpha2.Workflow{Status: v1alpha2.WorkflowStatus{Tasks: []v1alpha2.WorkflowTaskStatus{
+		{Name: "a", AgentID: "agent1", State: v1alpha2.WorkflowTaskStateSucceeded},
+		{Name: "b", AgentID: "agent2", State: v1alpha2.WorkflowTaskStateFailed},
+	}}}
 	tests := map[string]struct {
 		extract client.IndexerFunc
 		obj     client.Object
 		want    []string
 	}{
-		"current agent":             {extract: WorkflowAgentID, obj: running, want: []string{"agent2"}},
-		"no current agent":          {extract: WorkflowAgentID, obj: &v1alpha2.Workflow{}, want: []string{}},
-		"current agent of v1alpha1": {extract: WorkflowAgentID, obj: &v1alpha1.Workflow{}},
-		"task agents":               {extract: WorkflowTaskAgentIDs, obj: running, want: []string{"agent1", "agent2"}},
-		"no tasks":                  {extract: WorkflowTaskAgentIDs, obj: &v1alpha2.Workflow{}, want: []string{}},
-		"task agents of v1alpha1":   {extract: WorkflowTaskAgentIDs, obj: &v1alpha1.Workflow{}},
+		"current agent and the Workflow's agents": {extract: WorkflowAgentID, obj: running, want: []string{"agent2", "scoped1", "scoped2"}},
+		"current Task without an agent yet":       {extract: WorkflowAgentID, obj: unassigned, want: []string{}},
+		"only finished Tasks":                     {extract: WorkflowAgentID, obj: finished, want: []string{}},
+		"no status":                               {extract: WorkflowAgentID, obj: &v1alpha2.Workflow{}, want: []string{}},
+		"current agent of v1alpha1":               {extract: WorkflowAgentID, obj: &v1alpha1.Workflow{}},
+		"task agents, targeted and recorded":      {extract: WorkflowTaskAgentIDs, obj: running, want: []string{"agent1", "agent2", "finished", "hw-agent"}},
+		"no tasks":                                {extract: WorkflowTaskAgentIDs, obj: &v1alpha2.Workflow{}, want: []string{}},
+		"task agents of v1alpha1":                 {extract: WorkflowTaskAgentIDs, obj: &v1alpha1.Workflow{}},
+		"hardware, once each, in the namespace":   {extract: WorkflowHardwareKeys, obj: running, want: []string{"tink/hw1", "tink/hw2"}},
+		"no hardware":                             {extract: WorkflowHardwareKeys, obj: &v1alpha2.Workflow{}, want: []string{}},
+		"hardware of v1alpha1":                    {extract: WorkflowHardwareKeys, obj: &v1alpha1.Workflow{}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -154,18 +154,18 @@ func newTestPolicy(name string) *tinkv1alpha2.Policy {
 			Name: name, Namespace: namespace, CreationTimestamp: metav1.Now(),
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "tinkerbell.org/v1alpha1", Kind: "WorkflowRuleSet", Name: name}},
 		},
-		Spec: tinkv1alpha2.PolicySpec{Rules: tinkv1alpha2.Rules{
-			WorkflowAutoCreation: []tinkv1alpha2.WorkflowRule{{
-				Rules: []tinkv1alpha2.AgentAttributes{{
-					Chassis: &tinkv1alpha2.Chassis{Vendor: tinkv1alpha2.FieldPattern{tinkv1alpha2.PatternValue{Raw: json.RawMessage(`"Dell"`)}}},
-				}},
+		Spec: tinkv1alpha2.PolicySpec{
+			WorkflowAutoCreation: &tinkv1alpha2.WorkflowAutoCreationRules{Rules: []tinkv1alpha2.WorkflowRule{{
+				Name:              "install-dell",
+				Priority:          10,
+				AttributesPattern: tinkv1alpha2.AttributesPattern{Raw: json.RawMessage(`{"chassis":{"vendor":"Dell"}}`)},
 				Config: tinkv1alpha2.WorkflowConfig{
 					Disabled: &disabled,
-					Tasks:    []tinkv1alpha2.WorkflowTaskConfig{{TaskRef: tinkv1alpha2.SimpleReference{Name: "install", Namespace: namespace}}},
+					Tasks:    []tinkv1alpha2.WorkflowTaskConfig{{Name: "os", TaskRef: tinkv1alpha2.SimpleReference{Name: "install"}}},
 				},
-			}},
-			ReferenceAccess: &tinkv1alpha2.ReferenceRules{},
-		}},
+			}}},
+			ReferenceAccess: &tinkv1alpha2.ReferenceAccessRules{},
+		},
 	}
 }
 
@@ -201,7 +201,7 @@ func TestHandlePolicyDetail(t *testing.T) {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"Workflow Auto-Creation Rule 1", "Dell", `href="/tasks/default/install"`, "Reference Access", "Translated From Rule Set"} {
+	for _, want := range []string{"Workflow Auto-Creation Rule 1: install-dell (priority 10)", "Dell", `href="/tasks/default/install"`, "Reference Access", "Translated From Rule Set"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("response should contain %q", want)
 		}

@@ -13,3 +13,5 @@ func gvr(c *apiv1.CustomResourceDefinition, version string) schema.GroupVersionR
 func isNotFound(err error) bool { return apierrors.IsNotFound(err) }
 
 func isConflict(err error) bool { return apierrors.IsConflict(err) }
+
+func isAlreadyExists(err error) bool { return apierrors.IsAlreadyExists(err) }

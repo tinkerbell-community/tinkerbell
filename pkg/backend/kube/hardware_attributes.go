@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
-	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -17,7 +16,7 @@ const inBandFieldOwner = "tink-server"
 // ApplyHardwareInBandAttributes issues a Server-Side Apply patch for
 // status.attributes.inBand, scoped to only that path so it never conflicts
 // with Rufio's writes to the sibling status.attributes.outOfBand subtree.
-func (b *Backend) ApplyHardwareInBandAttributes(ctx context.Context, name, namespace string, attrs *inventory.Attributes) error {
+func (b *Backend) ApplyHardwareInBandAttributes(ctx context.Context, name, namespace string, attrs *v1alpha2.Attributes) error {
 	apiVersion := v1alpha2.GroupVersion.String()
 	kind := "Hardware"
 	applyConfig := &v1alpha2.HardwareApplyConfiguration{

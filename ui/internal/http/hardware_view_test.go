@@ -60,7 +60,13 @@ func legacyHardwareStatus(hw tinkv1alpha1.Hardware) string {
 func v1alpha1Interface(mac, ip string, family int64) tinkv1alpha1.Interface {
 	iface := tinkv1alpha1.Interface{DHCP: &tinkv1alpha1.DHCP{MAC: mac}}
 	if ip != "" {
-		iface.DHCP.IP = &tinkv1alpha1.IP{Address: ip, Family: family}
+		// v1alpha2 keeps an address only with its prefix: v1alpha1 has no
+		// IPv6 netmask, so it is written as a decimal prefix length.
+		netmask := "255.255.255.0"
+		if family == 6 {
+			netmask = "64"
+		}
+		iface.DHCP.IP = &tinkv1alpha1.IP{Address: ip, Netmask: netmask, Family: family}
 	}
 	return iface
 }
@@ -168,46 +174,56 @@ func newDualStackHardware() *tinkv1alpha2.Hardware {
 	return &tinkv1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Name: "hw-v2", Namespace: "default", CreationTimestamp: metav1.Now()},
 		Spec: tinkv1alpha2.HardwareSpec{
-			Arch:    "arm64",
-			AgentID: "52:54:00:00:00:02",
+			Platform: &tinkv1alpha2.Platform{Arch: "arm64", Firmware: tinkv1alpha2.FirmwareInterfaceUEFI},
+			Agent:    &tinkv1alpha2.Agent{ID: "52:54:00:00:00:02"},
 			NetworkInterfaces: tinkv1alpha2.NetworkInterfaces{
 				"52:54:00:00:00:02": {
 					IPAM: &tinkv1alpha2.IPAM{
-						IPv4: &tinkv1alpha2.IP{Address: "192.168.2.10", Prefix: "24", Gateway: "192.168.2.1", Nameservers: []tinkv1alpha2.Nameserver{"1.1.1.1", "8.8.8.8"}},
-						IPv6: &tinkv1alpha2.IP{Address: "2001:db8::10", Prefix: "64", Hostname: ptrTo("node-1")},
+						Hostname: ptrTo("node-1"),
+						VLANID:   ptrTo(int32(40)),
+						IPv4:     &tinkv1alpha2.IPConfig{Address: "192.168.2.10", Prefix: 24, Gateway: "192.168.2.1", Nameservers: []tinkv1alpha2.Nameserver{"1.1.1.1", "8.8.8.8"}},
+						IPv6:     &tinkv1alpha2.IPConfig{Address: "2001:db8::10", Prefix: 64},
 					},
 					DHCP: &tinkv1alpha2.DHCP{
 						IPv4: &tinkv1alpha2.DHCPv4{LeaseTimeSeconds: ptrTo(int64(86400))},
-						IPv6: &tinkv1alpha2.DHCPv6{ValidLifetime: ptrTo(int64(3600)), PreferredLifetime: ptrTo(int64(1800))},
+						IPv6: &tinkv1alpha2.DHCPv6{ValidLifetimeSeconds: ptrTo(int64(3600)), PreferredLifetimeSeconds: ptrTo(int64(1800))},
 					},
 					Netboot: &tinkv1alpha2.Netboot{IPv6: &tinkv1alpha2.Netbootv6{BootFileURL: "tftp://[2001:db8::1]/ipxe.efi"}},
 				},
-				"52:54:00:00:00:01": {Netboot: &tinkv1alpha2.Netboot{Disabled: true}},
+				"52:54:00:00:00:01": {Netboot: &tinkv1alpha2.Netboot{Disabled: ptrTo(true)}},
 			},
 			Instance: &tinkv1alpha2.Instance{
 				LookupID: "node-1",
 				SSHKeys:  []string{"ssh-ed25519 AAAA"},
-				Userdata: ptrTo("#cloud-config\n"),
-				OSIE:     &tinkv1alpha2.OSIE{KernelURL: "http://osie/vmlinuz", KernelParams: []string{"console=ttyS0"}},
+				UserData: ptrTo("#cloud-config\n"),
 			},
-			BMC: &tinkv1alpha2.BMC{
-				BootMode: tinkv1alpha2.FirmwareModeUEFI,
-				Connection: &bmcv1alpha2.Connection{
-					Host:           "10.0.0.5",
-					Port:           443,
-					CredentialsRef: bmcv1alpha2.SimpleReference{Name: "bmc-creds", Namespace: "default"},
+			OSIE: &tinkv1alpha2.OSIE{KernelURL: "http://osie/vmlinuz", KernelParams: []string{"console=ttyS0"}},
+			BMC: &tinkv1alpha2.HardwareBMC{
+				Connection: bmcv1alpha2.Connection{
+					Host:                 "10.0.0.5",
+					CredentialsSecretRef: &bmcv1alpha2.CredentialsSecretReference{Name: "bmc-creds"},
+					ProviderSelection: &bmcv1alpha2.ProviderSelection{
+						Policy:    bmcv1alpha2.ProviderSelectionPolicyOnly,
+						Providers: []bmcv1alpha2.ProviderName{"redfish", "ipmitool"},
+					},
+					TLS: &bmcv1alpha2.TLS{VerificationDisabled: ptrTo(false)},
 					ProviderOptions: &bmcv1alpha2.ProviderOptions{
 						Redfish: &bmcv1alpha2.RedfishOptions{Port: 8443},
 					},
 				},
+				Jobs:               &tinkv1alpha2.BMCJobs{Disabled: ptrTo(true)},
+				VirtualMediaDevice: tinkv1alpha2.VirtualMediaBootDeviceUSBCDROM,
 			},
+			Workflows: &tinkv1alpha2.HardwareWorkflows{EnrollmentEnabled: ptrTo(true)},
 			References: map[string]tinkv1alpha2.Reference{
-				"lvm": {Resource: "configmaps", Version: "v1", Name: "lvm", Namespace: "default"},
+				"lvm": {Resource: "configmaps", Version: "v1", Name: "lvm"},
 			},
 		},
 		Status: tinkv1alpha2.HardwareStatus{
-			Conditions: []bmcv1alpha2.Condition{
-				{Type: bmcv1alpha2.ConditionTypeBMCContactable, Status: bmcv1alpha2.ConditionStatusTrue, Message: "reachable"},
+			Conditions: []metav1.Condition{
+				{Type: tinkv1alpha2.HardwareConditionContactable, Status: metav1.ConditionTrue, Reason: tinkv1alpha2.HardwareReasonReachable, Message: "reachable"},
+				{Type: tinkv1alpha2.HardwareConditionPoweredOn, Status: metav1.ConditionTrue, Reason: tinkv1alpha2.HardwareReasonOn},
+				{Type: tinkv1alpha2.HardwareConditionHealthy, Status: metav1.ConditionFalse, Reason: tinkv1alpha2.HardwareReasonComponentWarning, Message: "fan 2 is slow"},
 			},
 		},
 	}
@@ -233,7 +249,8 @@ func TestGetHardwareInterfacesV1Alpha2(t *testing.T) {
 		{iface.IPv4, "Gateway", "192.168.2.1"},
 		{iface.IPv4, "Nameservers", "1.1.1.1, 8.8.8.8"},
 		{iface.IPv6, "Address", "2001:db8::10/64"},
-		{iface.IPv6, "Hostname", "node-1"},
+		{iface.IPAM, "Hostname", "node-1"},
+		{iface.IPAM, "VLAN ID", "40"},
 		{iface.DHCP, "DHCPv4", "Enabled"},
 		{iface.DHCP, "Lease Time", "86400s"},
 		{iface.DHCP, "DHCPv6", "Enabled"},
@@ -260,11 +277,15 @@ func TestHardwareDetailV1Alpha2(t *testing.T) {
 		{d.Instance, "SSH Keys", "1 key"},
 		{d.Instance, "OSIE Kernel", "http://osie/vmlinuz"},
 		{d.Instance, "Kernel Parameters", "console=ttyS0"},
-		{d.BMC, "Boot Mode", "UEFI"},
+		{d.Spec, "Firmware", "UEFI"},
+		{d.Spec, "Auto Enrollment", "Enabled"},
 		{d.BMC, "Host", "10.0.0.5"},
-		{d.BMC, "Port", "443"},
-		{d.BMC, "Credentials", "default/bmc-creds"},
-		{d.References, "lvm", "configmaps/v1 default/lvm"},
+		{d.BMC, "Credentials", "bmc-creds"},
+		{d.BMC, "Provider Selection", "Only: redfish, ipmitool"},
+		{d.BMC, "TLS", "Verified"},
+		{d.BMC, "Jobs", "Disabled"},
+		{d.BMC, "Virtual Media Boot Device", "USBCDROM"},
+		{d.References, "lvm", "configmaps/v1 lvm"},
 	} {
 		if got := rowValue(tc.rows, tc.name); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.name, got, tc.want)
@@ -276,8 +297,11 @@ func TestHardwareDetailV1Alpha2(t *testing.T) {
 	if !strings.Contains(d.BMCProviderOptions, "port: 8443") {
 		t.Errorf("BMCProviderOptions = %q, want the redfish port", d.BMCProviderOptions)
 	}
-	if len(d.Conditions) != 1 || d.Conditions[0].Type != "Contactable" || d.Conditions[0].Status != "True" {
-		t.Errorf("Conditions = %+v, want Contactable True", d.Conditions)
+	if len(d.Conditions) != 3 || d.Conditions[0].Type != "Contactable" || d.Conditions[0].Status != "True" || d.Conditions[0].Reason != "Reachable" {
+		t.Fatalf("Conditions = %+v, want Contactable, PoweredOn, Healthy", d.Conditions)
+	}
+	if h := d.Conditions[2]; h.Type != "Healthy" || h.Status != "False" || h.Reason != "ComponentWarning" || h.Message != "fan 2 is slow" {
+		t.Errorf("Healthy = %+v", h)
 	}
 }
 
@@ -309,7 +333,7 @@ func TestHandleHardwareDetailV1Alpha2(t *testing.T) {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"192.168.2.10/24", "2001:db8::10/64", "Valid Lifetime", "10.0.0.5", "Conditions", "Contactable", "User Data"} {
+	for _, want := range []string{"192.168.2.10/24", "2001:db8::10/64", "Valid Lifetime", "10.0.0.5", "Conditions", "Contactable", "PoweredOn", "Healthy", "ComponentWarning", "User Data"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("response should contain %q", want)
 		}

@@ -445,9 +445,9 @@ func attributesFromDevice(device *common.Device, collectionMethod string, t *met
 		if c == nil {
 			continue
 		}
-		cores := convertOrZero[uint32](logger, "cpu.cores", c.Cores)
-		threads := convertOrZero[uint32](logger, "cpu.threads", c.Threads)
-		clockSpeedMHz := convertOrZero[uint32](logger, "cpu.clockSpeedMHz", c.ClockSpeedHz/1_000_000)
+		cores := convertOrZero[int32](logger, "cpu.cores", c.Cores)
+		threads := convertOrZero[int32](logger, "cpu.threads", c.Threads)
+		clockSpeedMHz := convertOrZero[int32](logger, "cpu.clockSpeedMHz", c.ClockSpeedHz/1_000_000)
 		socket := inventory.CPUSocket{
 			Slot:            c.Slot,
 			Vendor:          c.Vendor,
@@ -471,7 +471,7 @@ func attributesFromDevice(device *common.Device, collectionMethod string, t *met
 		if m == nil {
 			continue
 		}
-		speedMHz := convertOrZero[uint32](logger, "memory.speedMHz", m.ClockSpeedHz/1_000_000)
+		speedMHz := convertOrZero[int32](logger, "memory.speedMHz", m.ClockSpeedHz/1_000_000)
 		module := inventory.MemoryModule{
 			Slot:            m.Slot,
 			Vendor:          m.Vendor,
@@ -695,8 +695,8 @@ func networkInterfaceFromCommon(n *common.NIC, logger logr.Logger) *inventory.Ne
 		if p == nil {
 			continue
 		}
-		speedMbps := convertOrZero[uint32](logger, "networkInterface.port.speedMbps", p.SpeedBits/1_000_000)
-		mtu := convertOrZero[uint32](logger, "networkInterface.port.mtu", p.MTUSize)
+		speedMbps := convertOrZero[int32](logger, "networkInterface.port.speedMbps", p.SpeedBits/1_000_000)
+		mtu := convertOrZero[int32](logger, "networkInterface.port.mtu", p.MTUSize)
 		port := inventory.NetworkPort{
 			PortID:     cmp.Or(p.PhysicalID, p.ID),
 			MAC:        strings.ToLower(p.MacAddress),

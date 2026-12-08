@@ -300,12 +300,12 @@ func (t *testProvider) ImportSecureBootCertificate(_ context.Context, database b
 
 // newMockBMCClientFactoryFunc returns a new BMCClientFactoryFunc.
 func newTestClient(provider *testProvider) controller.ClientFunc {
-	return func(ctx context.Context, log logr.Logger, hostIP, username, password string, opts *controller.BMCOptions) (*bmclib.Client, error) {
-		o := opts.Translate(hostIP)
+	return func(ctx context.Context, log logr.Logger, conn *bmcv2.Connection, creds controller.Credentials) (*bmclib.Client, error) {
+		o := controller.Translate(conn, creds)
 		reg := registrar.NewRegistry(registrar.WithLogger(log))
 		reg.Register(provider.Name(), provider.Protocol(), provider.Features(), nil, provider)
 		o = append(o, bmclib.WithLogger(log), bmclib.WithRegistry(reg))
-		cl := bmclib.NewClient(hostIP, username, password, o...)
+		cl := bmclib.NewClient(conn.Host, creds.Username, creds.Password, o...)
 		return cl, cl.Open(ctx)
 	}
 }

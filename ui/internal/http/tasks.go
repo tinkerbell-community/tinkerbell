@@ -143,10 +143,10 @@ func taskAction(a tinkv1alpha2.Action) templates.TaskAction {
 	if a.If != "" {
 		out.Details = append(out.Details, "if "+a.If)
 	}
-	if a.Retries > 0 {
-		out.Details = append(out.Details, "retries: "+strconv.Itoa(a.Retries))
+	if a.Retries != nil && *a.Retries > 0 {
+		out.Details = append(out.Details, "retries: "+strconv.Itoa(int(*a.Retries)))
 	}
-	if a.Background {
+	if isTrue(a.Background) {
 		out.Details = append(out.Details, "runs in the background")
 	}
 	if a.Namespaces.PID != "" {

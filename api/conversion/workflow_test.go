@@ -1,7 +1,9 @@
 package conversion
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	bmcv1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
@@ -84,23 +86,96 @@ func TestWorkflowToV1Alpha2Mapping(t *testing.T) {
 	if got.Annotations[AnnotationTemplate] != "tpl1" {
 		t.Errorf("template annotation: %v", got.Annotations)
 	}
-	if got.Spec.Globals == nil || got.Spec.Globals.TemplateMap["device_1"] != "52:54:00:00:00:01" {
-		t.Errorf("hardwareMap -> globals.templateMap: %+v", got.Spec.Globals)
+	if got.Spec.Vars["device_1"] != "52:54:00:00:00:01" {
+		t.Errorf("hardwareMap -> vars: %+v", got.Spec.Vars)
 	}
-	if len(got.Spec.Tasks) != 1 || got.Spec.Tasks[0].Hardware.HardwareRef.Name != "hw1" || got.Spec.Tasks[0].Hardware.HardwareRef.Namespace != "tink" {
+	if len(got.Spec.Tasks) != 1 || got.Spec.Tasks[0].Target.HardwareRef.Name != "hw1" || got.Spec.Tasks[0].Name != "template" || got.Spec.Tasks[0].RenderPolicy != v1alpha2.RenderPolicyOnCreate {
 		t.Fatalf("hardware binding: %+v", got.Spec.Tasks)
 	}
-	bo := got.Spec.Tasks[0].Hardware.BootOptions
-	if bo.BootMode != v1alpha2.BootModeIsoboot || !bo.ToggleNetboot || bo.Customboot.PreOperations[0].BootDevice.Name != "pxe" || bo.Customboot.PreOperations[0].BootDevice.Persistent {
+	bo := got.Spec.Tasks[0].Boot
+	if bo.Method != v1alpha2.BootMethodISOBoot || bo.NetbootPolicy != v1alpha2.NetbootPolicyEnabledDuringTask || bo.ISOBoot.URL != "http://iso.example.com/hook.iso" {
 		t.Errorf("boot options: %+v", bo)
 	}
-	st := got.Status
-	if st.Metadata.Workflow.State != v1alpha2.StateRunning || st.Metadata.Action.Name != "write" || st.Metadata.Task.AgentID != "52:54:00:00:00:01" {
-		t.Errorf("metadata: %+v", st.Metadata)
+
+	// Boot options without any: the marker that lets a task have no taskRef.
+	plain := v1Workflow()
+	plain.Spec.BootOptions = v1alpha1.BootOptions{}
+	if b := wfToV2(t, plain).Spec.Tasks[0].Boot; b == nil || !isNoopBoot(*b) || b.NetbootPolicy != v1alpha2.NetbootPolicyUnchanged {
+		t.Errorf("no boot options: boot = %+v, want netbootPolicy Unchanged", b)
 	}
-	a := st.RenderedTasks[0].Actions[0]
-	if a.Command != "sh" || len(a.Args) != 2 || a.Namespaces.PID != "host" || deref(a.TimeoutSeconds) != 600 || a.Metadata.Message != "done" {
+	// No Hardware: no task, because a v1alpha2 task needs one to boot; the options stay in the stash.
+	none := v1Workflow()
+	none.Spec.HardwareRef = ""
+	if tasks := wfToV2(t, none).Spec.Tasks; len(tasks) != 0 {
+		t.Errorf("tasks without a hardwareRef: %+v", tasks)
+	}
+	// customboot keeps its operations.
+	custom := v1Workflow()
+	custom.Spec.BootOptions.BootMode = v1alpha1.BootModeCustomboot
+	cb := wfToV2(t, custom).Spec.Tasks[0].Boot.CustomBoot
+	if cb == nil || cb.PreOperations[0].BootDevice.Name != bmcv2.BootDevicePXE || cb.PreOperations[0].BootDevice.Override != "" || cb.PreOperations[0].BootDevice.Mode != bmcv2.BootDeviceModeUEFI || *cb.PostOperations[0].Power != bmcv2.PowerOperationOff {
+		t.Errorf("customboot: %+v", cb)
+	}
+
+	st := got.Status
+	if len(st.Tasks) != 1 || st.Tasks[0].State != v1alpha2.WorkflowTaskStateRunning || st.Tasks[0].ID != "t1" || st.Tasks[0].AgentID != "52:54:00:00:00:01" {
+		t.Fatalf("tasks: %+v", st.Tasks)
+	}
+	if a := st.Tasks[0].Actions[1]; a.ID != "a2" || a.State != v1alpha2.ActionStateRunning || a.Name != "write" {
+		t.Errorf("current action: %+v", a)
+	}
+	a := st.Tasks[0].Actions[0]
+	if a.Command != "sh" || len(a.Args) != 2 || a.Namespaces.PID != "host" || deref(a.TimeoutSeconds) != 600 || a.Message != "done" || a.State != v1alpha2.ActionStateSucceeded {
 		t.Errorf("action: %+v", a)
+	}
+	if a.Env["A"] != "1" || !slices.Equal(a.Volumes, []v1alpha2.Volume{"/dev:/dev"}) {
+		t.Errorf("the task's environment and volumes are merged into its actions: %+v %+v", a.Env, a.Volumes)
+	}
+	if want := time.Unix(1000-1800, 0); !st.StartTime.Time.Equal(want) {
+		t.Errorf("startTime = %v, want the global stop less the timeout, %v", st.StartTime, want)
+	}
+	if b := st.Tasks[0].Boot; b == nil || b.NetbootEnabledTime == nil || b.NetbootDisabledTime != nil || !b.Jobs["netboot"].Complete || b.Jobs["netboot"].UID != "u1" {
+		t.Errorf("boot status: %+v", b)
+	}
+	var succeeded, rendered *metav1.Condition
+	for i, c := range st.Conditions {
+		switch c.Type {
+		case v1alpha2.WorkflowConditionSucceeded:
+			succeeded = &st.Conditions[i]
+		case v1alpha2.TemplateRenderedSuccess:
+			rendered = &st.Conditions[i]
+		}
+	}
+	if succeeded == nil || succeeded.Status != metav1.ConditionUnknown || succeeded.Reason != v1alpha2.ReasonRunning || rendered == nil || rendered.Status != metav1.ConditionTrue {
+		t.Errorf("conditions: %+v", st.Conditions)
+	}
+}
+
+// StateToV1Alpha1 and StateToV1Alpha2 are inverse for the states v1alpha1 has.
+func TestStateConversion(t *testing.T) {
+	for v1, v2 := range map[v1alpha1.WorkflowState]v1alpha2.WorkflowTaskState{
+		v1alpha1.WorkflowStatePreparing: v1alpha2.WorkflowTaskStatePreparing,
+		v1alpha1.WorkflowStatePending:   v1alpha2.WorkflowTaskStateWaitingForAgent,
+		v1alpha1.WorkflowStateRunning:   v1alpha2.WorkflowTaskStateRunning,
+		v1alpha1.WorkflowStatePost:      v1alpha2.WorkflowTaskStateFinishing,
+		v1alpha1.WorkflowStateSuccess:   v1alpha2.WorkflowTaskStateSucceeded,
+		v1alpha1.WorkflowStateFailed:    v1alpha2.WorkflowTaskStateFailed,
+	} {
+		if got := StateToV1Alpha2(v1); got != v2 {
+			t.Errorf("StateToV1Alpha2(%s) = %s, want %s", v1, got, v2)
+		}
+		if got := StateToV1Alpha1(v2); got != v1 {
+			t.Errorf("StateToV1Alpha1(%s) = %s, want %s", v2, got, v1)
+		}
+	}
+	if got := StateToV1Alpha2("STATE_PENDING"); got != v1alpha2.WorkflowTaskStateWaitingForAgent {
+		t.Errorf("the deprecated STATE_PENDING = %s", got)
+	}
+	if got := StateToV1Alpha2(v1alpha1.WorkflowStateTimeout); got != v1alpha2.WorkflowTaskStateFailed {
+		t.Errorf("a timeout is a failed task, got %s", got)
+	}
+	if got := StateToV1Alpha1(v1alpha2.WorkflowTaskStatePending); got != "" {
+		t.Errorf("a task that has not started has no v1alpha1 state, got %q", got)
 	}
 }
 
@@ -113,39 +188,95 @@ func TestWorkflowRoundTripFromV1Alpha1(t *testing.T) {
 	}
 }
 
-// The v1alpha1 Workflow engine keeps writing v1alpha1 status until it moves to
-// v1alpha2, so a v1alpha1 status must survive v1alpha2 storage on its own.
+// A v1alpha1 status that went through v1alpha2 comes back as it was while the v1alpha2 status is
+// unchanged. Once it changes, the v1alpha1 status is derived from it again (the derivation does not
+// need the stash).
 func TestWorkflowStatusRoundTrip(t *testing.T) {
-	orig := v1Workflow().Status
-	back := workflowStatusToV1(workflowStatusToV2(orig))
-	if d := cmp.Diff(orig, back, cmpOpts...); d != "" {
+	orig := v1Workflow()
+	hub := wfToV2(t, orig)
+	back := wfToV1(t, hub)
+	if d := cmp.Diff(apiRoundTrip(t, orig).Status, back.Status, cmpOpts...); d != "" {
 		t.Errorf("status round trip (-want +got):\n%s", d)
+	}
+
+	hub.Status.Tasks[0].Actions[1].State = v1alpha2.ActionStateSucceeded
+	hub.Status.Tasks[0].State = v1alpha2.WorkflowTaskStateSucceeded
+	for i, c := range hub.Status.Conditions {
+		if c.Type == v1alpha2.WorkflowConditionSucceeded {
+			hub.Status.Conditions[i] = metav1.Condition{
+				Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionTrue, Reason: v1alpha2.ReasonSucceeded, LastTransitionTime: metav1.Unix(2000, 0),
+			}
+		}
+	}
+	st := wfToV1(t, hub).Status
+	if st.State != v1alpha1.WorkflowStateSuccess || st.Tasks[0].Actions[1].State != v1alpha1.WorkflowStateSuccess || st.TemplateRendering != v1alpha1.TemplateRenderingSuccessful {
+		t.Errorf("derived status: state %s, task %+v, rendering %s", st.State, st.Tasks[0], st.TemplateRendering)
+	}
+}
+
+// The v1alpha1 status of a v1alpha2 Workflow that never saw v1alpha1: its state, current state, boot
+// options and global timeout come from the tasks, the Succeeded condition and the spec.
+func TestWorkflowStatusToV1Alpha1(t *testing.T) {
+	start := metav1.Unix(1000, 0)
+	wf := &v1alpha2.Workflow{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "tinkerbell.org/v1alpha2", Kind: "Workflow"},
+		ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: "tink", Annotations: map[string]string{annotationDisabled: "paused"}},
+		Spec:       v1alpha2.WorkflowSpec{TimeoutSeconds: ptr[int64](600)},
+		Status: v1alpha2.WorkflowStatus{
+			StartTime: &start,
+			Tasks: []v1alpha2.WorkflowTaskStatus{
+				{Name: "a", ID: "t1", AgentID: "ag", State: v1alpha2.WorkflowTaskStateSucceeded, Boot: &v1alpha2.BootStatus{NetbootEnabledTime: &start, NetbootDisabledTime: &start}},
+				{Name: "b", ID: "t2", AgentID: "ag2", State: v1alpha2.WorkflowTaskStateRunning, Actions: []v1alpha2.ActionStatus{
+					{Action: v1alpha2.Action{Name: "x", Image: "i"}, ID: "a1", State: v1alpha2.ActionStateSucceeded},
+					{Action: v1alpha2.Action{Name: "y", Image: "i"}, ID: "a2", State: v1alpha2.ActionStateRunning},
+				}},
+			},
+			Conditions: []metav1.Condition{{Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionUnknown, Reason: v1alpha2.ReasonRunning, LastTransitionTime: start}},
+		},
+	}
+	got := wfToV1(t, wf)
+	st := got.Status
+	if st.State != v1alpha1.WorkflowStateRunning || st.AgentID != "ag2" || st.GlobalTimeout != 600 || st.GlobalExecutionStop == nil || st.GlobalExecutionStop.Unix() != 1600 {
+		t.Errorf("status: %+v", st)
+	}
+	if c := st.CurrentState; c == nil || c.TaskID != "t2" || c.ActionID != "a2" || c.ActionName != "y" || c.State != v1alpha1.WorkflowStateRunning {
+		t.Errorf("current state: %+v", c)
+	}
+	if !st.BootOptions.AllowNetboot.ToggledTrue || !st.BootOptions.AllowNetboot.ToggledFalse {
+		t.Errorf("boot options: %+v", st.BootOptions)
+	}
+	if !deref(got.Spec.Disabled) {
+		t.Errorf("the disabled annotation is spec.disabled in v1alpha1: %+v", got.Spec)
+	}
+
+	wf.Status.Conditions[0] = metav1.Condition{Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionFalse, Reason: v1alpha2.ReasonTimedOut, LastTransitionTime: start}
+	wf.Status.Tasks[1].State = v1alpha2.WorkflowTaskStateFailed
+	if got := wfToV1(t, wf).Status.State; got != v1alpha1.WorkflowStateTimeout {
+		t.Errorf("a timed out Workflow is %s, want TIMEOUT", got)
 	}
 }
 
 func TestWorkflowRoundTripFromV1Alpha2(t *testing.T) {
+	hw := v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: "hw2"}}
 	orig := &v1alpha2.Workflow{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "tinkerbell.org/v1alpha2", Kind: "Workflow"},
 		ObjectMeta: metav1.ObjectMeta{Name: "wf2", Namespace: "tink"},
 		Spec: v1alpha2.WorkflowSpec{
-			Globals:        &v1alpha2.Extra{Env: map[string]string{"X": "1"}},
+			TaskInputs:     v1alpha2.TaskInputs{Env: map[string]string{"X": "1"}, Vars: map[string]string{"role": "cp"}},
 			TimeoutSeconds: ptr[int64](3600),
 			Tasks: []v1alpha2.WorkflowTask{
 				{
-					AgentID: "a1", TaskRef: v1alpha2.SimpleReference{Name: "install", Namespace: "tink"},
-					Hardware: &v1alpha2.WorkflowHardware{
-						HardwareRef: &v1alpha2.SimpleReference{Name: "hw2", Namespace: "tink"},
-						BootOptions: &v1alpha2.BootOptions{BootMode: v1alpha2.BootModeCustomboot, Customboot: &v1alpha2.Customboot{
-							PreOperations: []bmcv2.Operations{{PowerAction: ptr(bmcv2.PowerActionCycle), TimeoutSeconds: 30}},
-						}},
-					},
+					Name: "install", Target: hw, RenderPolicy: v1alpha2.RenderPolicyOnCreate, TaskRef: &v1alpha2.SimpleReference{Name: "install"},
+					Boot: &v1alpha2.Boot{Method: v1alpha2.BootMethodCustomBoot, CustomBoot: &v1alpha2.CustomBoot{
+						PreOperations: []bmcv2.Operation{{Power: ptr(bmcv2.PowerOperationPowerCycle), TimeoutSeconds: ptr[int64](30)}},
+					}},
 				},
-				{AgentID: "a1", TaskRef: v1alpha2.SimpleReference{Name: "reboot", Namespace: "tink"}},
+				{Name: "reboot", Target: hw, RenderPolicy: v1alpha2.RenderPolicyOnCreate, TaskRef: &v1alpha2.SimpleReference{Name: "reboot"}},
 			},
 		},
 	}
 	spoke := wfToV1(t, orig)
-	if spoke.Spec.HardwareRef != "hw2" || spoke.Spec.TemplateRef != "" || spoke.Spec.BootOptions.BootMode != "customboot" {
+	if spoke.Spec.HardwareRef != "hw2" || spoke.Spec.TemplateRef != "" || spoke.Spec.BootOptions.BootMode != "customboot" || spoke.Spec.HardwareMap["role"] != "cp" {
 		t.Errorf("v1alpha1 view: %+v", spoke.Spec)
 	}
 	back := wfToV2(t, spoke)
@@ -154,17 +285,26 @@ func TestWorkflowRoundTripFromV1Alpha2(t *testing.T) {
 		t.Errorf("round trip changed the Workflow (-want +got):\n%s", d)
 	}
 
-	// A v1alpha1 client disables it: the v1alpha2 tasks survive.
+	// A v1alpha1 client disables it: the v1alpha2 tasks survive, and the annotation disables it.
 	spoke.Spec.Disabled = ptr(true)
 	changed := wfToV2(t, spoke)
-	if len(changed.Spec.Tasks) != 2 || changed.Spec.Tasks[0].TaskRef.Name != "install" || !deref(changed.Spec.Disabled) || changed.Spec.Globals.Env["X"] != "1" {
-		t.Errorf("v1alpha2 spec lost after a v1alpha1 change: %+v", changed.Spec)
+	if len(changed.Spec.Tasks) != 2 || changed.Spec.Tasks[0].TaskRef.Name != "install" || changed.Annotations[annotationDisabled] == "" || changed.Spec.Env["X"] != "1" {
+		t.Errorf("v1alpha2 spec lost after a v1alpha1 change: %+v %v", changed.Spec, changed.Annotations)
+	}
+	if d := cmp.Diff(orig.Spec.Tasks[0].Boot, changed.Spec.Tasks[0].Boot, cmpOpts...); d != "" {
+		t.Errorf("boot options v1alpha1 shows unchanged must stay as they were, with the timeout v1alpha1 has no place for (-want +got):\n%s", d)
+	}
+	// And enables it again.
+	spoke = wfToV1(t, changed)
+	spoke.Spec.Disabled = nil
+	if _, ok := wfToV2(t, spoke).Annotations[annotationDisabled]; ok {
+		t.Error("a v1alpha1 client that clears disabled must remove the annotation")
 	}
 }
 
 func TestWorkflowRestoreAfterV1Alpha2Change(t *testing.T) {
 	hub := wfToV2(t, v1Workflow())
-	hub.Spec.Disabled = ptr(true)
+	hub.Annotations[annotationDisabled] = "paused"
 	got := wfToV1(t, hub)
 	want := v1Workflow().Spec
 	want.Disabled = ptr(true)
@@ -191,7 +331,7 @@ func TestJobRoundTrips(t *testing.T) {
 	if err := JobToV1Alpha2(apiRoundTrip(t, v1), hub); err != nil {
 		t.Fatal(err)
 	}
-	if hub.Annotations[AnnotationMachine] != "tink/m1" || len(hub.Spec.Operations) != 4 || hub.Spec.Operations[1].BootDevice.Name != "pxe" {
+	if hub.Annotations[AnnotationMachine] != "tink/m1" || len(hub.Spec.Operations) != 4 || hub.Spec.Operations[1].BootDevice.Name != bmcv2.BootDevicePXE {
 		t.Errorf("v1alpha2 Job: %+v %+v", hub.Annotations, hub.Spec.Operations)
 	}
 	back := &bmcv1.Job{}
@@ -207,8 +347,8 @@ func TestJobRoundTrips(t *testing.T) {
 		TypeMeta:   metav1.TypeMeta{APIVersion: "bmc.tinkerbell.org/v1alpha2", Kind: "Job"},
 		ObjectMeta: metav1.ObjectMeta{Name: "j2", Namespace: "tink"},
 		Spec: bmcv2.JobSpec{
-			HardwareRef: &bmcv2.SimpleReference{Name: "hw2", Namespace: "tink"},
-			Operations:  []bmcv2.Operations{{PowerAction: ptr(bmcv2.PowerActionOn), TimeoutSeconds: 60}},
+			HardwareRef: &bmcv2.SimpleReference{Name: "hw2"},
+			Operations:  []bmcv2.Operation{{Power: ptr(bmcv2.PowerOperationOn), TimeoutSeconds: ptr[int64](60)}},
 		},
 		Status: bmcv2.JobStatus{CompletedOperations: 1},
 	}

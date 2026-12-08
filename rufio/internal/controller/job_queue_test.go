@@ -16,7 +16,7 @@ var queueEpoch = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 // queuedJob returns a Job named name, created age before queueEpoch, for host.
 func queuedJob(name, host string, age time.Duration) *bmcv2.Job {
-	job := newJob(powerOp(bmcv2.PowerActionOn))
+	job := newJob(powerOp(bmcv2.PowerOperationOn))
 	job.Name = name
 	job.CreationTimestamp = metav1.NewTime(queueEpoch.Add(-age).Truncate(time.Second))
 	job.Spec.Connection = newConnection(host)
@@ -71,13 +71,13 @@ func TestJobsOfOneBMCRunOneAtATime(t *testing.T) {
 				func() *bmcv2.Job {
 					j := queuedJob("old", "", time.Hour)
 					j.Spec.Connection = nil
-					j.Spec.HardwareRef = &bmcv2.SimpleReference{Namespace: "test-namespace", Name: "hw"}
+					j.Spec.HardwareRef = &bmcv2.SimpleReference{Name: "hw"}
 					return j
 				}(),
 				func() *bmcv2.Job {
 					j := queuedJob("new", "", time.Minute)
 					j.Spec.Connection = nil
-					j.Spec.HardwareRef = &bmcv2.SimpleReference{Namespace: "test-namespace", Name: "hw"}
+					j.Spec.HardwareRef = &bmcv2.SimpleReference{Name: "hw"}
 					return j
 				}(),
 			},

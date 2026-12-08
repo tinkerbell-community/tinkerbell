@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
-	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -68,14 +67,14 @@ func TestApplyHardwareInBandAttributes(t *testing.T) {
 
 	// Rufio applied status.attributes.outOfBand under its own field manager.
 	oob := hw.DeepCopy()
-	oob.Status.Attributes = &inventory.HardwareAttributes{
-		OutOfBand: &inventory.Attributes{CollectionMethod: "redfish"},
+	oob.Status.Attributes = &v1alpha2.HardwareAttributes{
+		OutOfBand: &v1alpha2.Attributes{CollectionMethod: "redfish"},
 	}
 	if err := b.cluster.GetClient().Status().Update(context.Background(), oob); err != nil {
 		t.Fatal(err)
 	}
 
-	attrs := &inventory.Attributes{CollectionMethod: "agent", BIOS: &inventory.BIOS{Vendor: "American Megatrends"}}
+	attrs := &v1alpha2.Attributes{CollectionMethod: "agent", BIOS: &v1alpha2.BIOS{Vendor: "American Megatrends"}}
 	if err := b.ApplyHardwareInBandAttributes(context.Background(), hw.Name, hw.Namespace, attrs); err != nil {
 		t.Fatal(err)
 	}

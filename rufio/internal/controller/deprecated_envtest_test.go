@@ -14,6 +14,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/crd"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -89,15 +90,15 @@ func TestRufioWithoutDeprecatedCRDs(t *testing.T) {
 	// as when the CRD was removed by something else than Tinkerbell.
 	hw := &v1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "hw1", Annotations: map[string]string{conversion.AnnotationMachine: "default/m1"}},
-		Spec: v1alpha2.HardwareSpec{BMC: &v1alpha2.BMC{Connection: &bmcv2.Connection{
-			Host: "10.0.0.1", CredentialsRef: bmcv2.SimpleReference{Namespace: "default", Name: "bmc-auth"},
+		Spec: v1alpha2.HardwareSpec{BMC: &v1alpha2.HardwareBMC{Connection: bmcv2.Connection{
+			Host: "10.0.0.1", CredentialsSecretRef: &bmcv2.CredentialsSecretReference{Name: "bmc-auth"},
 		}}},
 	}
 	job := &bmcv2.Job{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "job1"},
 		Spec: bmcv2.JobSpec{
-			HardwareRef: &bmcv2.SimpleReference{Namespace: "default", Name: "hw1"},
-			Operations:  []bmcv2.Operations{powerOp(bmcv2.PowerActionHardOff)},
+			HardwareRef: &bmcv2.SimpleReference{Name: "hw1"},
+			Operations:  []bmcv2.Operation{powerOp(bmcv2.PowerOperationOff)},
 		},
 	}
 	for _, o := range []client.Object{secret, hw, job} {
@@ -111,7 +112,7 @@ func TestRufioWithoutDeprecatedCRDs(t *testing.T) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(hw), got); err != nil {
 			return false, err.Error()
 		}
-		return bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCContactable, bmcv2.ConditionStatusTrue), fmt.Sprint(conditionSummary(got.Status.Conditions))
+		return meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha2.HardwareConditionContactable), fmt.Sprint(conditionTriples(got.Status.Conditions))
 	})
 	eventually(t, "the Job to complete", func() (bool, string) {
 		got := &bmcv2.Job{}
@@ -172,10 +173,15 @@ func TestMachineTranslationBootModeAgainstAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := machineConnection(t, machine)
-	hardware := func(name string, bmcSpec *v1alpha2.BMC, translated bool) *v1alpha2.Hardware {
+	// hardware creates a Hardware whose v1alpha1 interfaces say BIOS (no dhcp.uefi), with firmware as
+	// given, "" being the one the conversion wrote.
+	hardware := func(name string, bmcSpec *v1alpha2.HardwareBMC, translated bool, firmware v1alpha2.FirmwareInterface) *v1alpha2.Hardware {
 		hw := v1HardwareForMachine(t, machine.Name, false)
 		hw.Name = name
 		hw.Spec.BMC = bmcSpec
+		if firmware != "" {
+			hw.Spec.Platform = &v1alpha2.Platform{Arch: hw.Spec.Platform.Arch, Firmware: firmware}
+		}
 		if translated {
 			hw.Annotations[conversion.AnnotationMachine] = machine.Namespace + "/" + machine.Name
 		}
@@ -186,16 +192,16 @@ func TestMachineTranslationBootModeAgainstAPIServer(t *testing.T) {
 	}
 	tests := []struct {
 		hw   *v1alpha2.Hardware
-		want v1alpha2.FirmwareMode
+		want v1alpha2.FirmwareInterface
 	}{
-		// Translated now: spec.bmc gets the boot mode dhcp.uefi says.
-		{hw: hardware("new", nil, false), want: v1alpha2.FirmwareModeBIOS},
-		// Translated before, with the CRD default: it gets the boot mode dhcp.uefi says.
-		{hw: hardware("defaulted", &v1alpha2.BMC{Connection: conn.DeepCopy()}, true), want: v1alpha2.FirmwareModeBIOS},
-		// Translated, with a boot mode a client applied: kept.
-		{hw: applyBootMode(t, c, hardware("set", &v1alpha2.BMC{Connection: conn.DeepCopy()}, true), v1alpha2.FirmwareModeUEFI), want: v1alpha2.FirmwareModeUEFI},
-		// spec.bmc added by a v1alpha2 client, not translated: its boot mode, defaulted or not, is kept.
-		{hw: hardware("v1alpha2", &v1alpha2.BMC{Connection: newConnection("10.0.0.5")}, false), want: v1alpha2.FirmwareModeUEFI},
+		// Translated now: the firmware is the one dhcp.uefi says.
+		{hw: hardware("new", nil, false, ""), want: v1alpha2.FirmwareInterfaceBIOS},
+		// Translated before, with the default firmware: it gets the firmware dhcp.uefi says.
+		{hw: hardware("defaulted", &v1alpha2.HardwareBMC{Connection: *conn.DeepCopy()}, true, v1alpha2.FirmwareInterfaceUEFI), want: v1alpha2.FirmwareInterfaceBIOS},
+		// Translated, with a firmware a client applied: kept.
+		{hw: applyBootMode(t, c, hardware("set", &v1alpha2.HardwareBMC{Connection: *conn.DeepCopy()}, true, ""), v1alpha2.FirmwareInterfaceUEFI), want: v1alpha2.FirmwareInterfaceUEFI},
+		// spec.bmc added by a v1alpha2 client, not translated: its firmware is kept.
+		{hw: hardware("v1alpha2", &v1alpha2.HardwareBMC{Connection: *newConnection("10.0.0.5")}, false, v1alpha2.FirmwareInterfaceUEFI), want: v1alpha2.FirmwareInterfaceUEFI},
 	}
 	r := controller.NewMachineTranslationReconciler(c)
 	for _, tt := range tests {
@@ -205,21 +211,21 @@ func TestMachineTranslationBootModeAgainstAPIServer(t *testing.T) {
 			}
 		}
 		got := getHardware(t, c, tt.hw)
-		if got.Spec.BMC == nil || got.Spec.BMC.BootMode != tt.want || got.Spec.BMC.Connection == nil {
-			t.Errorf("%s: spec.bmc = %+v, want boot mode %s with a connection", tt.hw.Name, got.Spec.BMC, tt.want)
+		if got.Spec.BMC == nil || got.Spec.BMC.Host == "" || got.Spec.Platform == nil || got.Spec.Platform.Firmware != tt.want {
+			t.Errorf("%s: spec.bmc = %+v, spec.platform = %+v, want firmware %s with a connection", tt.hw.Name, got.Spec.BMC, got.Spec.Platform, tt.want)
 		}
 	}
 }
 
-// applyBootMode sets hw's spec.bmc.bootMode with server-side apply, as a client
+// applyBootMode sets hw's spec.platform.firmware with server-side apply, as a client
 // such as Terraform does, under a field manager of its own.
-func applyBootMode(t *testing.T, c client.Client, hw *v1alpha2.Hardware, mode v1alpha2.FirmwareMode) *v1alpha2.Hardware {
+func applyBootMode(t *testing.T, c client.Client, hw *v1alpha2.Hardware, mode v1alpha2.FirmwareInterface) *v1alpha2.Hardware {
 	t.Helper()
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": v1alpha2.GroupVersion.String(),
 		"kind":       "Hardware",
 		"metadata":   map[string]any{"name": hw.Name, "namespace": hw.Namespace},
-		"spec":       map[string]any{"bmc": map[string]any{"bootMode": string(mode)}},
+		"spec":       map[string]any{"platform": map[string]any{"firmware": string(mode)}},
 	}}
 	if err := c.Apply(context.Background(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("terraform"), client.ForceOwnership); err != nil {
 		t.Fatalf("applying the boot mode of %s: %v", hw.Name, err)

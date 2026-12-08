@@ -256,12 +256,13 @@ func TestNoCloudMetaDataFallbacks(t *testing.T) {
 		}
 	}
 	twoHostnames := v1alpha2.NetworkInterfaces{
-		"3c:ec:ef:4c:4f:54": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "10.0.0.1", Prefix: "24"}}},
+		"3c:ec:ef:4c:4f:54": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: "10.0.0.1", Prefix: 24}}},
 		"3c:ec:ef:4c:4f:55": {IPAM: &v1alpha2.IPAM{
-			IPv4: &v1alpha2.IP{Address: "10.0.1.1", Prefix: "24", Hostname: ptr("second")},
-			IPv6: &v1alpha2.IP{Address: "2001:db8::2", Prefix: "64", Hostname: ptr("second6")},
+			Hostname: ptr("second"),
+			IPv4:     &v1alpha2.IPConfig{Address: "10.0.1.1", Prefix: 24},
+			IPv6:     &v1alpha2.IPConfig{Address: "2001:db8::2", Prefix: 64},
 		}},
-		"3c:ec:ef:4c:4f:56": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "10.0.2.1", Prefix: "24", Hostname: ptr("third")}}},
+		"3c:ec:ef:4c:4f:56": {IPAM: &v1alpha2.IPAM{Hostname: ptr("third"), IPv4: &v1alpha2.IPConfig{Address: "10.0.2.1", Prefix: 24}}},
 	}
 	createdThroughV1Alpha1 := createdAsV1Alpha1(t, v1alpha1Fixtures()["interface without instance"])
 	createdThroughV1Alpha1.Name = "hw-v1"
@@ -279,9 +280,9 @@ func TestNoCloudMetaDataFallbacks(t *testing.T) {
 			hw: named("hw", twoHostnames), ip: "10.0.2.1",
 			want: "instance-id: hw\nlocal-hostname: third\n",
 		},
-		"hostname of the address's family": {
+		"hostname of the interface of an IPv6 address": {
 			hw: named("hw", twoHostnames), ip: "2001:db8::2",
-			want: "instance-id: hw\nlocal-hostname: second6\n",
+			want: "instance-id: hw\nlocal-hostname: second\n",
 		},
 		"interface with the address has no hostname": {
 			hw: named("hw", twoHostnames), ip: "10.0.0.1",
@@ -328,16 +329,18 @@ func v1alpha2Native() *v1alpha2.Hardware {
 			Instance: &v1alpha2.Instance{
 				LookupID:   "lookup-1",
 				SSHKeys:    []string{"ssh-ed25519 AAAATESTKEY1 a@test"},
-				Userdata:   ptr("#cloud-config\n"),
-				Vendordata: ptr("#cloud-config\npackages: [vim]\n"),
+				UserData:   ptr("#cloud-config\n"),
+				VendorData: ptr("#cloud-config\npackages: [vim]\n"),
 			},
 			NetworkInterfaces: v1alpha2.NetworkInterfaces{
 				"3c:ec:ef:4c:4f:54": {IPAM: &v1alpha2.IPAM{
-					IPv4: &v1alpha2.IP{Address: "10.0.0.1", Prefix: "24", Hostname: ptr("host4")},
-					IPv6: &v1alpha2.IP{Address: "2001:db8::1", Prefix: "64", Hostname: ptr("host6")},
+					Hostname: ptr("host4"),
+					IPv4:     &v1alpha2.IPConfig{Address: "10.0.0.1", Prefix: 24},
+					IPv6:     &v1alpha2.IPConfig{Address: "2001:db8::1", Prefix: 64},
 				}},
 				"3c:ec:ef:4c:4f:55": {IPAM: &v1alpha2.IPAM{
-					IPv4: &v1alpha2.IP{Address: "10.0.1.1", Prefix: "24", Hostname: ptr("other")},
+					Hostname: ptr("other"),
+					IPv4:     &v1alpha2.IPConfig{Address: "10.0.1.1", Prefix: 24},
 				}},
 			},
 		},
@@ -348,7 +351,7 @@ func TestEC2InstanceV1Alpha2(t *testing.T) {
 	oneInterface := v1alpha2Native()
 	delete(oneInterface.Spec.NetworkInterfaces, "3c:ec:ef:4c:4f:55")
 	noHostname := v1alpha2Native()
-	noHostname.Spec.NetworkInterfaces["3c:ec:ef:4c:4f:54"].IPAM.IPv4.Hostname = nil
+	noHostname.Spec.NetworkInterfaces["3c:ec:ef:4c:4f:54"].IPAM.Hostname = nil
 	identity := data.Metadata{InstanceID: "lookup-1", PublicKeys: []string{"ssh-ed25519 AAAATESTKEY1 a@test"}}
 	withInterface := func(hostname, ipv4, ipv6 string) data.Ec2Instance {
 		m := identity
@@ -367,15 +370,15 @@ func TestEC2InstanceV1Alpha2(t *testing.T) {
 		},
 		"IPv6 request written differently": {
 			hw: v1alpha2Native(), ip: "2001:DB8:0::1",
-			want: withInterface("host6", "10.0.0.1", "2001:db8::1"),
+			want: withInterface("host4", "10.0.0.1", "2001:db8::1"),
 		},
 		"other interface": {
 			hw: v1alpha2Native(), ip: "10.0.1.1",
 			want: withInterface("other", "10.0.1.1", ""),
 		},
-		"hostname of the other family": {
+		"interface without a hostname": {
 			hw: noHostname, ip: "10.0.0.1",
-			want: withInterface("host6", "10.0.0.1", "2001:db8::1"),
+			want: withInterface("", "10.0.0.1", "2001:db8::1"),
 		},
 		"instance ID with several interfaces": {
 			hw: v1alpha2Native(), instanceID: "lookup-1",
@@ -387,7 +390,7 @@ func TestEC2InstanceV1Alpha2(t *testing.T) {
 		},
 		"no instance": {
 			hw: &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{NetworkInterfaces: v1alpha2.NetworkInterfaces{
-				"3c:ec:ef:4c:4f:54": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: "10.0.0.1"}}},
+				"3c:ec:ef:4c:4f:54": {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: "10.0.0.1"}}},
 			}}},
 			ip:   "10.0.0.1",
 			want: data.Ec2Instance{Metadata: data.Metadata{LocalIPv4: "10.0.0.1"}},
@@ -422,10 +425,10 @@ func TestEC2InstanceV1Alpha2(t *testing.T) {
 
 func TestNoCloudInstanceV1Alpha2(t *testing.T) {
 	withMetadata := v1alpha2Native()
-	withMetadata.Spec.Instance.Metadata = ptr("instance-id: custom\n")
+	withMetadata.Spec.Instance.MetaData = ptr("instance-id: custom\n")
 	withMetadata.Spec.Instance.NetworkConfig = ptr("version: 2\n")
 	createdThroughV1Alpha1WithMetadata := createdAsV1Alpha1(t, v1alpha1Fixtures()["full metadata"])
-	createdThroughV1Alpha1WithMetadata.Spec.Instance.Metadata = ptr("instance-id: added-later\n")
+	createdThroughV1Alpha1WithMetadata.Spec.Instance.MetaData = ptr("instance-id: added-later\n")
 	tests := map[string]struct {
 		hw   *v1alpha2.Hardware
 		ip   string

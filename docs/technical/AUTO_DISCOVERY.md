@@ -11,7 +11,7 @@ Auto discovery allows Tinkerbell to automatically create Hardware objects for ma
 When an Agent connects to Tink Server:
 
 1. The Agent sends its attributes (serial numbers, MAC addresses, etc.) to the Tink server.
-1. Tink Server checks if there is a Hardware object with the `spec.agentID` that matches the Agent ID.
+1. Tink Server checks if there is a Hardware object with the `spec.agent.id` that matches the Agent ID.
 1. If no Hardware object exists, Tink server creates a new Hardware object with the name `discovery-{Agent ID}` and populates it with the Agent's attributes.
 
 > [!Note]
@@ -102,10 +102,10 @@ When a Hardware object is created by auto discovery, the following fields are po
 | `metadata.namespace` | `default` | Namespace where the Hardware object is created, configured in the Tink server. |
 | `metadata.labels` | `{"tinkerbell.org/auto-discovered": "true"}` | Label indicating that this Hardware object was created by auto discovery. |
 | `metadata.annotations` | `tinkerbell.org/agent-attributes: '{"cpu":...}'` | Contains the full Agent attributes in JSON format. |
-| `spec.agentID` | `{Agent ID}` | The Agent ID of the discovered hardware, typically the MAC address. |
-| `spec.auto.enrollmentEnabled` | `true` or `false` | The value configured for `Hardware.spec.auto.enrollmentEnabled` in the Tink server. |
-| `spec.disks` | `- device: /dev/sda` | All disks, from the Agent attributes, with a non empty size will be added to the `spec.disks` list. |
-| `spec.interfaces.dhcp` | `- mac: {MAC address}` | All non empty MAC address, from the Agent attributes, will be added to a new item in the `spec.interfaces` list. |
+| `spec.agent.id` | `{Agent ID}` | The Agent ID of the discovered hardware, typically the MAC address. |
+| `spec.workflows.enrollmentEnabled` | `true` or `false` | The value configured for auto enrollment in the Tink server. A v1alpha1 client reads it as `spec.auto.enrollmentEnabled`. |
+| `spec.storageDevices` | `- name: /dev/sda` | All disks, from the Agent attributes, with a non empty size will be added to the `spec.storageDevices` list. A v1alpha1 client reads them as `spec.disks[].device`. |
+| `spec.networkInterfaces` | `{MAC address}: {dhcp: {ipv4: {}}, netboot: {disabled: true}}` | Every non empty 48-bit MAC address from the Agent attributes becomes a key of the `spec.networkInterfaces` map, in lower case, with DHCP and no netboot: no address is served until one is configured. A v1alpha1 client reads them as `spec.interfaces[].dhcp.mac`. |
 
 ## Troubleshooting
 

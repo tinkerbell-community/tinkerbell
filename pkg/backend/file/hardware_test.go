@@ -37,7 +37,8 @@ const mixedVersions = `
     name: new
     namespace: other
   spec:
-    agentID: agent-new
+    agent:
+      id: agent-new
     instance:
       lookupID: lookup-new
     networkInterfaces:
@@ -45,9 +46,10 @@ const mixedVersions = `
         ipam:
           ipv4:
             address: "192.168.2.15"
-            prefix: "24"
+            prefix: 24
           ipv6:
             address: "2001:db8::15"
+            prefix: 64
 `
 
 func TestFilterHardware(t *testing.T) {

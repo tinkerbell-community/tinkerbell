@@ -2,6 +2,7 @@ package dhcp
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -27,14 +28,22 @@ type v1alpha1Compat struct {
 	// leaseTime is the interface's lease_time, when it sets one. v1alpha1 served
 	// it over both DHCPv4 and DHCPv6, while the conversion keeps it for the
 	// interface's address family only. An unset (or zero) lease_time gets the
-	// v1alpha2 defaults, as v1alpha2 Hardware does: 86400 seconds over DHCPv4
+	// v1alpha2 defaults, as v1alpha2 Hardware does: 604800 seconds over DHCPv4
 	// (v1alpha1 served 0) and the default lifetime over DHCPv6.
 	leaseTime *uint32
+	// ipv6 is the interface's IPv6 address, as long as v1alpha2 holds none for
+	// it. The conversion cannot carry an IPv6 address that has no prefix length
+	// (v1alpha2 requires one with an address), which v1alpha1 never had.
+	ipv6 netip.Addr
+	// tftpServerName and bootFileName are the interface's explicit TFTP server
+	// and boot file, as long as v1alpha2 holds neither. v1alpha2 takes both or
+	// neither, which v1alpha1 did not require.
+	tftpServerName, bootFileName string
 	// osie is the interface's netboot.osie, as long as it still converts to the
-	// Hardware's instance.osie. The conversion turns a base URL and file names
+	// Hardware's spec.osie. The conversion turns a base URL and file names
 	// into URLs, filling in Smee's default file names and dropping a base URL
 	// that has no path; Smee instead used its configured file names and the path
-	// of its default OSIE URL. It is nil once instance.osie is changed.
+	// of its default OSIE URL. It is nil once spec.osie is changed.
 	osie *OSIE
 }
 
@@ -62,6 +71,14 @@ func v1alpha1CompatFor(hw *v1alpha2.Hardware, mac v1alpha2.MAC) (v1alpha1Compat,
 	}
 	iface := old.Spec.Interfaces[i]
 
+	if iface.DHCP.IP != nil {
+		if a, err := netip.ParseAddr(iface.DHCP.IP.Address); err == nil && a.Is6() && !a.Is4In6() {
+			c.ipv6 = a
+		}
+	}
+
+	c.tftpServerName, c.bootFileName = iface.DHCP.TFTPServerName, iface.DHCP.BootFileName
+
 	if iface.DHCP.LeaseTime > 0 {
 		lease := v1alpha1LeaseTime
 		if v, err := safecast.Convert[uint32](iface.DHCP.LeaseTime); err == nil {
@@ -70,7 +87,7 @@ func v1alpha1CompatFor(hw *v1alpha2.Hardware, mac v1alpha2.MAC) (v1alpha1Compat,
 		c.leaseTime = &lease
 	}
 
-	if osieConvertsTo(iface, hw.Spec.Instance) {
+	if osieConvertsTo(iface, hw.Spec.OSIE) {
 		o := OSIE{}
 		if src := iface.Netboot.OSIE; src != nil {
 			if b, err := url.Parse(src.BaseURL); err == nil {
@@ -89,7 +106,7 @@ func v1alpha1CompatFor(hw *v1alpha2.Hardware, mac v1alpha2.MAC) (v1alpha1Compat,
 // osieConvertsTo reports whether the OSIE settings of the v1alpha1 interface
 // iface convert to the OSIE settings of inst, the v1alpha2 instance. It asks the
 // conversion itself, so that the two cannot disagree.
-func osieConvertsTo(iface v1alpha1.Interface, inst *v1alpha2.Instance) bool {
+func osieConvertsTo(iface v1alpha1.Interface, osie *v1alpha2.OSIE) bool {
 	if iface.Netboot == nil {
 		return false
 	}
@@ -98,14 +115,14 @@ func osieConvertsTo(iface v1alpha1.Interface, inst *v1alpha2.Instance) bool {
 	if err := conversion.HardwareToV1Alpha2(probe, converted); err != nil {
 		return false
 	}
-	return sameOSIE(osieOf(converted.Spec.Instance), osieOf(inst))
+	return sameOSIE(osieOf(converted.Spec.OSIE), osieOf(osie))
 }
 
-func osieOf(inst *v1alpha2.Instance) v1alpha2.OSIE {
-	if inst == nil || inst.OSIE == nil {
+func osieOf(osie *v1alpha2.OSIE) v1alpha2.OSIE {
+	if osie == nil {
 		return v1alpha2.OSIE{}
 	}
-	return *inst.OSIE
+	return *osie
 }
 
 // sameOSIE compares the settings that locate and start the OSIE.

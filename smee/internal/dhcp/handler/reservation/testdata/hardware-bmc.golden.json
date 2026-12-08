@@ -1,0 +1,214 @@
+{
+  "agentID": "00:11:22:33:44:55",
+  "dhcpv4": {
+    "MACAddress": "ABEiM0RV",
+    "IPAddress": "10.0.1.20",
+    "SubnetMask": "////AA==",
+    "DefaultGateway": "10.0.1.1",
+    "NameServers": [
+      "10.0.1.2"
+    ],
+    "Hostname": "node-1",
+    "DomainName": "",
+    "BroadcastAddress": "10.0.1.255",
+    "NTPServers": null,
+    "VLANID": "100",
+    "LeaseTime": 86400,
+    "TFTPServerName": "",
+    "BootFileName": "",
+    "Arch": "amd64",
+    "DomainSearch": null,
+    "ClasslessStaticRoutes": null,
+    "Disabled": false,
+    "PreferredLifetime": 0,
+    "InformationRefreshTime": 0,
+    "netmaskString": "255.255.255.0"
+  },
+  "dhcpv6": {
+    "MACAddress": "ABEiM0RV",
+    "IPAddress": "",
+    "SubnetMask": null,
+    "DefaultGateway": "",
+    "NameServers": [
+      "10.0.1.2"
+    ],
+    "Hostname": "",
+    "DomainName": "",
+    "BroadcastAddress": "",
+    "NTPServers": null,
+    "VLANID": "",
+    "LeaseTime": 0,
+    "TFTPServerName": "",
+    "BootFileName": "",
+    "Arch": "amd64",
+    "DomainSearch": null,
+    "ClasslessStaticRoutes": null,
+    "Disabled": false,
+    "PreferredLifetime": 0,
+    "InformationRefreshTime": 0,
+    "netmaskString": "\u003cnil\u003e"
+  },
+  "netboot": {
+    "AllowNetboot": true,
+    "IPXEScriptURL": null,
+    "IPXEScript": "",
+    "IPXEBinary": "ipxe.efi",
+    "BootFileURL": "",
+    "BootFileParams": null,
+    "Console": "",
+    "Facility": "",
+    "OSIE": {
+      "KernelURL": "",
+      "InitrdURL": "",
+      "BaseURL": null,
+      "Kernel": "",
+      "Initrd": "",
+      "KernelParams": null
+    },
+    "PXELINUX": {},
+    "RPI": {
+      "serialNum": ""
+    }
+  },
+  "hardwareInfo": {
+    "AllowNetboot": true,
+    "Console": "",
+    "MACAddress": "ABEiM0RV",
+    "Arch": "amd64",
+    "VLANID": "100",
+    "AgentID": "00:11:22:33:44:55",
+    "Facility": "",
+    "IPXEScript": "",
+    "IPXEScriptURL": null,
+    "OSIE": {
+      "KernelURL": "",
+      "InitrdURL": "",
+      "BaseURL": null,
+      "Kernel": "",
+      "Initrd": "",
+      "KernelParams": null
+    },
+    "PXELINUX": {},
+    "RPI": {
+      "serialNum": ""
+    }
+  },
+  "offers": {
+    "bios-pxe": {
+      "yiaddr": "10.0.1.20",
+      "siaddr": "192.168.2.4",
+      "bootfileHeader": "ipxe.efi",
+      "netmask": "255.255.255.0",
+      "router": [
+        "10.0.1.1"
+      ],
+      "dns": [
+        "10.0.1.2"
+      ],
+      "ntp": [],
+      "lease": "24h0m0s",
+      "hostname": "node-1",
+      "domainName": "",
+      "broadcast": "10.0.1.255",
+      "options": {
+        "001": "ffffff00",
+        "003": "0a000101",
+        "006": "0a000102",
+        "012": "6e6f64652d31",
+        "028": "0a0001ff",
+        "043": "060108451a0000000000000000000000000000000000000000000000000000",
+        "051": "00015180",
+        "053": "02",
+        "054": "c0a80202"
+      }
+    },
+    "uefi-http": {
+      "yiaddr": "10.0.1.20",
+      "siaddr": "192.168.2.4",
+      "bootfileHeader": "http://192.168.2.4:8080/00:11:22:33:44:55/ipxe.efi",
+      "netmask": "255.255.255.0",
+      "router": [
+        "10.0.1.1"
+      ],
+      "dns": [
+        "10.0.1.2"
+      ],
+      "ntp": [],
+      "lease": "24h0m0s",
+      "hostname": "node-1",
+      "domainName": "",
+      "broadcast": "10.0.1.255",
+      "options": {
+        "001": "ffffff00",
+        "003": "0a000101",
+        "006": "0a000102",
+        "012": "6e6f64652d31",
+        "028": "0a0001ff",
+        "043": "060108451a0000000000000000000000000000000000000000000000000000",
+        "051": "00015180",
+        "053": "02",
+        "054": "c0a80202",
+        "060": "48545450436c69656e74"
+      }
+    },
+    "uefi-ipxe": {
+      "yiaddr": "10.0.1.20",
+      "siaddr": "192.168.2.4",
+      "bootfileHeader": "http://192.168.2.4:8080/auto.ipxe",
+      "netmask": "255.255.255.0",
+      "router": [
+        "10.0.1.1"
+      ],
+      "dns": [
+        "10.0.1.2"
+      ],
+      "ntp": [],
+      "lease": "24h0m0s",
+      "hostname": "node-1",
+      "domainName": "",
+      "broadcast": "10.0.1.255",
+      "options": {
+        "001": "ffffff00",
+        "003": "0a000101",
+        "006": "0a000102",
+        "012": "6e6f64652d31",
+        "028": "0a0001ff",
+        "043": "060108451a0000000000000000000000000000000000000000000000000000",
+        "051": "00015180",
+        "053": "02",
+        "054": "c0a80202"
+      }
+    },
+    "uefi-pxe": {
+      "yiaddr": "10.0.1.20",
+      "siaddr": "192.168.2.4",
+      "bootfileHeader": "ipxe.efi",
+      "netmask": "255.255.255.0",
+      "router": [
+        "10.0.1.1"
+      ],
+      "dns": [
+        "10.0.1.2"
+      ],
+      "ntp": [],
+      "lease": "24h0m0s",
+      "hostname": "node-1",
+      "domainName": "",
+      "broadcast": "10.0.1.255",
+      "options": {
+        "001": "ffffff00",
+        "003": "0a000101",
+        "006": "0a000102",
+        "012": "6e6f64652d31",
+        "028": "0a0001ff",
+        "043": "060108451a0000000000000000000000000000000000000000000000000000",
+        "051": "00015180",
+        "053": "02",
+        "054": "c0a80202"
+      }
+    }
+  },
+  "ipxeScripts": {
+    "auto.ipxe:200": "#!ipxe\n# Try an IP literal first so it works even when nslookup is unavailable.\n# Leave the nslookup destination untyped to preserve the resolved address's type.\nclear syslog-address\nset syslog-address:ipv4 192.168.2.4 || nslookup syslog-address 192.168.2.4 \u0026\u0026 set syslog ${syslog-address} || echo [WARN] Failed to configure syslog host 192.168.2.4: resolution failed or expected ipv4 address\nclear syslog-address\n\necho Loading the Tinkerbell Hook iPXE script...\n\nset arch amd64\nset download-url http://192.168.2.4:8080\nset kernel vmlinuz-amd64\nset initrd initramfs-amd64\nset retries:int32 3\nset retry_delay:int32 5\n\nset idx:int32 0\n:retry_kernel\nkernel ${download-url}/${kernel} vlan_id=100 \\\nfacility= syslog_host=192.168.2.4 grpc_authority=192.168.2.4:42113 tinkerbell_tls=false tinkerbell_insecure_tls=false worker_id=00:11:22:33:44:55 hw_addr=00:11:22:33:44:55 \\\nmodules=loop,squashfs,sd-mod,usb-storage intel_iommu=on iommu=pt initrd=${initrd} console=tty0 console=ttyS1,115200 \u0026\u0026 goto download_initrd || iseq ${idx} ${retries} \u0026\u0026 goto kernel-error || inc idx \u0026\u0026 echo retry in ${retry_delay} seconds ; sleep ${retry_delay} ; goto retry_kernel\n\n:download_initrd\nset idx:int32 0\n:retry_initrd\ninitrd ${download-url}/${initrd} \u0026\u0026 goto boot || iseq ${idx} ${retries} \u0026\u0026 goto initrd-error || inc idx \u0026\u0026 echo retry in ${retry_delay} seconds ; sleep ${retry_delay} ; goto retry_initrd\n\n:boot\nset idx:int32 0\n:retry_boot\nboot || iseq ${idx} ${retries} \u0026\u0026 goto boot-error || inc idx \u0026\u0026 echo retry in ${retry_delay} seconds ; sleep ${retry_delay} ; goto retry_boot\n\n:kernel-error\necho Failed to load kernel\nimgfree\nexit\n\n:initrd-error\necho Failed to load initrd\nimgfree\nexit\n\n:boot-error\necho Failed to boot\nimgfree\nexit\n"
+  }
+}

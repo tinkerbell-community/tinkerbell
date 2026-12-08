@@ -18,12 +18,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-func secureBootOp(sb bmcv2.SecureBootAction) bmcv2.Operations {
-	return bmcv2.Operations{SecureBoot: &sb}
+func secureBootOp(sb bmcv2.SecureBootOperation) bmcv2.Operation {
+	return bmcv2.Operation{SecureBoot: &sb}
 }
 
-func importCertificateOp(configMap, key string) bmcv2.Operations {
-	return secureBootOp(bmcv2.SecureBootAction{CertificateImport: &bmcv2.SecureBootCertificateImportAction{
+func importCertificateOp(configMap, key string) bmcv2.Operation {
+	return secureBootOp(bmcv2.SecureBootOperation{CertificateImport: &bmcv2.SecureBootCertificateImport{
 		Database:                   "db",
 		CertificatePEMConfigMapRef: bmcv2.ConfigMapKeyReference{Name: configMap, Key: key},
 	}})
@@ -42,11 +42,11 @@ func certConfigMap(t *testing.T) *corev1.ConfigMap {
 func TestJobSecureBootOperations(t *testing.T) {
 	cm := certConfigMap(t)
 	tests := map[string]struct {
-		op    bmcv2.Operations
+		op    bmcv2.Operation
 		check func(t *testing.T, p *testProvider)
 	}{
 		"enable": {
-			op: secureBootOp(bmcv2.SecureBootAction{Enable: toPtr(true)}),
+			op: secureBootOp(bmcv2.SecureBootOperation{Enabled: toPtr(true)}),
 			check: func(t *testing.T, p *testProvider) {
 				t.Helper()
 				if !p.SecureBootEnabled {
@@ -55,7 +55,7 @@ func TestJobSecureBootOperations(t *testing.T) {
 			},
 		},
 		"allowCustomKeys": {
-			op: secureBootOp(bmcv2.SecureBootAction{AllowCustomKeys: toPtr(true)}),
+			op: secureBootOp(bmcv2.SecureBootOperation{Policy: bmcv2.SecureBootPolicyCustom}),
 			check: func(t *testing.T, p *testProvider) {
 				t.Helper()
 				if p.AllowCustomSecureBootKeysCalledWith == nil || !*p.AllowCustomSecureBootKeysCalledWith {
@@ -64,7 +64,7 @@ func TestJobSecureBootOperations(t *testing.T) {
 			},
 		},
 		"resetKeys": {
-			op: secureBootOp(bmcv2.SecureBootAction{ResetKeys: &bmcv2.SecureBootResetKeysAction{ResetType: "DeletePK"}}),
+			op: secureBootOp(bmcv2.SecureBootOperation{ResetKeys: &bmcv2.SecureBootResetKeys{ResetType: "DeletePK"}}),
 			check: func(t *testing.T, p *testProvider) {
 				t.Helper()
 				if p.ResetSecureBootKeysCalledWith != "DeletePK" {
@@ -72,8 +72,8 @@ func TestJobSecureBootOperations(t *testing.T) {
 				}
 			},
 		},
-		"databaseResetKeys": {
-			op: secureBootOp(bmcv2.SecureBootAction{DatabaseResetKeys: &bmcv2.SecureBootDatabaseResetKeysAction{Database: "dbx", ResetType: "DeleteAllKeys"}}),
+		"resetKeys of one database": {
+			op: secureBootOp(bmcv2.SecureBootOperation{ResetKeys: &bmcv2.SecureBootResetKeys{Database: "dbx", ResetType: "DeleteAllKeys"}}),
 			check: func(t *testing.T, p *testProvider) {
 				t.Helper()
 				if want := [2]string{"dbx", "DeleteAllKeys"}; p.ResetSecureBootDatabaseKeysCalledWith != want {
@@ -113,7 +113,7 @@ func TestJobSecureBootOperations(t *testing.T) {
 }
 
 func TestJobSecureBootFailure(t *testing.T) {
-	job := newJob(secureBootOp(bmcv2.SecureBootAction{Enable: toPtr(true)}))
+	job := newJob(secureBootOp(bmcv2.SecureBootOperation{Enabled: toPtr(true)}))
 	job.Spec.Connection = newConnection("10.0.0.1")
 	cl := newClientBuilder().WithObjects(job, createSecret()).Build()
 	provider := &testProvider{ErrSetSecureBoot: errors.New("not supported")}
@@ -156,7 +156,7 @@ func TestJobCertificateReference(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			// The power off is the first operation: it must not run when a later operation cannot import.
-			job := newJob(powerOp(bmcv2.PowerActionHardOff), importCertificateOp("test-cert", tt.key))
+			job := newJob(powerOp(bmcv2.PowerOperationOff), importCertificateOp("test-cert", tt.key))
 			job.Spec.Connection = newConnection("10.0.0.1")
 			objs := []client.Object{job, createSecret()}
 			if tt.configMap != nil {
@@ -196,12 +196,12 @@ func TestJobCertificateReference(t *testing.T) {
 // done once the BMC reports it settled.
 func TestJobWaitsOutTransitionPowerStates(t *testing.T) {
 	tests := map[string]struct {
-		action     bmcv2.PowerAction
+		action     bmcv2.PowerOperation
 		transition string
 		settled    string
 	}{
-		"power on":  {action: bmcv2.PowerActionOn, transition: "PoweringOn", settled: "On"},
-		"power off": {action: bmcv2.PowerActionHardOff, transition: "PoweringOff", settled: "Off"},
+		"power on":  {action: bmcv2.PowerOperationOn, transition: "PoweringOn", settled: "On"},
+		"power off": {action: bmcv2.PowerOperationOff, transition: "PoweringOff", settled: "Off"},
 	}
 
 	for name, tt := range tests {
@@ -247,7 +247,7 @@ func TestJobStatusPatchNotFound(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			job := newJob(powerOp(bmcv2.PowerActionOn))
+			job := newJob(powerOp(bmcv2.PowerOperationOn))
 			job.Spec.Connection = newConnection("10.0.0.1")
 			cl := interceptor.NewClient(newClientBuilder().WithObjects(job, createSecret()).Build(), interceptor.Funcs{
 				SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {

@@ -13,9 +13,9 @@ import (
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
-	bmcv2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -26,7 +26,7 @@ func hardwareWithConnection() *v1alpha2.Hardware {
 	return &v1alpha2.Hardware{
 		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha2.GroupVersion.String(), Kind: "Hardware"},
 		ObjectMeta: metav1.ObjectMeta{Name: "test-hw", Namespace: "test-namespace"},
-		Spec:       v1alpha2.HardwareSpec{BMC: &v1alpha2.BMC{Connection: newConnection("10.0.0.1")}},
+		Spec:       v1alpha2.HardwareSpec{BMC: &v1alpha2.HardwareBMC{Connection: *newConnection("10.0.0.1")}},
 	}
 }
 
@@ -34,15 +34,15 @@ func hardwareWithConnection() *v1alpha2.Hardware {
 func translatedHardware(t *testing.T) *v1alpha2.Hardware {
 	t.Helper()
 	hw := createHardwareForMachine("test-bm")
-	hw.Spec.BMC = &v1alpha2.BMC{Connection: machineConnection(t, createMachine())}
+	hw.Spec.BMC = &v1alpha2.HardwareBMC{Connection: *machineConnection(t, createMachine())}
 	hw.Annotations[conversion.AnnotationMachine] = "test-namespace/test-bm"
 	return hw
 }
 
-func conditionsWithoutTimes(conds []bmcv2.Condition) []bmcv2.Condition {
-	out := make([]bmcv2.Condition, 0, len(conds))
+func conditionsWithoutTimes(conds []metav1.Condition) []metav1.Condition {
+	out := make([]metav1.Condition, 0, len(conds))
 	for _, c := range conds {
-		c.LastUpdateTime = metav1.Time{}
+		c.LastTransitionTime = metav1.Time{}
 		c.ObservedGeneration = 0
 		out = append(out, c)
 	}
@@ -67,9 +67,9 @@ func TestHardwarePollsItsOwnConnection(t *testing.T) {
 		t.Errorf("Reconcile() result = %+v, want a requeue after the power check interval", result)
 	}
 	got := getHardware(t, cl, hw)
-	want := []bmcv2.Condition{
-		{Type: bmcv2.ConditionTypeBMCContactable, Status: bmcv2.ConditionStatusTrue},
-		{Type: bmcv2.ConditionTypeBMCPowerState, Status: bmcv2.ConditionStatusOn},
+	want := []metav1.Condition{
+		{Type: v1alpha2.HardwareConditionContactable, Status: metav1.ConditionTrue, Reason: v1alpha2.HardwareReasonReachable},
+		{Type: v1alpha2.HardwareConditionPoweredOn, Status: metav1.ConditionTrue, Reason: v1alpha2.HardwareReasonOn},
 	}
 	if diff := cmp.Diff(want, conditionsWithoutTimes(got.Status.Conditions)); diff != "" {
 		t.Errorf("conditions (-want +got):\n%s", diff)
@@ -101,8 +101,8 @@ func TestHardwarePollsItsOwnConnection(t *testing.T) {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 	got = getHardware(t, cl, hw)
-	if !bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCPowerState, bmcv2.ConditionStatusOff) {
-		t.Errorf("conditions = %v, want PowerState Off", conditionSummary(got.Status.Conditions))
+	if !meta.IsStatusConditionFalse(got.Status.Conditions, v1alpha2.HardwareConditionPoweredOn) {
+		t.Errorf("conditions = %v, want PoweredOn False (off)", conditionTriples(got.Status.Conditions))
 	}
 }
 
@@ -120,12 +120,12 @@ func TestHardwareUnreachableBMC(t *testing.T) {
 		t.Errorf("Reconcile() result = %+v, want a requeue after the power check interval", result)
 	}
 	got := getHardware(t, cl, hw)
-	contactable := condition(got.Status.Conditions, bmcv2.ConditionTypeBMCContactable)
-	if contactable == nil || contactable.Status != bmcv2.ConditionStatusFalse || contactable.Message == "" {
+	contactable := meta.FindStatusCondition(got.Status.Conditions, v1alpha2.HardwareConditionContactable)
+	if contactable == nil || contactable.Status != metav1.ConditionFalse || contactable.Message == "" {
 		t.Errorf("Contactable = %+v, want False with the error", contactable)
 	}
-	if !bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCPowerState, bmcv2.ConditionStatusUnknown) {
-		t.Errorf("conditions = %v, want PowerState Unknown", conditionSummary(got.Status.Conditions))
+	if !meta.IsStatusConditionPresentAndEqual(got.Status.Conditions, v1alpha2.HardwareConditionPoweredOn, metav1.ConditionUnknown) {
+		t.Errorf("conditions = %v, want PoweredOn Unknown", conditionTriples(got.Status.Conditions))
 	}
 }
 
@@ -156,12 +156,12 @@ func TestHardwareTranslatedFromMachine(t *testing.T) {
 		t.Errorf("BMC calls = %v in %d sessions, want none", calls, opens)
 	}
 	got := getHardware(t, cl, hw)
-	contactable := condition(got.Status.Conditions, bmcv2.ConditionTypeBMCContactable)
-	if contactable == nil || contactable.Status != bmcv2.ConditionStatusTrue || contactable.Message != "ok" || !contactable.LastUpdateTime.Equal(&changed) {
+	contactable := meta.FindStatusCondition(got.Status.Conditions, v1alpha2.HardwareConditionContactable)
+	if contactable == nil || contactable.Status != metav1.ConditionTrue || contactable.Message != "ok" || !contactable.LastTransitionTime.Equal(&changed) {
 		t.Errorf("Contactable = %+v, want the Machine's", contactable)
 	}
-	if !bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCPowerState, bmcv2.ConditionStatusOff) {
-		t.Errorf("conditions = %v, want PowerState Off, as the Machine", conditionSummary(got.Status.Conditions))
+	if !meta.IsStatusConditionFalse(got.Status.Conditions, v1alpha2.HardwareConditionPoweredOn) {
+		t.Errorf("conditions = %v, want PoweredOn False (off), as the Machine", conditionTriples(got.Status.Conditions))
 	}
 
 	// The Machine is gone.
@@ -172,17 +172,17 @@ func TestHardwareTranslatedFromMachine(t *testing.T) {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 	got = getHardware(t, cl, hw)
-	if !bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCContactable, bmcv2.ConditionStatusUnknown) {
-		t.Errorf("conditions = %v, want Contactable Unknown", conditionSummary(got.Status.Conditions))
+	if !meta.IsStatusConditionPresentAndEqual(got.Status.Conditions, v1alpha2.HardwareConditionContactable, metav1.ConditionUnknown) {
+		t.Errorf("conditions = %v, want Contactable Unknown", conditionTriples(got.Status.Conditions))
 	}
 }
 
 func TestHardwareWithoutBMCDropsConditions(t *testing.T) {
 	hw := hardwareWithConnection()
 	hw.Spec.BMC = nil
-	hw.Status.Conditions = []bmcv2.Condition{
-		{Type: bmcv2.ConditionTypeBMCContactable, Status: bmcv2.ConditionStatusTrue},
-		{Type: bmcv2.ConditionTypeBMCPowerState, Status: bmcv2.ConditionStatusOn},
+	hw.Status.Conditions = []metav1.Condition{
+		{Type: v1alpha2.HardwareConditionContactable, Status: metav1.ConditionTrue, Reason: v1alpha2.HardwareReasonReachable},
+		{Type: v1alpha2.HardwareConditionPoweredOn, Status: metav1.ConditionTrue, Reason: v1alpha2.HardwareReasonOn},
 	}
 	cl := newInventoryTestClient(hw)
 	provider := &testProvider{}
@@ -192,7 +192,7 @@ func TestHardwareWithoutBMCDropsConditions(t *testing.T) {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 	if got := getHardware(t, cl, hw); len(got.Status.Conditions) != 0 {
-		t.Errorf("conditions = %v, want none", conditionSummary(got.Status.Conditions))
+		t.Errorf("conditions = %v, want none", conditionTriples(got.Status.Conditions))
 	}
 	if _, opens := provider.recorded(); opens != 0 {
 		t.Errorf("opened %d BMC sessions, want none", opens)
@@ -219,8 +219,8 @@ func TestHardwareRefreshInventoryAnnotation(t *testing.T) {
 	if _, ok := got.Annotations["tinkerbell.org/refresh-inventory"]; ok {
 		t.Error("refresh-inventory annotation still present after a successful collection")
 	}
-	if condition(got.Status.Conditions, bmcv2.ConditionTypeBMCContactable) == nil || condition(got.Status.Conditions, bmcv2.ConditionTypeBMCPowerState) == nil {
-		t.Errorf("conditions = %v, want Contactable and PowerState", conditionSummary(got.Status.Conditions))
+	if meta.FindStatusCondition(got.Status.Conditions, v1alpha2.HardwareConditionContactable) == nil || meta.FindStatusCondition(got.Status.Conditions, v1alpha2.HardwareConditionPoweredOn) == nil {
+		t.Errorf("conditions = %v, want Contactable and PoweredOn", conditionTriples(got.Status.Conditions))
 	}
 }
 
@@ -230,7 +230,7 @@ func TestHardwareRefreshInventoryAnnotation(t *testing.T) {
 func TestMachineSkipsHardwareWithOwnConnection(t *testing.T) {
 	bm := createMachine()
 	hw := createHardwareForMachine(bm.Name)
-	hw.Spec.BMC = &v1alpha2.BMC{Connection: newConnection("10.0.0.1")}
+	hw.Spec.BMC = &v1alpha2.HardwareBMC{Connection: *newConnection("10.0.0.1")}
 	provider := &testProvider{InventoryDevice: &common.Device{BIOS: &common.BIOS{Common: common.Common{Vendor: "Dell Inc."}}}}
 	cl := newInventoryTestClient(hw)
 	r := controller.NewMachineReconciler(cl, events.NewFakeRecorder(2), newTestClient(provider), 0, 0, true)
@@ -250,17 +250,17 @@ func TestHardwareBMCChangedPredicate(t *testing.T) {
 	}{
 		"status only": {
 			change: func(h *v1alpha2.Hardware) {
-				h.Status.Conditions = []bmcv2.Condition{{Type: bmcv2.ConditionTypeBMCPowerState, Status: bmcv2.ConditionStatusOn}}
+				h.Status.Conditions = []metav1.Condition{{Type: v1alpha2.HardwareConditionPoweredOn, Status: metav1.ConditionTrue, Reason: v1alpha2.HardwareReasonOn}}
 			},
 		},
 		"another part of the spec": {
-			change: func(h *v1alpha2.Hardware) { h.Spec.AgentID = "52:54:00:00:00:01" },
+			change: func(h *v1alpha2.Hardware) { h.Spec.Agent = &v1alpha2.Agent{ID: "52:54:00:00:00:01"} },
 		},
 		"another annotation": {
 			change: func(h *v1alpha2.Hardware) { h.Annotations = map[string]string{"example.com/x": "y"} },
 		},
 		"the BMC connection": {
-			change: func(h *v1alpha2.Hardware) { h.Spec.BMC.Connection.Host = "10.0.0.2" },
+			change: func(h *v1alpha2.Hardware) { h.Spec.BMC.Host = "10.0.0.2" },
 			want:   true,
 		},
 		"the translated Machine": {
@@ -290,15 +290,15 @@ func TestHardwareBMCChangedPredicate(t *testing.T) {
 	}
 }
 
-func healthyHardware(status bmcv2.ConditionStatus) *v1alpha2.Hardware {
+func healthyHardware(status metav1.ConditionStatus) *v1alpha2.Hardware {
 	hw := hardwareWithConnection()
-	hw.Status.Conditions = []bmcv2.Condition{{Type: bmcv2.ConditionTypeHealthy, Status: status, Message: "all components OK"}}
+	hw.Status.Conditions = []metav1.Condition{{Type: v1alpha2.HardwareConditionHealthy, Status: status, Reason: v1alpha2.HardwareReasonComponentsHealthy, Message: "all components OK"}}
 	return hw
 }
 
-func healthyOf(t *testing.T, hw *v1alpha2.Hardware) *bmcv2.Condition {
+func healthyOf(t *testing.T, hw *v1alpha2.Hardware) *metav1.Condition {
 	t.Helper()
-	return condition(hw.Status.Conditions, bmcv2.ConditionTypeHealthy)
+	return meta.FindStatusCondition(hw.Status.Conditions, v1alpha2.HardwareConditionHealthy)
 }
 
 func TestHardwareHealthyIsUnknownWhenTheBMCIsUnreachable(t *testing.T) {
@@ -308,15 +308,15 @@ func TestHardwareHealthyIsUnknownWhenTheBMCIsUnreachable(t *testing.T) {
 	}
 	for name, provider := range tests {
 		t.Run(name, func(t *testing.T) {
-			hw := healthyHardware(bmcv2.ConditionStatusTrue)
+			hw := healthyHardware(metav1.ConditionTrue)
 			cl := newInventoryTestClient(hw, createSecret())
 			r := controller.NewHardwareReconciler(cl, events.NewFakeRecorder(8), newTestClient(provider), time.Minute, 0, true)
 			if _, err := r.Reconcile(context.Background(), hardwareRequest(hw)); err != nil {
 				t.Fatalf("Reconcile() error = %v", err)
 			}
 			h := healthyOf(t, getHardware(t, cl, hw))
-			if h == nil || h.Status != bmcv2.ConditionStatusUnknown || !strings.HasPrefix(h.Message, "BMCUnreachable") {
-				t.Errorf("Healthy = %+v, want Unknown, BMCUnreachable", h)
+			if h == nil || h.Status != metav1.ConditionUnknown || h.Reason != v1alpha2.HardwareReasonUnknown || !strings.HasPrefix(h.Message, "BMCUnreachable") {
+				t.Errorf("Healthy = %+v, want Unknown/Unknown, with a message starting BMCUnreachable", h)
 			}
 		})
 	}
@@ -347,7 +347,7 @@ func TestHardwareHealthyIsRemovedWhenInventoryCollectionIsOff(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			hw := healthyHardware(bmcv2.ConditionStatusFalse)
+			hw := healthyHardware(metav1.ConditionFalse)
 			if tt.annotation {
 				hw.Annotations = map[string]string{"tinkerbell.org/disable-outofband-inventory": "true"}
 			}

@@ -1202,5 +1202,11 @@ func (m *mockBackend) FilterHardware(ctx context.Context, opts data.HardwareFilt
 	if err != nil {
 		return nil, err
 	}
-	return paritytest.ToV1Alpha2(hw)
+	v2, err := paritytest.ToV1Alpha2(hw)
+	if err != nil {
+		return nil, err
+	}
+	// A URL the CRD would not admit stays in what the backend serves.
+	paritytest.RestoreIPXEURLs(hw, v2)
+	return v2, nil
 }

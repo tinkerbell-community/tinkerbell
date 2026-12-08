@@ -18,17 +18,16 @@ func hardwareWith(ifaces v1alpha2.NetworkInterfaces) *v1alpha2.Hardware {
 	}
 }
 
-func static(ipv4, ipv6 *v1alpha2.IP) v1alpha2.NetworkInterface {
+func static(ipv4, ipv6 *v1alpha2.IPConfig) v1alpha2.NetworkInterface {
 	return v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv4: ipv4, IPv6: ipv6}}
 }
 
 // liveInterface is shaped like the IPAM CAPT writes to a Hardware.
-func liveInterface() *v1alpha2.IP {
-	return &v1alpha2.IP{
+func liveInterface() *v1alpha2.IPConfig {
+	return &v1alpha2.IPConfig{
 		Address:               "10.1.40.37",
-		Prefix:                "16",
+		Prefix:                16,
 		Gateway:               "10.1.0.1",
-		Hostname:              ptr("talos-9c-6b-00-70-59-8a"),
 		Nameservers:           []v1alpha2.Nameserver{"10.1.0.1", "1.1.1.1"},
 		ClasslessStaticRoutes: []v1alpha2.ClasslessStaticRoute{{DestinationDescriptor: "10.1.1.100/32", Router: "10.1.0.1"}},
 	}
@@ -63,28 +62,29 @@ func defaultRoute(to, via string, metric int) map[string]any {
 
 func TestNoCloudNetworkConfig(t *testing.T) {
 	dualStack := static(
-		&v1alpha2.IP{
-			Address: "10.0.0.5", Prefix: "24", Gateway: "10.0.0.1",
+		&v1alpha2.IPConfig{
+			Address: "10.0.0.5", Prefix: 24, Gateway: "10.0.0.1",
 			Nameservers:      []v1alpha2.Nameserver{"10.0.0.53", "2001:db8::53"},
 			DomainSearchList: []string{"example.com", "tinkerbell.org"},
 		},
-		&v1alpha2.IP{
-			Address: "2001:db8::5", Prefix: "64", Gateway: "fe80::1",
+		&v1alpha2.IPConfig{
+			Address: "2001:db8::5", Prefix: 64, Gateway: "fe80::1",
 			Nameservers:           []v1alpha2.Nameserver{"2001:db8::53"},
 			DomainSearchList:      []string{"example.com"},
 			ClasslessStaticRoutes: []v1alpha2.ClasslessStaticRoute{{DestinationDescriptor: "2001:db8:2::/64", Router: "2001:db8::2"}},
 		},
 	)
-	withVLAN := func(ipv4, ipv6 *string) v1alpha2.NetworkInterface {
-		iface := static(&v1alpha2.IP{Address: "10.0.0.5", Prefix: "24", Gateway: "10.0.0.1", VLANID: ipv4}, nil)
-		if ipv6 != nil {
-			iface.IPAM.IPv6 = &v1alpha2.IP{Address: "2001:db8::5", Prefix: "64", VLANID: ipv6}
+	withVLAN := func(vlan int32, dualStack bool) v1alpha2.NetworkInterface {
+		iface := static(&v1alpha2.IPConfig{Address: "10.0.0.5", Prefix: 24, Gateway: "10.0.0.1"}, nil)
+		iface.IPAM.VLANID = &vlan
+		if dualStack {
+			iface.IPAM.IPv6 = &v1alpha2.IPConfig{Address: "2001:db8::5", Prefix: 64}
 		}
 		return iface
 	}
 	twoGateways := v1alpha2.NetworkInterfaces{
-		"02:00:00:00:00:01": static(&v1alpha2.IP{Address: "10.0.0.5", Prefix: "24", Gateway: "10.0.0.1"}, nil),
-		"02:00:00:00:00:02": static(&v1alpha2.IP{Address: "10.0.1.5", Prefix: "24", Gateway: "10.0.1.1"}, nil),
+		"02:00:00:00:00:01": static(&v1alpha2.IPConfig{Address: "10.0.0.5", Prefix: 24, Gateway: "10.0.0.1"}, nil),
+		"02:00:00:00:00:02": static(&v1alpha2.IPConfig{Address: "10.0.1.5", Prefix: 24, Gateway: "10.0.1.1"}, nil),
 	}
 	twoGatewaysWant := func(first, second int) map[string]any {
 		return map[string]any{"version": 2, "ethernets": map[string]any{
@@ -108,7 +108,7 @@ func TestNoCloudNetworkConfig(t *testing.T) {
 		"no network interfaces": {hw: hardwareWith(nil)},
 		"no static address": {hw: hardwareWith(v1alpha2.NetworkInterfaces{
 			"02:00:00:00:00:01": {DHCP: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{}}},
-			"02:00:00:00:00:02": static(&v1alpha2.IP{Hostname: ptr("only-a-hostname"), VLANID: ptr("110")}, nil),
+			"02:00:00:00:00:02": {IPAM: &v1alpha2.IPAM{Hostname: ptr("only-a-hostname"), VLANID: ptr(int32(110))}},
 		})},
 		"the address CAPT claims": {
 			hw: hardwareWith(v1alpha2.NetworkInterfaces{"9c:6b:00:70:59:8a": static(liveInterface(), nil)}),
@@ -139,7 +139,7 @@ func TestNoCloudNetworkConfig(t *testing.T) {
 			}},
 		},
 		"VLAN": {
-			hw: hardwareWith(v1alpha2.NetworkInterfaces{"02:00:00:00:00:01": withVLAN(ptr("110"), nil)}),
+			hw: hardwareWith(v1alpha2.NetworkInterfaces{"02:00:00:00:00:01": withVLAN(110, false)}),
 			want: map[string]any{
 				"version":   2,
 				"ethernets": map[string]any{"eth0": eth("02:00:00:00:00:01", nil)},
@@ -150,8 +150,8 @@ func TestNoCloudNetworkConfig(t *testing.T) {
 				}},
 			},
 		},
-		"VLAN of IPv6 when IPv4 has none": {
-			hw: hardwareWith(v1alpha2.NetworkInterfaces{"02:00:00:00:00:01": withVLAN(nil, ptr("120"))}),
+		"VLAN of a dual stack interface": {
+			hw: hardwareWith(v1alpha2.NetworkInterfaces{"02:00:00:00:00:01": withVLAN(120, true)}),
 			want: map[string]any{
 				"version":   2,
 				"ethernets": map[string]any{"eth0": eth("02:00:00:00:00:01", nil)},
@@ -163,7 +163,7 @@ func TestNoCloudNetworkConfig(t *testing.T) {
 			},
 		},
 		"VLAN 0 is untagged": {
-			hw: hardwareWith(v1alpha2.NetworkInterfaces{"02:00:00:00:00:01": withVLAN(ptr("0"), nil)}),
+			hw: hardwareWith(v1alpha2.NetworkInterfaces{"02:00:00:00:00:01": withVLAN(0, false)}),
 			want: map[string]any{"version": 2, "ethernets": map[string]any{
 				"eth0": eth("02:00:00:00:00:01", map[string]any{
 					"addresses": []any{"10.0.0.5/24"},
@@ -180,7 +180,7 @@ func TestNoCloudNetworkConfig(t *testing.T) {
 		"names count interfaces without a static address": {
 			hw: hardwareWith(v1alpha2.NetworkInterfaces{
 				"02:00:00:00:00:01": {DHCP: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{}}},
-				"02:00:00:00:00:02": static(&v1alpha2.IP{Address: "10.0.0.5", Prefix: "24"}, nil),
+				"02:00:00:00:00:02": static(&v1alpha2.IPConfig{Address: "10.0.0.5", Prefix: 24}, nil),
 			}),
 			want: map[string]any{"version": 2, "ethernets": map[string]any{
 				"eth1": eth("02:00:00:00:00:02", map[string]any{"addresses": []any{"10.0.0.5/24"}}),
@@ -260,23 +260,25 @@ ethernets:
 
 func TestNoCloudNetworkConfigErrors(t *testing.T) {
 	tests := map[string]struct {
-		ipv4    *v1alpha2.IP
-		ipv6    *v1alpha2.IP
+		ipv4    *v1alpha2.IPConfig
+		ipv6    *v1alpha2.IPConfig
+		vlan    *int32
 		wantErr string
 	}{
-		"no prefix":                 {ipv4: &v1alpha2.IP{Address: "10.0.0.5"}, wantErr: "ipam.ipv4.prefix"},
-		"prefix too long":           {ipv4: &v1alpha2.IP{Address: "10.0.0.5", Prefix: "33"}, wantErr: "ipam.ipv4.prefix"},
-		"not an address":            {ipv4: &v1alpha2.IP{Address: "host.example.com", Prefix: "24"}, wantErr: "ipam.ipv4.address"},
-		"IPv6 address in ipv4":      {ipv4: &v1alpha2.IP{Address: "2001:db8::5", Prefix: "64"}, wantErr: "ipam.ipv4.address"},
-		"IPv4 gateway in ipv6":      {ipv6: &v1alpha2.IP{Address: "2001:db8::5", Prefix: "64", Gateway: "10.0.0.1"}, wantErr: "ipam.ipv6.gateway"},
-		"route without a prefix":    {ipv4: &v1alpha2.IP{Address: "10.0.0.5", Prefix: "24", ClasslessStaticRoutes: []v1alpha2.ClasslessStaticRoute{{DestinationDescriptor: "10.1.0.0", Router: "10.0.0.1"}}}, wantErr: "classlessStaticRoutes destination"},
-		"nameserver not an address": {ipv4: &v1alpha2.IP{Address: "10.0.0.5", Prefix: "24", Nameservers: []v1alpha2.Nameserver{"dns.example.com"}}, wantErr: "ipam.ipv4.nameservers"},
-		"several VLANs":             {ipv4: &v1alpha2.IP{Address: "10.0.0.5", Prefix: "24", VLANID: ptr("110,120")}, wantErr: "ipam.ipv4.vlanID"},
-		"reserved VLAN":             {ipv4: &v1alpha2.IP{Address: "10.0.0.5", Prefix: "24", VLANID: ptr("4095")}, wantErr: "ipam.ipv4.vlanID"},
+		"no prefix":                 {ipv4: &v1alpha2.IPConfig{Address: "10.0.0.5"}, wantErr: "ipam.ipv4.prefix"},
+		"prefix too long":           {ipv4: &v1alpha2.IPConfig{Address: "10.0.0.5", Prefix: 33}, wantErr: "ipam.ipv4.prefix"},
+		"not an address":            {ipv4: &v1alpha2.IPConfig{Address: "host.example.com", Prefix: 24}, wantErr: "ipam.ipv4.address"},
+		"IPv6 address in ipv4":      {ipv4: &v1alpha2.IPConfig{Address: "2001:db8::5", Prefix: 64}, wantErr: "ipam.ipv4.address"},
+		"IPv4 gateway in ipv6":      {ipv6: &v1alpha2.IPConfig{Address: "2001:db8::5", Prefix: 64, Gateway: "10.0.0.1"}, wantErr: "ipam.ipv6.gateway"},
+		"route without a prefix":    {ipv4: &v1alpha2.IPConfig{Address: "10.0.0.5", Prefix: 24, ClasslessStaticRoutes: []v1alpha2.ClasslessStaticRoute{{DestinationDescriptor: "10.1.0.0", Router: "10.0.0.1"}}}, wantErr: "classlessStaticRoutes destination"},
+		"nameserver not an address": {ipv4: &v1alpha2.IPConfig{Address: "10.0.0.5", Prefix: 24, Nameservers: []v1alpha2.Nameserver{"dns.example.com"}}, wantErr: "ipam.ipv4.nameservers"},
+		"reserved VLAN":             {ipv4: &v1alpha2.IPConfig{Address: "10.0.0.5", Prefix: 24}, vlan: ptr(int32(4095)), wantErr: "ipam.vlanID"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			hw := hardwareWith(v1alpha2.NetworkInterfaces{"02:00:00:00:00:01": static(tt.ipv4, tt.ipv6)})
+			iface := static(tt.ipv4, tt.ipv6)
+			iface.IPAM.VLANID = tt.vlan
+			hw := hardwareWith(v1alpha2.NetworkInterfaces{"02:00:00:00:00:01": iface})
 			got, err := noCloudNetworkConfig(hw, "")
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("got %v, error %v; want an error about %s", got, err, tt.wantErr)

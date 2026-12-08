@@ -116,7 +116,7 @@ func netbootAllowed(hw *v1alpha2.Hardware, mac net.HardwareAddr) bool {
 	}
 	for m, i := range hw.Spec.NetworkInterfaces {
 		if strings.EqualFold(string(m), mac.String()) {
-			return i.Netboot == nil || !i.Netboot.Disabled
+			return i.Netboot == nil || i.Netboot.Disabled == nil || !*i.Netboot.Disabled
 		}
 	}
 	return false

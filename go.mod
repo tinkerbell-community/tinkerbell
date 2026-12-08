@@ -8,7 +8,7 @@ require (
 	github.com/Masterminds/sprig/v3 v3.3.0
 	github.com/a-h/templ v0.3.1100
 	github.com/avast/retry-go/v4 v4.7.0
-	github.com/bmc-toolbox/bmclib/v2 v2.3.6-0.20261123133435-c4b52d78a3df
+	github.com/bmc-toolbox/bmclib/v2 v2.3.6-0.20261130134844-c27ea9f360bf
 	github.com/bmc-toolbox/common v0.0.3
 	github.com/bougou/go-ipmi v0.8.3
 	github.com/ccoveille/go-safecast/v2 v2.0.1
@@ -317,7 +317,7 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	gotest.tools/gotestsum v1.13.0 // indirect
 	howett.net/plist v1.0.2-0.20250314012144-ee69052608d9 // indirect
-	k8s.io/apiserver v0.37.0 // indirect
+	k8s.io/apiserver v0.37.0
 	k8s.io/cloud-provider v0.36.4 // indirect
 	k8s.io/cluster-bootstrap v0.36.4 // indirect
 	k8s.io/code-generator v0.37.0 // indirect

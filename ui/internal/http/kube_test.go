@@ -11,6 +11,7 @@ import (
 	bmcv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	tinkv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	tinkv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/ui/templates"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -517,8 +518,7 @@ func TestKubeClientInSeveralNamespaces(t *testing.T) {
 	}
 	wf := newTestWorkflow("wf", "tpl", tinkv1alpha1.WorkflowStatePending)
 	wf.Namespace = "tink-b"
-	disabled := true
-	wf.Spec.Disabled = &disabled
+	wf.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 	if err := k.Create(ctx, wf); err != nil {
 		t.Fatal(err)
 	}
@@ -526,12 +526,12 @@ func TestKubeClientInSeveralNamespaces(t *testing.T) {
 		t.Fatalf("EnableWorkflow in a listed namespace: %v", err)
 	}
 	stored := &tinkv1alpha2.Workflow{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "tink-b", Name: "wf"}, stored); err != nil || stored.Spec.Disabled == nil || *stored.Spec.Disabled {
-		t.Fatalf("stored workflow disabled = %v, %v; want enabled", stored.Spec.Disabled, err)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "tink-b", Name: "wf"}, stored); err != nil || stored.Annotations[constant.DisabledAnnotation] != "" {
+		t.Fatalf("stored workflow annotations = %v, %v; want enabled", stored.Annotations, err)
 	}
 	outside := newTestWorkflow("wf", "tpl", tinkv1alpha1.WorkflowStatePending)
 	outside.Namespace = "other"
-	outside.Spec.Disabled = &disabled
+	outside.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 	if err := c.Create(ctx, outside); err != nil {
 		t.Fatal(err)
 	}

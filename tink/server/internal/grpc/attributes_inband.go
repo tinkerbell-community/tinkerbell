@@ -1,6 +1,7 @@
 package grpc
 
 import (
+	"math"
 	"strconv"
 
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
@@ -67,10 +68,10 @@ func cpuFromAgent(cpu *data.CPU) *inventory.CPU {
 	}
 	out := &inventory.CPU{}
 	if cpu.TotalCores != nil {
-		out.TotalCores = *cpu.TotalCores
+		out.TotalCores = int32Of(*cpu.TotalCores)
 	}
 	if cpu.TotalThreads != nil {
-		out.TotalThreads = *cpu.TotalThreads
+		out.TotalThreads = int32Of(*cpu.TotalThreads)
 	}
 	for _, p := range cpu.Processors {
 		if p == nil {
@@ -97,10 +98,10 @@ func cpuSocketFromAgent(p *data.Processor) inventory.CPUSocket {
 		socket.Model = *p.Model
 	}
 	if p.Cores != nil {
-		socket.Cores = *p.Cores
+		socket.Cores = int32Of(*p.Cores)
 	}
 	if p.Threads != nil {
-		socket.Threads = *p.Threads
+		socket.Threads = int32Of(*p.Threads)
 	}
 	return socket
 }
@@ -202,7 +203,7 @@ func networkInterfaceFromAgent(n *data.Network) inventory.NetworkInterface {
 		port.MAC = *n.Mac
 	}
 	if n.SpeedMbps != nil {
-		port.SpeedMbps = *n.SpeedMbps
+		port.SpeedMbps = int32Of(*n.SpeedMbps)
 	}
 	for _, nb := range n.LLDPNeighbors {
 		if nb == nil {
@@ -297,4 +298,13 @@ func productFromAgent(p *data.Product) *inventory.Product {
 		out.SerialNumber = *p.SerialNumber
 	}
 	return out
+}
+
+// int32Of narrows a count an Agent reported. upstream's Attributes hold int32; a value that does not
+// fit is not a real count, and is left unset.
+func int32Of(v uint32) int32 {
+	if v > math.MaxInt32 {
+		return 0
+	}
+	return int32(v)
 }

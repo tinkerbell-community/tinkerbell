@@ -9,6 +9,7 @@ import (
 	"github.com/bmc-toolbox/bmclib/v2/providers"
 	"github.com/go-logr/logr"
 	"github.com/jacobweinstock/registrar"
+	bmcv2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	"k8s.io/client-go/tools/events"
 )
@@ -21,10 +22,10 @@ func TestHardwareWithoutInventoryProvider(t *testing.T) {
 	cl := newInventoryTestClient(hw, createSecret())
 	recorder := events.NewFakeRecorder(10)
 	provider := &noInventoryProvider{p: &testProvider{Powerstate: "on"}}
-	clientFunc := func(ctx context.Context, _ logr.Logger, hostIP, username, password string, _ *controller.BMCOptions) (*bmclib.Client, error) {
+	clientFunc := func(ctx context.Context, _ logr.Logger, conn *bmcv2.Connection, creds controller.Credentials) (*bmclib.Client, error) {
 		reg := registrar.NewRegistry()
 		reg.Register("noinventory", "ipmi", registrar.Features{providers.FeaturePowerState}, nil, provider)
-		cl := bmclib.NewClient(hostIP, username, password, bmclib.WithRegistry(reg))
+		cl := bmclib.NewClient(conn.Host, creds.Username, creds.Password, bmclib.WithRegistry(reg))
 		return cl, cl.Open(ctx)
 	}
 	r := controller.NewHardwareReconciler(cl, recorder, clientFunc, time.Minute, 0, true)

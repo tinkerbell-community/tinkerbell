@@ -106,7 +106,7 @@ func matchHardware(hw *v1alpha2.Hardware, opts data.HardwareFilter) bool {
 	if opts.ByName != "" && hw.Name != opts.ByName {
 		return false
 	}
-	if opts.ByAgentID != "" && hw.Spec.AgentID != opts.ByAgentID {
+	if opts.ByAgentID != "" && (hw.Spec.Agent == nil || hw.Spec.Agent.ID != opts.ByAgentID) {
 		return false
 	}
 	if opts.ByMACAddress != "" && !hardwareHasMAC(hw, opts.ByMACAddress) {
@@ -143,7 +143,7 @@ func hardwareHasIP(hw *v1alpha2.Hardware, ip string) bool {
 		if ni.IPAM == nil {
 			continue
 		}
-		for _, c := range []*v1alpha2.IP{ni.IPAM.IPv4, ni.IPAM.IPv6} {
+		for _, c := range []*v1alpha2.IPConfig{ni.IPAM.IPv4, ni.IPAM.IPv6} {
 			if c == nil {
 				continue
 			}

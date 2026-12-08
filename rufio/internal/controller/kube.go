@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,37 +17,49 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// bmcCredentials returns what a ClientFunc needs to open a session to the BMC of
-// conn: the username and password from its credentials Secret or, for the RPC
-// provider, which needs no credentials, its HMAC secrets.
-func bmcCredentials(ctx context.Context, c client.Client, conn *bmc.Connection) (username, password string, opts *BMCOptions, err error) {
-	opts = &BMCOptions{ProviderOptions: conn.ProviderOptions, insecureTLS: conn.InsecureTLS}
-	if po := conn.ProviderOptions; po != nil && po.RPC != nil {
-		if po.RPC.HMAC != nil && len(po.RPC.HMAC.Secrets) > 0 {
-			se, err := retrieveHMACSecrets(ctx, c, po.RPC.HMAC.Secrets)
-			if err != nil {
-				return "", "", nil, fmt.Errorf("unable to get hmac secrets: %w", err)
-			}
-			opts.rpcSecrets = se
+// resolveCredentials returns what a ClientFunc needs to open a session to the BMC of conn, which
+// belongs to an object in namespace: the username and password from its credentials Secret or, for
+// the RPC provider, which needs no credentials, its HMAC secrets; and the CA bundle of tls. They
+// are all read in namespace: a v1alpha2 connection cannot refer to anything in another.
+func resolveCredentials(ctx context.Context, c client.Client, namespace string, conn *bmc.Connection) (Credentials, error) {
+	var creds Credentials
+
+	if ref := conn.TLS; ref != nil && ref.CABundleConfigMapRef != nil {
+		bundle, err := resolveCABundle(ctx, c, namespace, *ref.CABundleConfigMapRef)
+		if err != nil {
+			return Credentials{}, err
 		}
-		return "", "", opts, nil
+		creds.CABundle = bundle
 	}
 
-	username, password, err = resolveAuthSecretRef(ctx, c, conn.CredentialsRef)
+	if po := conn.ProviderOptions; po != nil && po.RPC != nil {
+		if po.RPC.HMAC != nil && len(po.RPC.HMAC.SecretRefs) > 0 {
+			se, err := retrieveHMACSecrets(ctx, c, namespace, po.RPC.HMAC.SecretRefs)
+			if err != nil {
+				return Credentials{}, fmt.Errorf("unable to get hmac secrets: %w", err)
+			}
+			creds.RPCSecrets = se
+		}
+		return creds, nil
+	}
+
+	var err error
+	creds.Username, creds.Password, err = resolveAuthSecretRef(ctx, c, namespace, conn.CredentialsSecretRef)
 	if err != nil {
-		return "", "", nil, err
+		return Credentials{}, err
 	}
 
-	return username, password, opts, nil
+	return creds, nil
 }
 
-// resolveAuthSecretRef Gets the Secret from the SecretReference.
-// A v1alpha1 SecretReference without a namespace refers to a Secret in the namespace of the Machine or
-// Task that holds it: conversion.MachineConnectionToV1Alpha2InNamespace sets it, as v1alpha2 requires one.
-// Returns the username and password encoded in the Secret.
-func resolveAuthSecretRef(ctx context.Context, c client.Client, secretRef bmc.SimpleReference) (string, string, error) {
+// resolveAuthSecretRef reads the Secret ref names, in namespace, and returns the username and password
+// in the keys the reference names, or "username" and "password".
+func resolveAuthSecretRef(ctx context.Context, c client.Client, namespace string, ref *bmc.CredentialsSecretReference) (string, string, error) {
+	if ref == nil {
+		return "", "", errors.New("the connection has no credentialsSecretRef")
+	}
 	secret := &v1.Secret{}
-	key := types.NamespacedName{Namespace: secretRef.Namespace, Name: secretRef.Name}
+	key := types.NamespacedName{Namespace: namespace, Name: ref.Name}
 
 	if err := c.Get(ctx, key, secret); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -56,25 +69,33 @@ func resolveAuthSecretRef(ctx context.Context, c client.Client, secretRef bmc.Si
 		return "", "", fmt.Errorf("failed to retrieve secret %s : %w", key, err)
 	}
 
-	username, ok := secret.Data["username"]
-	if !ok {
-		return "", "", fmt.Errorf("'username' required in Machine secret")
+	usernameKey, passwordKey := ref.UsernameKey, ref.PasswordKey
+	if usernameKey == "" {
+		usernameKey = "username"
+	}
+	if passwordKey == "" {
+		passwordKey = "password"
 	}
 
-	password, ok := secret.Data["password"]
+	username, ok := secret.Data[usernameKey]
 	if !ok {
-		return "", "", fmt.Errorf("'password' required in Machine secret")
+		return "", "", fmt.Errorf("%q required in secret %s", usernameKey, key)
+	}
+
+	password, ok := secret.Data[passwordKey]
+	if !ok {
+		return "", "", fmt.Errorf("%q required in secret %s", passwordKey, key)
 	}
 
 	return string(username), string(password), nil
 }
 
-func retrieveHMACSecrets(ctx context.Context, c client.Client, hmacSecrets bmc.HMACSecrets) (rpc.Secrets, error) {
-	sec := rpc.Secrets{}
+func retrieveHMACSecrets(ctx context.Context, c client.Client, namespace string, hmacSecrets bmc.HMACSecretRefs) (map[rpc.Algorithm][]string, error) {
+	sec := map[rpc.Algorithm][]string{}
 	for k, v := range hmacSecrets {
 		for _, s := range v {
 			secret := &v1.Secret{}
-			key := types.NamespacedName{Namespace: s.Namespace, Name: s.Name}
+			key := types.NamespacedName{Namespace: namespace, Name: s.Name}
 
 			if err := c.Get(ctx, key, secret); err != nil {
 				if apierrors.IsNotFound(err) {
@@ -84,11 +105,37 @@ func retrieveHMACSecrets(ctx context.Context, c client.Client, hmacSecrets bmc.H
 				return nil, fmt.Errorf("failed to retrieve secret %s : %w", key, err)
 			}
 
-			sec[rpc.Algorithm(k)] = append(sec[rpc.Algorithm(k)], string(secret.Data["secret"]))
+			sec[rpc.Algorithm(k)] = append(sec[rpc.Algorithm(k)], string(secret.Data[s.Key]))
 		}
 	}
 
 	return sec, nil
+}
+
+// resolveCABundle returns the PEM-encoded certificates stored at ref in the ConfigMap in namespace.
+// It fails if the ConfigMap or key is missing, or the value holds no PEM certificate, so a bad
+// reference is retried rather than silently verifying against nothing.
+func resolveCABundle(ctx context.Context, c client.Client, namespace string, ref bmc.ConfigMapKeyReference) ([]byte, error) {
+	cm := &v1.ConfigMap{}
+	key := types.NamespacedName{Namespace: namespace, Name: ref.Name}
+
+	if err := c.Get(ctx, key, cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("configmap %s not found: %w", key, err)
+		}
+
+		return nil, fmt.Errorf("failed to retrieve configmap %s: %w", key, err)
+	}
+
+	value, ok := cm.Data[ref.Key]
+	if !ok {
+		return nil, fmt.Errorf("key %q not found in the data of configmap %s", ref.Key, key)
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM([]byte(value)) {
+		return nil, fmt.Errorf("key %q of configmap %s holds no PEM-encoded certificate", ref.Key, key)
+	}
+
+	return []byte(value), nil
 }
 
 // resolveCertificatePEM returns the PEM-encoded certificate stored at ref in the ConfigMap in

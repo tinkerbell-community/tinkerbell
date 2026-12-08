@@ -95,6 +95,11 @@ func TestV1Alpha1ObjectsThroughAPIServer(t *testing.T) {
 		State:        tinkv1alpha1.WorkflowStateRunning,
 		AgentID:      "52:54:00:00:00:01",
 		CurrentState: &tinkv1alpha1.CurrentState{AgentID: "52:54:00:00:00:01", TaskName: "install", ActionName: "stream"},
+		// The current task and action the UI shows come from the tasks.
+		Tasks: []tinkv1alpha1.Task{{
+			ID: "t1", Name: "install", AgentID: "52:54:00:00:00:01",
+			Actions: []tinkv1alpha1.Action{{ID: "a1", Name: "stream", State: tinkv1alpha1.WorkflowStateRunning}},
+		}},
 	}
 	if err := k.Status().Update(ctx, wf); err != nil {
 		t.Fatal(err)
@@ -133,7 +138,7 @@ func TestV1Alpha1ObjectsThroughAPIServer(t *testing.T) {
 	expect("Workflow list", render("/workflows", func(c *gin.Context) { HandleWorkflowList(c, testLog) }), "wf1", `href="/templates/default/tpl1"`, "Disabled")
 	expect("Workflow detail", render("/workflows/default/wf1", func(c *gin.Context) { HandleWorkflowDetail(c, testLog) }, "namespace", "default", "name", "wf1"),
 		"v1alpha1 compatibility mode", `href="/hardware/default/hw1"`, "Running", "install", "stream")
-	expect("Job list", render("/bmc/jobs", func(c *gin.Context) { HandleBMCJobList(c, testLog) }), `href="/bmc/machines/default/m1"`, "power off")
+	expect("Job list", render("/bmc/jobs", func(c *gin.Context) { HandleBMCJobList(c, testLog) }), `href="/bmc/machines/default/m1"`, "power Off")
 
 	// Enabling the Workflow patches v1alpha2; the v1alpha1 client still sees its spec.
 	if _, err := k.EnableWorkflow(ctx, "default", "wf1"); err != nil {
@@ -143,7 +148,7 @@ func TestV1Alpha1ObjectsThroughAPIServer(t *testing.T) {
 	if err := k.Get(ctx, client.ObjectKeyFromObject(wf), got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Spec.Disabled == nil || *got.Spec.Disabled || got.Spec.TemplateRef != "tpl1" || got.Spec.HardwareRef != "hw1" {
+	if got.Spec.Disabled != nil && *got.Spec.Disabled || got.Spec.TemplateRef != "tpl1" || got.Spec.HardwareRef != "hw1" {
 		t.Errorf("v1alpha1 Workflow after enabling: %+v", got.Spec)
 	}
 }

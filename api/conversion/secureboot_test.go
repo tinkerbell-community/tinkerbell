@@ -63,7 +63,7 @@ func TestSecureBootJobWithoutStash(t *testing.T) {
 	if err := JobToV1Alpha2(apiRoundTrip(t, v1), hub); err != nil {
 		t.Fatal(err)
 	}
-	if len(hub.Spec.Operations) != len(v1.Spec.Tasks) || hub.Spec.Operations[0].SecureBoot == nil || !*hub.Spec.Operations[0].SecureBoot.Enable {
+	if len(hub.Spec.Operations) != len(v1.Spec.Tasks) || hub.Spec.Operations[0].SecureBoot == nil || !*hub.Spec.Operations[0].SecureBoot.Enabled {
 		t.Fatalf("v1alpha2 operations: %+v", hub.Spec.Operations)
 	}
 
@@ -71,7 +71,7 @@ func TestSecureBootJobWithoutStash(t *testing.T) {
 		TypeMeta:   metav1.TypeMeta{APIVersion: "bmc.tinkerbell.org/v1alpha2", Kind: "Job"},
 		ObjectMeta: metav1.ObjectMeta{Name: "sb2", Namespace: "tink"},
 		Spec: bmcv2.JobSpec{
-			HardwareRef: &bmcv2.SimpleReference{Name: "hw", Namespace: "tink"},
+			HardwareRef: &bmcv2.SimpleReference{Name: "hw"},
 			Operations:  actionsToOperations(secureBootActions()),
 		},
 	}
@@ -99,7 +99,7 @@ func TestSecureBootCustomboot(t *testing.T) {
 }
 
 // TestMachineConnectionKeepsDisableEtagMatch checks that a v1alpha1 Machine's redfish.disableEtagMatch
-// reaches Hardware.spec.bmc.connection and the connection of Jobs and Tasks.
+// reaches Hardware.spec.bmc and the connection of Jobs and Tasks as redfish.etagMatchDisabled.
 func TestMachineConnectionKeepsDisableEtagMatch(t *testing.T) {
 	got, err := MachineConnectionToV1Alpha2(bmcv1.Connection{
 		Host:            "10.0.80.1",
@@ -109,14 +109,15 @@ func TestMachineConnectionKeepsDisableEtagMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &bmcv2.RedfishOptions{Port: 8443, DisableEtagMatch: true}
+	want := &bmcv2.RedfishOptions{Port: 8443, EtagMatchDisabled: ptr(true)}
 	if d := cmp.Diff(want, got.ProviderOptions.Redfish); d != "" {
 		t.Errorf("redfish options (-want +got):\n%s", d)
 	}
 }
 
 // TestMachineConnectionInNamespace checks that Secret references without a namespace refer to the
-// namespace of the object holding the connection, which v1alpha2 spells out.
+// namespace of the object holding the connection, and that one in another namespace, which v1alpha2
+// cannot name, is refused rather than pointed at a Secret of the same name here.
 func TestMachineConnectionInNamespace(t *testing.T) {
 	in := bmcv1.Connection{
 		Host:          "10.0.80.1",
@@ -124,7 +125,7 @@ func TestMachineConnectionInNamespace(t *testing.T) {
 		ProviderOptions: &bmcv1.ProviderOptions{RPC: &bmcv1.RPCOptions{
 			ConsumerURL: "http://consumer",
 			HMAC: &bmcv1.HMACOpts{Secrets: bmcv1.HMACSecrets{
-				"sha256": {{Name: "bare"}, {Name: "other", Namespace: "elsewhere"}},
+				"sha256": {{Name: "bare"}, {Name: "same", Namespace: "tink"}},
 			}},
 		}},
 	}
@@ -132,24 +133,39 @@ func TestMachineConnectionInNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (bmcv2.SimpleReference{Name: "creds", Namespace: "tink"}); got.CredentialsRef != want {
-		t.Errorf("credentialsRef = %+v, want %+v", got.CredentialsRef, want)
+	if want := (&bmcv2.CredentialsSecretReference{Name: "creds"}); !cmp.Equal(got.CredentialsSecretRef, want) {
+		t.Errorf("credentialsSecretRef = %+v, want %+v", got.CredentialsSecretRef, want)
 	}
-	wantSecrets := bmcv2.HMACSecrets{"sha256": {{Name: "bare", Namespace: "tink"}, {Name: "other", Namespace: "elsewhere"}}}
-	if d := cmp.Diff(wantSecrets, got.ProviderOptions.RPC.HMAC.Secrets); d != "" {
-		t.Errorf("hmac secrets (-want +got):\n%s", d)
+	wantSecrets := bmcv2.HMACSecretRefs{"sha256": {{Name: "bare", Key: "secret"}, {Name: "same", Key: "secret"}}}
+	if d := cmp.Diff(wantSecrets, got.ProviderOptions.RPC.HMAC.SecretRefs); d != "" {
+		t.Errorf("hmac secretRefs (-want +got):\n%s", d)
 	}
 	// The input is not changed.
 	if in.AuthSecretRef.Namespace != "" || in.ProviderOptions.RPC.HMAC.Secrets["sha256"][0].Namespace != "" {
 		t.Errorf("the connection passed in was changed: %+v", in)
 	}
 
-	// No credentials, no namespace to invent.
+	// Another namespace: not convertible, for the credentials and for the HMAC Secrets.
+	elsewhere := in
+	elsewhere.AuthSecretRef = corev1.SecretReference{Name: "creds", Namespace: "elsewhere"}
+	if _, err := MachineConnectionToV1Alpha2InNamespace(elsewhere, "tink"); !IsNotConvertible(err) {
+		t.Errorf("credentials in another namespace: want NotConvertibleError, got %v", err)
+	}
+	elsewhere = in
+	elsewhere.ProviderOptions = &bmcv1.ProviderOptions{RPC: &bmcv1.RPCOptions{
+		ConsumerURL: "http://consumer",
+		HMAC:        &bmcv1.HMACOpts{Secrets: bmcv1.HMACSecrets{"sha256": {{Name: "other", Namespace: "elsewhere"}}}},
+	}}
+	if _, err := MachineConnectionToV1Alpha2InNamespace(elsewhere, "tink"); !IsNotConvertible(err) {
+		t.Errorf("HMAC Secret in another namespace: want NotConvertibleError, got %v", err)
+	}
+
+	// No credentials, no name to invent.
 	empty, err := MachineConnectionToV1Alpha2InNamespace(bmcv1.Connection{Host: "h"}, "tink")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if empty.CredentialsRef != (bmcv2.SimpleReference{}) {
-		t.Errorf("credentialsRef = %+v, want empty", empty.CredentialsRef)
+	if empty.CredentialsSecretRef != nil {
+		t.Errorf("credentialsSecretRef = %+v, want nil", empty.CredentialsSecretRef)
 	}
 }

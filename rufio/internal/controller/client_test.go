@@ -41,15 +41,16 @@ func TestTranslateDisableEtagMatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts := controller.BMCOptions{ProviderOptions: &bmc.ProviderOptions{
+			basicAuth := true
+			conn := &bmc.Connection{Host: u.Hostname(), ProviderOptions: &bmc.ProviderOptions{
 				Redfish: &bmc.RedfishOptions{
-					Port:             port,
-					UseBasicAuth:     true,
-					DisableEtagMatch: tt.disableEtagMatch,
+					Port:              int32(port),
+					UseBasicAuth:      &basicAuth,
+					EtagMatchDisabled: &tt.disableEtagMatch,
 				},
 			}}
 
-			o := append(opts.Translate(u.Hostname()), bmclib.WithLogger(logr.Discard()))
+			o := append(controller.Translate(conn, controller.Credentials{}), bmclib.WithLogger(logr.Discard()))
 			cl := bmclib.NewClient(u.Hostname(), "user", "pass", o...)
 			cl.Registry.Drivers = cl.Registry.For("gofish")
 

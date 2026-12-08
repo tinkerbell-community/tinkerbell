@@ -22,7 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-func newJob(ops ...bmcv2.Operations) *bmcv2.Job {
+func newJob(ops ...bmcv2.Operation) *bmcv2.Job {
 	return &bmcv2.Job{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: bmcv2.GroupVersion.String(),
@@ -39,24 +39,24 @@ func newJob(ops ...bmcv2.Operations) *bmcv2.Job {
 // newConnection returns a v1alpha2 BMC connection using the createSecret credentials.
 func newConnection(host string) *bmcv2.Connection {
 	return &bmcv2.Connection{
-		Host:           host,
-		CredentialsRef: bmcv2.SimpleReference{Name: "test-bm-auth", Namespace: "test-namespace"},
+		Host:                 host,
+		CredentialsSecretRef: &bmcv2.CredentialsSecretReference{Name: "test-bm-auth"},
 	}
 }
 
-func powerOp(a bmcv2.PowerAction) bmcv2.Operations {
-	return bmcv2.Operations{PowerAction: &a}
+func powerOp(a bmcv2.PowerOperation) bmcv2.Operation {
+	return bmcv2.Operation{Power: &a}
 }
 
-func bootPXEOp() bmcv2.Operations {
-	return bmcv2.Operations{BootDevice: &bmcv2.BootDeviceConfig{Name: bmcv2.BootDevicePXE, Persistent: true, EFIBoot: true}}
+func bootPXEOp() bmcv2.Operation {
+	return bmcv2.Operation{BootDevice: &bmcv2.BootDeviceOperation{Name: bmcv2.BootDevicePXE, Override: bmcv2.BootOverridePersistent, Mode: bmcv2.BootDeviceModeUEFI}}
 }
 
 // recordHosts wraps a ClientFunc to record the BMC hosts it connects to.
 func recordHosts(f controller.ClientFunc, hosts *[]string) controller.ClientFunc {
-	return func(ctx context.Context, log logr.Logger, host, username, password string, opts *controller.BMCOptions) (*bmclib.Client, error) {
-		*hosts = append(*hosts, host)
-		return f(ctx, log, host, username, password, opts)
+	return func(ctx context.Context, log logr.Logger, conn *bmcv2.Connection, creds controller.Credentials) (*bmclib.Client, error) {
+		*hosts = append(*hosts, conn.Host)
+		return f(ctx, log, conn, creds)
 	}
 }
 
@@ -95,7 +95,7 @@ func TestJobConnection(t *testing.T) {
 	machine := createMachine() // test-namespace/test-bm at 0.0.0.0
 	hwWithConnection := &v1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "test-namespace", Name: "hw-connection"},
-		Spec:       v1alpha2.HardwareSpec{BMC: &v1alpha2.BMC{Connection: newConnection("10.0.0.2")}},
+		Spec:       v1alpha2.HardwareSpec{BMC: &v1alpha2.HardwareBMC{Connection: *newConnection("10.0.0.2")}},
 	}
 	hwUntranslated := createHardwareForMachine(machine.Name) // bmcRef to test-bm, no connection yet
 	hwUntranslated.Name = "hw-untranslated"
@@ -147,7 +147,7 @@ func TestJobConnection(t *testing.T) {
 			job.Annotations = tt.annotations
 			job.Spec.Connection = tt.connection
 			if tt.hardware != "" {
-				job.Spec.HardwareRef = &bmcv2.SimpleReference{Namespace: "test-namespace", Name: tt.hardware}
+				job.Spec.HardwareRef = &bmcv2.SimpleReference{Name: tt.hardware}
 			}
 			cl := newClientBuilder().WithObjects(job, machine, createSecret(), hwWithConnection, hwUntranslated, hwWithoutBMC).Build()
 			provider := &testProvider{BootdeviceOK: true}
@@ -191,12 +191,12 @@ func TestJobConnection(t *testing.T) {
 
 func TestJobRunsOperationsInOrder(t *testing.T) {
 	url := "http://example.com/boot.efi"
-	tlsNone := "None"
+	tlsNone := bmcv2.HTTPBootTLSModeNone
 	job := newJob(
 		bootPXEOp(),
-		powerOp(bmcv2.PowerActionOn),
-		bmcv2.Operations{VirtualMediaAction: &bmcv2.VirtualMediaAction{Kind: bmcv2.VirtualMediaCD, MediaURL: "http://example.com/image.iso"}},
-		bmcv2.Operations{NetworkBootConfig: &bmcv2.NetworkBootConfig{HTTPBootURL: &url, HTTPBootTLSMode: &tlsNone}},
+		powerOp(bmcv2.PowerOperationOn),
+		bmcv2.Operation{VirtualMedia: &bmcv2.VirtualMediaOperation{Kind: bmcv2.VirtualMediaCD, State: bmcv2.VirtualMediaStateInserted, URL: "http://example.com/image.iso"}},
+		bmcv2.Operation{NetworkBootConfig: &bmcv2.NetworkBootConfigOperation{HTTP: &bmcv2.HTTPBootConfig{URL: &url, TLSMode: &tlsNone}}},
 	)
 	job.Spec.Connection = newConnection("10.0.0.1")
 	cl := newClientBuilder().WithObjects(job, createSecret()).Build()
@@ -257,7 +257,7 @@ func TestJobRunsOperationsInOrder(t *testing.T) {
 }
 
 func TestJobWaitsForPowerState(t *testing.T) {
-	job := newJob(powerOp(bmcv2.PowerActionHardOff), bootPXEOp())
+	job := newJob(powerOp(bmcv2.PowerOperationOff), bootPXEOp())
 	job.Spec.Connection = newConnection("10.0.0.1")
 	cl := newClientBuilder().WithObjects(job, createSecret()).Build()
 	provider := &testProvider{Powerstate: "on", PowerSetOK: true, BootdeviceOK: true}
@@ -316,8 +316,10 @@ func TestJobOperationTimeout(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			op := powerOp(bmcv2.PowerActionOn)
-			op.TimeoutSeconds = tt.timeoutSeconds
+			op := powerOp(bmcv2.PowerOperationOn)
+			if tt.timeoutSeconds > 0 {
+				op.TimeoutSeconds = &tt.timeoutSeconds
+			}
 			job := newJob(op)
 			job.Spec.Connection = newConnection("10.0.0.1")
 			started := metav1.NewTime(time.Now().Add(-tt.performedAgo))
@@ -367,7 +369,7 @@ func TestJobFailures(t *testing.T) {
 	}
 
 	tests := map[string]struct {
-		op          bmcv2.Operations
+		op          bmcv2.Operation
 		status      bmcv2.JobStatus
 		provider    *testProvider
 		noSecret    bool
@@ -378,7 +380,7 @@ func TestJobFailures(t *testing.T) {
 		"the operation fails": {
 			op:         bootPXEOp(),
 			provider:   &testProvider{ErrBootDeviceSet: errors.New("boom")},
-			wantFailed: "operation 1 of 1 (bootDevice pxe) failed",
+			wantFailed: "operation 1 of 1 (bootDevice PXE) failed",
 		},
 		"the BMC cannot be reached to perform it": {
 			op:         bootPXEOp(),
@@ -386,13 +388,13 @@ func TestJobFailures(t *testing.T) {
 			wantFailed: "Failed to connect to BMC",
 		},
 		"the BMC cannot be reached to check a performed operation": {
-			op:          powerOp(bmcv2.PowerActionOn),
+			op:          powerOp(bmcv2.PowerOperationOn),
 			status:      performedStatus,
 			provider:    &testProvider{ErrOpen: errors.New("unreachable")},
 			wantRequeue: true,
 		},
 		"the power state cannot be read": {
-			op:          powerOp(bmcv2.PowerActionOn),
+			op:          powerOp(bmcv2.PowerOperationOn),
 			status:      performedStatus,
 			provider:    &testProvider{ErrPowerStateGet: errors.New("busy")},
 			wantRequeue: true,
@@ -594,7 +596,7 @@ func runV1Alpha1Path(t *testing.T, job *bmc.Job, provider *testProvider) bool {
 func runV1Alpha2Path(t *testing.T, old *bmc.Job, provider *testProvider) *bmcv2.Job {
 	t.Helper()
 	job := toV1Alpha2(t, old)
-	cl := newClientBuilder().WithObjects(job, createMachine(), createSecret()).Build()
+	cl := newClientBuilder().WithObjects(job, createMachine(), biosHardwareForMachine(), createSecret()).Build()
 	r := controller.NewJobReconciler(cl, cl, newTestClient(provider))
 	for range 10 {
 		_, _ = r.Reconcile(context.Background(), jobRequest(job))
@@ -686,4 +688,14 @@ func TestJobV1Alpha1Parity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// biosHardwareForMachine is the Hardware the v1alpha1 conversion makes of the createMachine Machine's
+// Hardware when its DHCP data has no dhcp.uefi: it boots with BIOS, which a v1alpha1 Job's
+// "efiBoot: false" does not say on its own once converted (an unset mode means the Hardware's).
+func biosHardwareForMachine() *v1alpha2.Hardware {
+	hw := createHardwareForMachine("test-bm")
+	hw.Spec.Platform = &v1alpha2.Platform{Firmware: v1alpha2.FirmwareInterfaceBIOS}
+
+	return hw
 }

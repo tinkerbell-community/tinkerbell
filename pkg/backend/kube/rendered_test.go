@@ -89,7 +89,7 @@ func TestRenderedHardwareCreatedThroughV1Alpha1(t *testing.T) {
 	filter := data.HardwareFilter{ByName: hw.Name, InNamespace: hw.Namespace}
 
 	stored, err := b.RenderedReader().FilterHardware(ctx, filter)
-	if err != nil || *stored.Spec.Instance.Userdata != *old.Spec.UserData {
+	if err != nil || *stored.Spec.Instance.UserData != *old.Spec.UserData {
 		t.Fatalf("without rendering got %v, %v; want the stored Hardware", stored, err)
 	}
 	if got, err := b.RenderedHardwareV1Alpha1(ctx, servedAsV1Alpha1(t, stored)); err != nil || *got.Spec.UserData != *old.Spec.UserData {
@@ -104,7 +104,7 @@ func TestRenderedHardwareCreatedThroughV1Alpha1(t *testing.T) {
 		t.Fatalf("err = %v, want not found before the first render", err)
 	}
 	b.store.render(ctx, client.ObjectKeyFromObject(hw))
-	if got, err := b.RenderedReader().FilterHardware(ctx, filter); err != nil || *got.Spec.Instance.Userdata != "domain=example.org" {
+	if got, err := b.RenderedReader().FilterHardware(ctx, filter); err != nil || *got.Spec.Instance.UserData != "domain=example.org" {
 		t.Fatalf("got %v, %v; want the rendering", got, err)
 	}
 	got, err := b.RenderedHardwareV1Alpha1(ctx, servedAsV1Alpha1(t, stored))
@@ -130,10 +130,10 @@ func TestRenderedReader(t *testing.T) {
 	filter := data.HardwareFilter{ByName: hw.Name, InNamespace: hw.Namespace}
 
 	stored, err := b.RenderedReader().FilterHardware(ctx, filter)
-	if err != nil || *stored.Spec.Instance.Userdata != *hw.Spec.Instance.Userdata {
+	if err != nil || *stored.Spec.Instance.UserData != *hw.Spec.Instance.UserData {
 		t.Fatalf("without rendering got %v, %v; want the stored Hardware", stored, err)
 	}
-	if got, err := b.RenderedHardwareV1Alpha1(ctx, servedAsV1Alpha1(t, stored)); err != nil || *got.Spec.UserData != *hw.Spec.Instance.Userdata {
+	if got, err := b.RenderedHardwareV1Alpha1(ctx, servedAsV1Alpha1(t, stored)); err != nil || *got.Spec.UserData != *hw.Spec.Instance.UserData {
 		t.Fatalf("without rendering got %v, %v; want the stored v1alpha1 Hardware", got, err)
 	}
 
@@ -148,7 +148,7 @@ func TestRenderedReader(t *testing.T) {
 		t.Fatalf("err = %v, want not found for v1alpha1 readers before the first render", err)
 	}
 	b.store.render(ctx, client.ObjectKeyFromObject(hw))
-	if got, err := b.RenderedReader().FilterHardware(ctx, filter); err != nil || *got.Spec.Instance.Userdata != "domain=example.org" {
+	if got, err := b.RenderedReader().FilterHardware(ctx, filter); err != nil || *got.Spec.Instance.UserData != "domain=example.org" {
 		t.Fatalf("got %v, %v; want the rendering", got, err)
 	}
 	asV1Alpha1, err := b.RenderedHardwareV1Alpha1(ctx, servedAsV1Alpha1(t, stored))

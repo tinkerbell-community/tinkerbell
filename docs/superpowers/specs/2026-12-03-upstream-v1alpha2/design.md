@@ -42,7 +42,7 @@ new release, without losing data, and with in-flight Workflows continuing.
 | # | Question | Decision | Why |
 |---|---|---|---|
 | D1 | Unset `bmc.tls`: verify with system CAs (upstream doc) or follow `--rufio-verify-bmc-tls`? | Follow the flag (default off). An explicit `verificationDisabled: false` forces verification. `caBundleConfigMapRef` is implemented. The fork changes the doc comment. | Migrated BMCs with self-signed certificates keep working. API_STYLE_GUIDE rule 9 allows "unset inherits a global setting". |
-| D2 | `instance.sshKeys` | Keep as a fork extension (`+listType=set`, MaxItems 32, item length 1..16384). Secondstar reads `bmc.serialConsole.authorizedKeys` first, then `sshKeys`. | Tootles NoCloud `public-keys` and secondstar use it, and upstream has no replacement. |
+| D2 | `instance.sshKeys` | Keep as a fork extension (`+listType=set`, MaxItems 32, item length 1..16384). Secondstar reads `bmc.serialConsole.authorizedKeys` first, then `sshKeys`. The migration does not copy `sshKeys` into `serialConsole` (amended 2026-12-08, final review: a copy would freeze the keys, so removing one from `sshKeys` would not revoke console access). | Tootles NoCloud `public-keys` and secondstar use it, and upstream has no replacement. |
 | D3 | Lossy mappings (cross-namespace refs or credentials, unmappable values) | The migration fails loudly and lists every such object. `--migration-allow-lossy` proceeds: it annotates `tinkerbell.org/migration-dropped` with the dropped paths (names only) and emits a Warning Event. | Silently pruning `bmc.connection` would make every BMC unreachable. |
 | D4 | `api/v1alpha2/tinkerbell/inventory` package | Keep it as a type-alias shim for one release. Remove it in the next. | External importers keep compiling for one release. |
 | D5 | Release shape | One release. At startup, `MigrateAndReady` applies bridge CRDs, migrates, then applies strict CRDs, all before any controller starts. Upgrades require `replicas: 1` and the chart's existing `maxSurge: 0`. A backup Secret per object is written before any rewrite. Rollback means restoring the backup and the previous release. | The fork already documents "no rollback after upgrade" for v0.26. A long-lived bridge doubles the runtime's work. |
@@ -57,7 +57,7 @@ new release, without losing data, and with in-flight Workflows continuing.
 | D14 | CAPT API coupling | CAPT gets its own copies of the task and boot types it embeds in `TinkerbellMachine` (`spec.tasks[]`). It converts them to Tinkerbell types when it creates objects. | CAPT's API stops changing whenever Tinkerbell's does. CAPT is ported in its own plan, written once the Tinkerbell API is final. |
 | D15 | `rewriteToTasks` (spec update after create) versus upstream's immutable spec | Dropped. Workflows created through v1alpha1 run in compat mode until they finish. The Template CRD stays while any compat Workflow has not finished. | It is the least deviation from upstream. CAPT already creates native Workflows. |
 | D16 | `renderPolicy: OnCheckIn` | Implemented. Status tasks exist from creation with state Pending and no actions; actions are rendered when the Agent checks in. | It is upstream API with defined semantics. |
-| D17 | `bmc.connection.port` (top-level, never read by Rufio) | Dropped. The migration moves it into the provider's own port field when exactly one provider with a port field is named; otherwise it reports the port as a lossy value (D3). | It duplicates provider ports. |
+| D17 | `bmc.connection.port` (top-level, never read by Rufio or SecondStar) | Dropped, and never moved into a provider's port field. The conversion leaves it out of v1alpha2 (a v1alpha1 Machine keeps its own); the migration drops it without reporting it as lossy. Amended 2026-12-08 (user decision): the first version moved it into the one named provider's port field, which changes behaviour, since the v1alpha1 Machine defaults it to 623. | Nothing read it, so dropping it changes nothing at runtime; upstream has no such field. |
 | D18 | Fork deltas kept on upstream's types | Action `command` pattern `^\S+$` (translated Templates use `sh`); retry semantics (N and 1 both mean one run); `.metadata_url` template datum; `TemplateRenderedSuccess` condition; `tinkerbell.org/v1alpha1-template` and `bmc.tinkerbell.org/machine` annotations; `instance.sshKeys` (D2); `authentication.enrollment` (D8); the TLS doc line (D1). | Every other deviation from upstream's types is a bug. |
 
 ## Decisions added on 2026-12-07
@@ -97,7 +97,7 @@ Inside `crd.Tinkerbell.MigrateAndReady`, after the existing `MigrateStorage`, an
 starts (the pod is not ready until it finishes). Each step is skipped when the CRD carries the annotation
 `tinkerbell.org/storage-schema: "2"`.
 
-1. **Back up.** One Secret per object, `tinkerbell-migration-backup-<uid>`, in the object's namespace, holding the
+1. **Back up.** One Secret per object, `tinkerbell-migration-backup-<uid>`, in Tinkerbell's own namespace (task 13 moved them there; see the plan's execution notes), holding the
    stored JSON. Labelled `tinkerbell.org/migration-backup=2`.
 2. **Bridge CRDs** for Hardware, Workflow, Task, Policy and bmc Job: the v1alpha2 `spec` and `status` are
    schemaless (`type: object`, `x-kubernetes-preserve-unknown-fields: true`); the v1alpha1 view and the conversion

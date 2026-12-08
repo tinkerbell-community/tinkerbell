@@ -46,31 +46,107 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 
 // Connection contains connection data for a Baseboard Management Controller.
 type Connection struct {
-	// CredentialsRef is the Secret object that contains credentials for authenticating to the BMC.
-	// The Secret must contain username and password keys.
+	// CredentialsSecretRef references the Secret that holds the username and password for
+	// authenticating to the BMC.
 	// This is optional as it is not required when using the RPC provider.
 	// +optional
-	CredentialsRef SimpleReference `json:"credentialsRef,omitempty"`
+	CredentialsSecretRef *CredentialsSecretReference `json:"credentialsSecretRef,omitempty"`
 
 	// Host is the IP address or hostname of the BMC.
 	// +kubebuilder:validation:MinLength=1
+	// +required
 	Host string `json:"host"`
 
-	// Port is the port number for connecting to the BMC.
-	// When omitted, each provider uses its own default (623 for IPMI, 443 for Redfish).
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:validation:Maximum=65535
-	// +optional
-	Port int `json:"port,omitempty"`
-
-	// InsecureTLS indicates whether to skip TLS certificate verification when connecting to the BMC.
-	// +optional
-	InsecureTLS bool `json:"insecureTLS,omitempty"`
-
-	// ProviderOptions contains provider specific options.
+	// ProviderOptions contains provider specific options. Options for a provider configure it only;
+	// ProviderSelection decides whether it is tried.
 	// +optional
 	ProviderOptions *ProviderOptions `json:"providerOptions,omitempty"`
+
+	// ProviderSelection is which bmclib providers are tried, and in what order.
+	// Unset means every provider, in bmclib's default order.
+	// +optional
+	ProviderSelection *ProviderSelection `json:"providerSelection,omitempty"`
+
+	// TLS is how the BMC's TLS certificate is verified.
+	//
+	// Fork: unset follows Tinkerbell's --rufio-verify-bmc-tls flag, which by default does not verify
+	// the certificate, so that BMCs with self-signed certificates keep working (decision D1). An
+	// explicit verificationDisabled: false verifies it against the system's trusted CAs (or against
+	// caBundleConfigMapRef), whatever the flag says.
+	// +optional
+	TLS *TLS `json:"tls,omitempty"`
 }
+
+// CredentialsSecretReference references a Secret, in the namespace of the object that holds the
+// reference, that holds a username and password. The default keys match those of a
+// kubernetes.io/basic-auth Secret.
+// +kubebuilder:validation:XValidation:rule="(has(self.usernameKey) ? self.usernameKey : 'username') != (has(self.passwordKey) ? self.passwordKey : 'password')",message="usernameKey and passwordKey must differ"
+type CredentialsSecretReference struct {
+	// Name of the Secret.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name"`
+
+	// UsernameKey is the key within the Secret's data that holds the username.
+	// Unset means "username".
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	UsernameKey string `json:"usernameKey,omitempty"`
+
+	// PasswordKey is the key within the Secret's data that holds the password.
+	// Unset means "password".
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	PasswordKey string `json:"passwordKey,omitempty"`
+}
+
+// TLS is how a connection verifies a BMC's TLS certificate.
+// +kubebuilder:validation:XValidation:rule="!(has(self.caBundleConfigMapRef) && self.?verificationDisabled.orValue(false))",message="caBundleConfigMapRef can't be set when verificationDisabled is true"
+type TLS struct {
+	// CABundleConfigMapRef references the key of a ConfigMap, in the namespace of the object that
+	// holds the connection, that holds the PEM-encoded CA certificates to verify the BMC's
+	// certificate against, instead of the system's trusted CAs. A CA certificate isn't secret, so
+	// it lives in a ConfigMap rather than a Secret.
+	// +optional
+	CABundleConfigMapRef *ConfigMapKeyReference `json:"caBundleConfigMapRef,omitempty"`
+
+	// VerificationDisabled, when true, skips verifying the BMC's certificate. When false, the
+	// certificate is verified. Unset follows Tinkerbell's --rufio-verify-bmc-tls flag.
+	//
+	// Fork: upstream's unset is false (decision D1).
+	// +optional
+	VerificationDisabled *bool `json:"verificationDisabled,omitempty"`
+}
+
+// ProviderSelection is which bmclib providers a connection tries, and in what order.
+type ProviderSelection struct {
+	// Policy is how Providers are used.
+	// +required
+	Policy ProviderSelectionPolicy `json:"policy"`
+
+	// Providers are the providers to try, in order.
+	// +required
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=12
+	// +kubebuilder:validation:XValidation:rule="self.all(p, self.exists_one(q, q == p))",message="providers must not repeat"
+	Providers []ProviderName `json:"providers"`
+}
+
+// ProviderSelectionPolicy is how a ProviderSelection's Providers are used.
+// +kubebuilder:validation:Enum=Prefer;Only
+type ProviderSelectionPolicy string
+
+const (
+	// ProviderSelectionPolicyPrefer tries Providers first, in order, then every other provider in
+	// bmclib's default order.
+	ProviderSelectionPolicyPrefer ProviderSelectionPolicy = "Prefer"
+
+	// ProviderSelectionPolicyOnly tries only Providers, in order.
+	ProviderSelectionPolicyOnly ProviderSelectionPolicy = "Only"
+)
 
 type ConditionType string
 
@@ -79,16 +155,12 @@ type ConditionStatus string
 const (
 	ConditionTypeBMCContactable ConditionType = "Contactable"
 	ConditionTypeBMCPowerState  ConditionType = "PowerState"
-	// ConditionTypeHealthy summarizes the health the BMC reports for the machine's components in
-	// its out-of-band inventory: True when all report OK, False when any reports a warning or is
-	// critical, Unknown (message BMCUnreachable) when the BMC cannot be contacted. It is absent when
-	// the BMC reports no component health or the inventory is not collected.
-	ConditionTypeHealthy   ConditionType = "Healthy"
-	ConditionTypeCompleted ConditionType = "Completed"
-	ConditionTypeFailed    ConditionType = "Failed"
-	ConditionTypeRunning   ConditionType = "Running"
-	// ConditionTypeQueued is True while a Job has not started because another Job of the same BMC
-	// is ahead of it, and says which; False once it started.
+	ConditionTypeCompleted      ConditionType = "Completed"
+	ConditionTypeFailed         ConditionType = "Failed"
+	ConditionTypeRunning        ConditionType = "Running"
+
+	// Fork: ConditionTypeQueued is True while a Job has not started because another Job of the same
+	// BMC is ahead of it, and says which in its message; False once it started (decision D21).
 	ConditionTypeQueued ConditionType = "Queued"
 
 	ConditionStatusTrue    ConditionStatus = "True"

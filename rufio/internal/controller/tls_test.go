@@ -31,18 +31,24 @@ import (
 )
 
 func TestTLSVerificationAppliesToConnectionsThatAskForIt(t *testing.T) {
+	disabled, enabled := true, false
 	for name, tc := range map[string]struct {
-		tls         TLSVerification
-		insecureTLS bool
-		want        bool
+		tls  TLSVerification
+		conn *bmc.TLS
+		want bool
 	}{
-		"disabled":                     {tls: TLSVerification{}, want: false},
-		"enabled":                      {tls: TLSVerification{Enabled: true}, want: true},
-		"enabled, connection insecure": {tls: TLSVerification{Enabled: true}, insecureTLS: true, want: false},
+		"flag off, tls unset":                          {tls: TLSVerification{}, want: false},
+		"flag on, tls unset":                           {tls: TLSVerification{Enabled: true}, want: true},
+		"flag on, verification disabled":               {tls: TLSVerification{Enabled: true}, conn: &bmc.TLS{VerificationDisabled: &disabled}, want: false},
+		"flag off, verification forced":                {tls: TLSVerification{}, conn: &bmc.TLS{VerificationDisabled: &enabled}, want: true},
+		"flag off, a CA bundle and nothing else":       {tls: TLSVerification{}, conn: &bmc.TLS{CABundleConfigMapRef: &bmc.ConfigMapKeyReference{Name: "ca", Key: "ca.crt"}}, want: true},
+		"flag on, empty tls follows the flag":          {tls: TLSVerification{Enabled: true}, conn: &bmc.TLS{}, want: true},
+		"flag off, empty tls follows the flag":         {tls: TLSVerification{}, conn: &bmc.TLS{}, want: false},
+		"flag on, a CA bundle and verification forced": {tls: TLSVerification{Enabled: true}, conn: &bmc.TLS{VerificationDisabled: &enabled, CABundleConfigMapRef: &bmc.ConfigMapKeyReference{Name: "ca", Key: "ca.crt"}}, want: true},
 	} {
-		got := tc.tls.verify(&BMCOptions{insecureTLS: tc.insecureTLS})
+		got := verifies(&bmc.Connection{Host: "10.0.0.1", TLS: tc.conn}, tc.tls)
 		if got != tc.want {
-			t.Errorf("%s: verify = %v, want %v", name, got, tc.want)
+			t.Errorf("%s: verifies = %v, want %v", name, got, tc.want)
 		}
 	}
 }
@@ -190,8 +196,8 @@ func TestVerifiedDriversKeepAMTWhenItsCertificateIsPinned(t *testing.T) {
 	}
 }
 
-func amtOptions(port int, pin string) *BMCOptions {
-	return &BMCOptions{ProviderOptions: &bmc.ProviderOptions{IntelAMT: &bmc.IntelAMTOptions{Port: port, HostScheme: "https", PinnedCertSHA256: pin}}}
+func amtConnection(host string, port int, pin string) *bmc.Connection {
+	return &bmc.Connection{Host: host, ProviderOptions: &bmc.ProviderOptions{IntelAMT: &bmc.IntelAMTOptions{Port: int32(port), HostScheme: "https", PinnedCertSHA256: pin}}}
 }
 
 // With verification on, the AMT provider is used for a device whose certificate matches the pin,
@@ -209,7 +215,7 @@ func TestAMTCertificatePinReachesTheProvider(t *testing.T) {
 	wrong := strings.Repeat("00", sha256.Size)
 
 	open := func(pin string) string {
-		_, err := NewClientFunc(10*time.Second, TLSVerification{Enabled: true})(context.Background(), logr.Discard(), host, "admin", "pw", amtOptions(port, pin))
+		_, err := NewClientFunc(10*time.Second, TLSVerification{Enabled: true})(context.Background(), logr.Discard(), amtConnection(host, port, pin), Credentials{Username: "admin", Password: "pw"})
 		if err == nil {
 			t.Fatal("opening a plain test server as a BMC must fail")
 		}
@@ -241,10 +247,10 @@ func TestAMTPinOverPlainHTTPIsNotUsed(t *testing.T) {
 
 			host, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
 			port, _ := strconv.Atoi(portStr)
-			opts := amtOptions(port, strings.Repeat("00", sha256.Size))
-			opts.IntelAMT.HostScheme = scheme
+			conn := amtConnection(host, port, strings.Repeat("00", sha256.Size))
+			conn.ProviderOptions.IntelAMT.HostScheme = scheme
 
-			if _, err := NewClientFunc(10*time.Second, TLSVerification{Enabled: true})(context.Background(), logr.Discard(), host, "admin", "pw", opts); err == nil {
+			if _, err := NewClientFunc(10*time.Second, TLSVerification{Enabled: true})(context.Background(), logr.Discard(), conn, Credentials{Username: "admin", Password: "pw"}); err == nil {
 				t.Fatal("opening a plain test server as a BMC must fail")
 			}
 			if n := wsman.Load(); n != 0 {

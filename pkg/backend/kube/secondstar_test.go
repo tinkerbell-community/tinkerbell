@@ -80,9 +80,20 @@ func TestFilterBMCMachineFromMachine(t *testing.T) {
 			want: machineBMC(6230, "3", key1),
 		},
 		"IPMI defaults": {
-			hw:   hardwareWithBMCRef("bmc1", key1, key2),
-			objs: []client.Object{bmcMachineV1Alpha1("bmc1", &bmc.ProviderOptions{IPMI: &bmc.IPMITOOLOptions{}})},
+			hw: hardwareWithBMCRef("bmc1", key1, key2),
+			objs: []client.Object{func() *bmc.Machine {
+				m := bmcMachineV1Alpha1("bmc1", &bmc.ProviderOptions{IPMI: &bmc.IPMITOOLOptions{}})
+				m.Spec.Connection.Port = 0
+				return m
+			}()},
 			want: machineBMC(623, "17", key1, key2),
+		},
+		// The connection's top-level port was never read and is not translated:
+		// the IPMI port comes only from the IPMI provider options.
+		"top-level port of an IPMI only Machine": {
+			hw:   hardwareWithBMCRef("bmc1", key1),
+			objs: []client.Object{bmcMachineV1Alpha1("bmc1", &bmc.ProviderOptions{IPMI: &bmc.IPMITOOLOptions{}})},
+			want: machineBMC(623, "17", key1),
 		},
 		"no provider options": {
 			hw:   hardwareWithBMCRef("bmc1"),
@@ -149,20 +160,23 @@ func TestFilterBMCMachineFromMachine(t *testing.T) {
 }
 
 func hardwareWithBMCConnection(conn *bmcv1alpha2.Connection, sshKeys ...string) *v1alpha2.Hardware {
-	return &v1alpha2.Hardware{
+	hw := &v1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Name: "sol2", Namespace: "tink"},
-		Spec: v1alpha2.HardwareSpec{
-			BMC:      &v1alpha2.BMC{Connection: conn},
-			Instance: &v1alpha2.Instance{SSHKeys: sshKeys},
-		},
+		Spec:       v1alpha2.HardwareSpec{Instance: &v1alpha2.Instance{SSHKeys: sshKeys}},
 	}
+	if conn != nil {
+		hw.Spec.BMC = &v1alpha2.HardwareBMC{Connection: *conn}
+	}
+	return hw
 }
 
 func TestFilterBMCMachine(t *testing.T) {
-	credentials := bmcv1alpha2.SimpleReference{Name: "hw-creds", Namespace: "tink"}
+	credentials := &bmcv1alpha2.CredentialsSecretReference{Name: "hw-creds"}
 	createdThroughV1Alpha1 := func(conn *bmcv1alpha2.Connection) *v1alpha2.Hardware {
 		hw := createdAsV1Alpha1(t, hardwareWithBMCRef("bmc1", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAa1 a@example.org"))
-		hw.Spec.BMC = &v1alpha2.BMC{Connection: conn}
+		if conn != nil {
+			hw.Spec.BMC = &v1alpha2.HardwareBMC{Connection: *conn}
+		}
 		return hw
 	}
 	tests := map[string]struct {
@@ -172,10 +186,9 @@ func TestFilterBMCMachine(t *testing.T) {
 	}{
 		"connection with IPMI options": {
 			hw: hardwareWithBMCConnection(&bmcv1alpha2.Connection{
-				Host:            "10.0.0.20",
-				Port:            443,
-				CredentialsRef:  credentials,
-				ProviderOptions: &bmcv1alpha2.ProviderOptions{IPMI: &bmcv1alpha2.IPMITOOLOptions{Port: 6230, CipherSuite: "3"}},
+				Host:                 "10.0.0.20",
+				CredentialsSecretRef: credentials,
+				ProviderOptions:      &bmcv1alpha2.ProviderOptions{IPMITool: &bmcv1alpha2.IPMITOOLOptions{Port: 6230, CipherSuite: "3"}},
 			}, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAa1 a@example.org"),
 			want: &data.BMCMachine{
 				Host: "10.0.0.20", Port: 6230, CipherSuite: "3", User: "hw-creds-user", Pass: "hw-creds-pass",
@@ -184,19 +197,26 @@ func TestFilterBMCMachine(t *testing.T) {
 		},
 		"connection with IPMI defaults": {
 			hw: hardwareWithBMCConnection(&bmcv1alpha2.Connection{
-				Host:            "10.0.0.20",
-				CredentialsRef:  credentials,
-				ProviderOptions: &bmcv1alpha2.ProviderOptions{IPMI: &bmcv1alpha2.IPMITOOLOptions{}},
+				Host:                 "10.0.0.20",
+				CredentialsSecretRef: credentials,
+				ProviderOptions:      &bmcv1alpha2.ProviderOptions{IPMITool: &bmcv1alpha2.IPMITOOLOptions{}},
 			}),
 			want: &data.BMCMachine{Host: "10.0.0.20", Port: 623, CipherSuite: "17", User: "hw-creds-user", Pass: "hw-creds-pass"},
 		},
 		// SecondStar defaults the port when the IPMI options do not set one.
 		"connection without IPMI options": {
-			hw:   hardwareWithBMCConnection(&bmcv1alpha2.Connection{Host: "10.0.0.20", Port: 623, CredentialsRef: credentials}),
+			hw:   hardwareWithBMCConnection(&bmcv1alpha2.Connection{Host: "10.0.0.20", CredentialsSecretRef: credentials}),
 			want: &data.BMCMachine{Host: "10.0.0.20", User: "hw-creds-user", Pass: "hw-creds-pass"},
 		},
+		"credentials keys": {
+			hw: hardwareWithBMCConnection(&bmcv1alpha2.Connection{
+				Host:                 "10.0.0.20",
+				CredentialsSecretRef: &bmcv1alpha2.CredentialsSecretReference{Name: "keyed-creds", UsernameKey: "login", PasswordKey: "secret"},
+			}),
+			want: &data.BMCMachine{Host: "10.0.0.20", User: "keyed-user", Pass: "keyed-pass"},
+		},
 		"connection wins over bmcRef": {
-			hw: createdThroughV1Alpha1(&bmcv1alpha2.Connection{Host: "10.0.0.20", CredentialsRef: credentials}),
+			hw: createdThroughV1Alpha1(&bmcv1alpha2.Connection{Host: "10.0.0.20", CredentialsSecretRef: credentials}),
 			want: &data.BMCMachine{
 				Host: "10.0.0.20", User: "hw-creds-user", Pass: "hw-creds-pass",
 				SSHPublicKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAa1 a@example.org"},
@@ -213,20 +233,35 @@ func TestFilterBMCMachine(t *testing.T) {
 			hw:      &v1alpha2.Hardware{ObjectMeta: metav1.ObjectMeta{Name: "sol3", Namespace: "tink"}},
 			wantErr: true,
 		},
+		"connection without credentials": {
+			hw:      hardwareWithBMCConnection(&bmcv1alpha2.Connection{Host: "10.0.0.20"}),
+			wantErr: true,
+		},
 		"credentials not found": {
 			hw: hardwareWithBMCConnection(&bmcv1alpha2.Connection{
-				Host:           "10.0.0.20",
-				CredentialsRef: bmcv1alpha2.SimpleReference{Name: "missing", Namespace: "tink"},
+				Host:                 "10.0.0.20",
+				CredentialsSecretRef: &bmcv1alpha2.CredentialsSecretReference{Name: "missing"},
+			}),
+			wantErr: true,
+		},
+		"credentials keys missing": {
+			hw: hardwareWithBMCConnection(&bmcv1alpha2.Connection{
+				Host:                 "10.0.0.20",
+				CredentialsSecretRef: &bmcv1alpha2.CredentialsSecretReference{Name: "hw-creds", UsernameKey: "login"},
 			}),
 			wantErr: true,
 		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			keyed := bmcCredentials("keyed")
+			keyed.Data = map[string][]byte{"login": []byte("keyed-user"), "secret": []byte("keyed-pass")}
+			keyed.Name = "keyed-creds"
 			b := newFakeBackend(t, Backend{},
 				tt.hw,
 				bmcCredentials("hw-creds"),
 				bmcCredentials("machine-creds"),
+				keyed,
 				bmcMachineV1Alpha1("bmc1", &bmc.ProviderOptions{IPMI: &bmc.IPMITOOLOptions{Port: 6230}}),
 			)
 			got, err := b.FilterBMCMachine(context.Background(), data.HardwareFilter{ByName: tt.hw.Name})
@@ -272,11 +307,13 @@ func TestFilterBMCMachineRendered(t *testing.T) {
 // TestFilterBMCMachineLookup keeps the SSH user to Hardware lookup:
 // the user names the Hardware, in any namespace, and must name exactly one.
 func TestFilterBMCMachineLookup(t *testing.T) {
-	conn := &bmcv1alpha2.Connection{Host: "10.0.0.20", CredentialsRef: bmcv1alpha2.SimpleReference{Name: "hw-creds", Namespace: "tink"}}
+	conn := &bmcv1alpha2.Connection{Host: "10.0.0.20", CredentialsSecretRef: &bmcv1alpha2.CredentialsSecretReference{Name: "hw-creds"}}
 	other := hardwareWithBMCConnection(conn)
 	other.Namespace = "other"
-	b := newFakeBackend(t, Backend{}, hardwareWithBMCConnection(conn), other, bmcCredentials("hw-creds"),
-		&v1alpha2.Hardware{ObjectMeta: metav1.ObjectMeta{Name: "single", Namespace: "other"}, Spec: v1alpha2.HardwareSpec{BMC: &v1alpha2.BMC{Connection: conn}}})
+	otherCredentials := bmcCredentials("hw-creds")
+	otherCredentials.Namespace = "other"
+	b := newFakeBackend(t, Backend{}, hardwareWithBMCConnection(conn), other, bmcCredentials("hw-creds"), otherCredentials,
+		&v1alpha2.Hardware{ObjectMeta: metav1.ObjectMeta{Name: "single", Namespace: "other"}, Spec: v1alpha2.HardwareSpec{BMC: &v1alpha2.HardwareBMC{Connection: *conn}}})
 
 	if got, err := b.FilterBMCMachine(context.Background(), data.HardwareFilter{ByName: "single"}); err != nil || got.Host != conn.Host {
 		t.Fatalf("got %v, %v; want the BMC of the Hardware named single", got, err)
@@ -286,5 +323,47 @@ func TestFilterBMCMachineLookup(t *testing.T) {
 	}
 	if _, err := b.FilterBMCMachine(context.Background(), data.HardwareFilter{ByName: "missing"}); err == nil {
 		t.Fatal("an unknown name must not resolve")
+	}
+}
+
+// TestSecondstarKeysFallback: the serial console keys of the BMC win, and the
+// instance's SSH keys are used when the serial console has none (D2).
+func TestSecondstarKeysFallback(t *testing.T) {
+	console, ssh := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAc1 console@example.org", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAs1 ssh@example.org"
+	conn := bmcv1alpha2.Connection{Host: "10.0.0.20", CredentialsSecretRef: &bmcv1alpha2.CredentialsSecretReference{Name: "hw-creds"}}
+	hardware := func(console, ssh []string, serialConsole bool) *v1alpha2.Hardware {
+		hw := &v1alpha2.Hardware{
+			ObjectMeta: metav1.ObjectMeta{Name: "sol2", Namespace: "tink"},
+			Spec:       v1alpha2.HardwareSpec{BMC: &v1alpha2.HardwareBMC{Connection: conn}},
+		}
+		if serialConsole {
+			hw.Spec.BMC.SerialConsole = &v1alpha2.SerialConsole{AuthorizedKeys: console}
+		}
+		if ssh != nil {
+			hw.Spec.Instance = &v1alpha2.Instance{SSHKeys: ssh}
+		}
+		return hw
+	}
+	tests := map[string]struct {
+		hw   *v1alpha2.Hardware
+		want []string
+	}{
+		"serial console keys win":           {hw: hardware([]string{console}, []string{ssh}, true), want: []string{console}},
+		"sshKeys without a serial console":  {hw: hardware(nil, []string{ssh}, false), want: []string{ssh}},
+		"sshKeys when the console has none": {hw: hardware([]string{}, []string{ssh}, true), want: []string{ssh}},
+		"serial console keys only":          {hw: hardware([]string{console}, nil, true), want: []string{console}},
+		"no keys":                           {hw: hardware(nil, nil, false)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			b := newFakeBackend(t, Backend{}, tt.hw, bmcCredentials("hw-creds"))
+			got, err := b.FilterBMCMachine(context.Background(), data.HardwareFilter{ByName: tt.hw.Name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.want, got.SSHPublicKeys); diff != "" {
+				t.Fatalf("keys (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

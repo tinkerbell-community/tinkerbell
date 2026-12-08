@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
-	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
 	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"github.com/tinkerbell/tinkerbell/pkg/journal"
@@ -22,7 +21,9 @@ import (
 	"github.com/tinkerbell/tinkerbell/tink/internal/engine"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -49,6 +50,12 @@ type Backend interface {
 	HardwareFilterer
 	HardwareUpdater
 	HardwareInBandAttributesApplier
+	StorageSchemaReader
+}
+
+// StorageSchemaReader reports whether the shape migration has completed.
+type StorageSchemaReader interface {
+	StorageSchemaCurrent(ctx context.Context) (bool, error)
 }
 
 type WorkflowCreator interface {
@@ -85,7 +92,7 @@ type HardwareUpdater interface {
 }
 
 type HardwareInBandAttributesApplier interface {
-	ApplyHardwareInBandAttributes(ctx context.Context, name, namespace string, attrs *inventory.Attributes) error
+	ApplyHardwareInBandAttributes(ctx context.Context, name, namespace string, attrs *v1alpha2.Attributes) error
 }
 
 type HardwareCreator interface {
@@ -101,6 +108,13 @@ type Handler struct {
 	Backend          Backend
 	NowFunc          func() time.Time
 	AutoCapabilities AutoCapabilities
+	// RequireStorageSchema makes the handlers answer Unavailable until the CRDs carry the annotation
+	// tinkerbell.org/storage-schema "2". Set it only when this process runs the CRD migrations, which are
+	// what set the annotation; otherwise nothing would ever set it and the gate would never open.
+	RequireStorageSchema bool
+
+	// schemaCurrent is set once the backend reported the shape migration completed, which it never undoes.
+	schemaCurrent atomic.Bool
 
 	proto.UnimplementedWorkflowServiceServer
 }
@@ -119,6 +133,35 @@ func NewHandler(opts ...Option) *Handler {
 	return h
 }
 
+// now returns the time of the request.
+func (h *Handler) now() metav1.Time {
+	if h.NowFunc != nil {
+		return metav1.NewTime(h.NowFunc())
+	}
+	return metav1.Now()
+}
+
+// requireCurrentSchema returns an Unavailable status until the shape migration has completed: the CRDs
+// carry the annotation tinkerbell.org/storage-schema "2". Until then the Workflows in storage may still
+// have the earlier shape, which the handlers neither read nor write. The Agent retries with backoff.
+// The gate applies only when RequireStorageSchema is set, that is when this process runs the migrations.
+func (h *Handler) requireCurrentSchema(ctx context.Context) error {
+	if !h.RequireStorageSchema || h.schemaCurrent.Load() {
+		return nil
+	}
+	current, err := h.Backend.StorageSchemaCurrent(ctx)
+	if err != nil {
+		journal.Log(ctx, "error reading the storage schema", "error", err)
+		return errors.Join(ErrBackendRead, status.Errorf(codes.Unavailable, "error reading the storage schema: %v", err))
+	}
+	if !current {
+		journal.Log(ctx, "the shape migration has not completed")
+		return status.Error(codes.Unavailable, "the storage migration has not completed")
+	}
+	h.schemaCurrent.Store(true)
+	return nil
+}
+
 func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*proto.ActionResponse, error) {
 	select {
 	case <-ctx.Done():
@@ -134,6 +177,9 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 	if req.GetAgentId() == "" {
 		journal.Log(ctx, "invalid Agent ID")
 		return nil, status.Errorf(codes.InvalidArgument, "invalid Agent ID")
+	}
+	if err := h.requireCurrentSchema(ctx); err != nil {
+		return nil, err
 	}
 
 	attrs := convert(req.GetAgentAttributes())
@@ -172,144 +218,120 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 	}
 
 	journal.Log(ctx, "found Workflows", "workflows", len(wfs))
-	var wf v1alpha2.Workflow
-	// A Running Workflow is served ahead of Pending ones, and among equals the oldest, so the choice
+	// A Running Workflow is served ahead of the others, and among equals the oldest, so the choice
 	// does not depend on list order.
 	// Scan every Workflow for this agent instead of returning on the first
 	// ineligible one. Terminal Workflows keep their current Agent and so remain
 	// in the agent-ID index indefinitely; returning early would let one of them
 	// permanently shadow a later pending/running Workflow assigned to the same
 	// agent, so its Action would never be served.
-	var found, preparing, notRunning bool
-	for _, w := range wfs {
-		if len(w.Status.RenderedTasks) == 0 {
+	var wf *v1alpha2.Workflow
+	var ti int
+	var preparing, notRunning, notAssigned bool
+	for i := range wfs {
+		w := &wfs[i]
+		if len(w.Status.Tasks) == 0 {
 			continue
 		}
-		// Don't serve Actions when in a Preparing state.
+		j, _, ok := engine.Current(w)
+		if !ok || engine.Finished(w) {
+			journal.Log(ctx, "Workflow is finished")
+			notRunning = true
+			continue
+		}
+		task := &w.Status.Tasks[j]
+		// Don't serve Actions while a task's boot operations run, or before the Workflow starts it.
 		// This is to prevent the Agent from starting Actions before Workflow boot options are performed.
-		if w.Status.Metadata.Workflow.State == v1alpha2.StatePreparing {
+		switch task.State {
+		case v1alpha2.WorkflowTaskStatePreparing:
 			journal.Log(ctx, "Workflow is in preparing state")
 			preparing = true
 			continue
-		}
-		if w.Status.Metadata.Workflow.State != v1alpha2.StatePending && w.Status.Metadata.Workflow.State != v1alpha2.StateRunning {
+		case v1alpha2.WorkflowTaskStateWaitingForAgent, v1alpha2.WorkflowTaskStateRunning:
+		case v1alpha2.WorkflowTaskStatePending, v1alpha2.WorkflowTaskStateFinishing, v1alpha2.WorkflowTaskStateSucceeded, v1alpha2.WorkflowTaskStateFailed:
 			journal.Log(ctx, "Workflow not in pending or running state")
 			notRunning = true
 			continue
 		}
-		if !found || serveBefore(&w, &wf) {
-			wf = w
-			found = true
+		// This check goes after the state check, so that multi task Workflows are served by the Agent of the current task.
+		if task.AgentID != req.GetAgentId() {
+			journal.Log(ctx, "Task not assigned to Agent")
+			notAssigned = true
+			continue
+		}
+		if wf == nil || serveBefore(w, wf) {
+			wf, ti = w, j
 		}
 	}
-	if found {
-		journal.Log(ctx, "found Workflow", "workflow", wf.Name)
-	}
-	if !found {
+	if wf == nil {
 		switch {
 		case preparing:
 			return nil, status.Error(codes.FailedPrecondition, "Workflow is in preparing state")
 		case notRunning:
 			return nil, status.Error(codes.FailedPrecondition, "Workflow not in pending or running state")
+		case notAssigned:
+			return nil, status.Error(codes.NotFound, "Task not assigned to Agent")
 		default:
 			journal.Log(ctx, "no Tasks found in Workflow")
 			return nil, status.Error(codes.NotFound, "no Tasks found in Workflow")
 		}
 	}
+	journal.Log(ctx, "found Workflow", "workflow", wf.Name)
 
-	tasks := wf.Status.RenderedTasks
-	ti := -1
-	if first := firstTaskWithActions(tasks); isFirstAction(tasks[first]) {
-		ti = first
+	task := &wf.Status.Tasks[ti]
+	_, ai, _ := engine.Current(wf)
+	// The first Action of the Workflow's first task annotates the Hardware with the Agent's attributes. This
+	// is called at most once for the whole Workflow, to avoid unnecessary backend reads.
+	if ai == 0 && ti == firstTaskWithActions(wf.Status.Tasks) {
 		journal.Log(ctx, "first Task, first Action")
-		hwRef = h.resolveAndAnnotateHardware(ctx, log, hwRef, engine.HardwareRef(&wf, ti), attrs)
-	} else {
-		for i := range tasks {
-			// check if all actions have been run successfully in this task.
-			// if so continue to the next task.
-			if isTaskSuccessful(tasks[i]) {
-				continue
-			}
-			ti = i
-			journal.Log(ctx, "found Task", "taskID", tasks[i].Metadata.ID)
-			break
-		}
-		if ti < 0 {
-			journal.Log(ctx, "no Tasks found")
-			return nil, status.Error(codes.NotFound, "no Tasks found")
-		}
+		hwRef = h.resolveAndAnnotateHardware(ctx, log, hwRef, hardwareKey(wf, ti), attrs)
 	}
-	task := &tasks[ti]
-
-	if len(task.Actions) == 0 {
-		journal.Log(ctx, "no Actions found")
-		return nil, status.Error(codes.NotFound, "no Actions found")
-	}
-
-	action, err := resolveAction(ctx, task, &wf.Status.Metadata)
-	if err != nil {
-		return nil, err
-	}
-	// This check goes after the action is found, so that multi task Workflows can be handled.
-	if task.Metadata.AgentID != req.GetAgentId() {
-		journal.Log(ctx, "Task not assigned to Agent")
-		return nil, status.Error(codes.NotFound, "Task not assigned to Agent")
-	}
-
 	// Applied independently of the legacy annotation above, and on whichever Task's first Action is
 	// currently being served (not just the Workflow's overall first Task): the Agent handling the
 	// Workflow's first Task is often an administrative Agent (e.g. for Netbox/network setup), not the
 	// Agent running on the target Hardware itself. Deferred until after the Task-assignment check above
 	// so an unassigned/spoofed Agent can't get its attributes written to Hardware status.
-	if isFirstAction(*task) {
-		h.resolveAndApplyInBandAttributes(ctx, log, hwRef, engine.HardwareRef(&wf, ti), req.GetAgentId(), attrs)
+	if ai == 0 {
+		h.resolveAndApplyInBandAttributes(ctx, log, hwRef, hardwareKey(wf, ti), req.GetAgentId(), attrs)
 	}
 
-	// update the current state
-	// populate the current state and then send the action to the client.
-	wf.Status.Metadata.Task = v1alpha2.Metadata{
-		AgentID:  req.GetAgentId(),
-		ID:       task.Metadata.ID,
-		Name:     task.Name,
-		Hardware: task.Metadata.Hardware,
-		State:    task.Metadata.State,
-	}
-	wf.Status.Metadata.Action = v1alpha2.Metadata{
-		ID:    action.Metadata.ID,
-		Name:  action.Name,
-		State: action.Metadata.State,
-	}
-
-	if err := h.Backend.UpdateWorkflow(ctx, &wf, data.UpdateOptions{StatusOnly: true}); err != nil {
-		if apierrors.IsConflict(err) {
-			return nil, status.Errorf(codes.Aborted, "error writing current state: %v", err)
+	// The Agent checked in: a task rendered when it does (OnCheckIn) is rendered from the state it moves to.
+	// The Action it is given runs from now on.
+	before := wf.Status.DeepCopy()
+	now := h.now()
+	engine.CheckIn(wf, now)
+	engine.Start(wf, now)
+	// An Action that is served is always written, even when it is served again: the write fails with a
+	// conflict when the Workflow was read from a stale cache, in which the Action may have finished already,
+	// and the Agent retries.
+	if serving := ai >= 0 && len(task.Actions) > 0; serving || !equality.Semantic.DeepEqual(before, &wf.Status) {
+		if err := h.Backend.UpdateWorkflow(ctx, wf, data.UpdateOptions{StatusOnly: true}); err != nil {
+			if apierrors.IsConflict(err) {
+				return nil, status.Errorf(codes.Aborted, "error writing current state: %v", err)
+			}
+			return nil, errors.Join(ErrBackendWrite, status.Errorf(codes.Internal, "error writing current state: %v", err))
 		}
-		return nil, errors.Join(ErrBackendWrite, status.Errorf(codes.Internal, "error writing current state: %v", err))
 	}
+
+	if len(task.Actions) == 0 || ai < 0 {
+		journal.Log(ctx, "no Actions found")
+		return nil, status.Error(codes.NotFound, "no Actions found")
+	}
+	action := &task.Actions[ai]
 
 	ar := &proto.ActionResponse{
 		WorkflowId: toPtr(wf.Namespace + "/" + wf.Name),
-		TaskId:     toPtr(string(task.Metadata.ID)),
+		TaskId:     toPtr(string(task.ID)),
 		AgentId:    toPtr(req.GetAgentId()),
-		ActionId:   toPtr(string(action.Metadata.ID)),
+		ActionId:   toPtr(string(action.ID)),
 		Name:       toPtr(action.Name),
 		Image:      toPtr(action.Image),
-		Timeout:    toPtr(pointerValue(action.TimeoutSeconds)),
-		Retries:    actionRetries(action.Action),
-		Command:    actionCommand(action.Action),
-		Volumes:    volumes(task.Volumes, action.Volumes),
-		Environment: func() []string {
-			// add task environment variables to the action environment variables.
-			joined := map[string]string{}
-			maps.Copy(joined, task.Env)
-			maps.Copy(joined, action.Env)
-			resp := []string{}
-			for k, v := range joined {
-				resp = append(resp, fmt.Sprintf("%s=%s", k, v))
-			}
-			sort.Strings(resp)
-			return resp
-		}(),
+		// An Action without a timeout has none: the Agent applies none for 0.
+		Timeout:     toPtr(pointerValue(action.TimeoutSeconds)),
+		Retries:     actionRetries(action.Action),
+		Command:     actionCommand(action.Action),
+		Volumes:     volumes(action.Volumes),
+		Environment: environment(action.Env),
 		// The v1alpha1 top-level pid is namespaces.pid in v1alpha2.
 		Pid: toPtr(action.Namespaces.PID),
 	}
@@ -323,16 +345,22 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 		}
 	}
 
-	log.Info("sending action", "action", ar, "actionID", action.Metadata.ID)
+	log.Info("sending action", "action", ar, "actionID", action.ID)
 	journal.Log(ctx, "sending Action", "action", ar)
 	return ar, nil
 }
 
-// serveBefore reports whether the Actions of a are served in preference to those of b, both
-// Pending or Running: a Running Workflow first, then the older, then the lower name.
+// running reports whether a Workflow is Running: it started, or says so in its Succeeded condition.
+func running(w *v1alpha2.Workflow) bool {
+	c := apimeta.FindStatusCondition(w.Status.Conditions, v1alpha2.WorkflowConditionSucceeded)
+	return engine.Started(w) || (c != nil && c.Status == metav1.ConditionUnknown && c.Reason == v1alpha2.ReasonRunning)
+}
+
+// serveBefore reports whether the Actions of a are served in preference to those of b: a Workflow that
+// started first, then the older, then the lower name.
 func serveBefore(a, b *v1alpha2.Workflow) bool {
-	if ar, br := a.Status.Metadata.Workflow.State == v1alpha2.StateRunning, b.Status.Metadata.Workflow.State == v1alpha2.StateRunning; ar != br {
-		return ar
+	if as, bs := running(a), running(b); as != bs {
+		return as
 	}
 	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
 		return a.CreationTimestamp.Before(&b.CreationTimestamp)
@@ -343,10 +371,6 @@ func serveBefore(a, b *v1alpha2.Workflow) bool {
 // enrollIdle auto enrolls an Agent that has no Workflow, unless one that has not finished is on its way
 // to the Agent or holds its Hardware. hwRef and hwErr are the result of auto discovery, when it ran.
 func (h *Handler) enrollIdle(ctx context.Context, log logr.Logger, agentID string, attrs *data.AgentAttributes, hwRef *v1alpha2.Hardware, hwErr error) error {
-	// A Workflow that will run on this Agent but has not reached it yet is not a reason to enroll it.
-	if err := h.workflowAwaitsAgent(ctx, agentID); err != nil {
-		return err
-	}
 	journal.Log(ctx, "auto enrollment triggered")
 	// If auto discovery is disabled, we do a Hardware object lookup.
 	// If auto discovery is enabled, we rely on the lookup and/or creation of a Hardware object from the Discover method.
@@ -358,45 +382,106 @@ func (h *Handler) enrollIdle(ctx context.Context, log logr.Logger, agentID strin
 	if err := hardwareLookupError(ctx, log, agentID, hwErr); err != nil {
 		return err
 	}
+	peers, err := h.hardwareWorkflows(ctx, hwRef)
+	if err != nil {
+		return err
+	}
+	// A Workflow that will run on this Agent but has not reached it yet is not a reason to enroll it.
+	if err := h.awaitsAgent(ctx, agentID, hwRef, peers); err != nil {
+		return err
+	}
 	// A Workflow that holds the Hardware, even one for another Agent, means it is not idle.
-	if err := h.workflowHoldsHardware(ctx, hwRef); err != nil {
+	if err := h.holdsHardware(ctx, hwRef, peers); err != nil {
 		return err
 	}
 	return h.enroll(ctx, agentID, attrs, hwRef)
 }
 
-// workflowAwaitsAgent returns a NotFound status when a Workflow that has not finished has a task assigned to
-// agentID that it is not running yet: it has not been rendered, or another task is current. Enrolling such
-// an Agent would give it a second Workflow.
-func (h *Handler) workflowAwaitsAgent(ctx context.Context, agentID string) error {
+// hardwareWorkflows lists the Workflows with a task that targets hw. It lists none for no Hardware.
+func (h *Handler) hardwareWorkflows(ctx context.Context, hw *v1alpha2.Hardware) ([]v1alpha2.Workflow, error) {
+	if hw == nil {
+		return nil, nil
+	}
+	wfs, err := h.Backend.ListWorkflows(ctx, data.WorkflowFilter{ByHardware: types.NamespacedName{Namespace: hw.Namespace, Name: hw.Name}})
+	if err != nil {
+		journal.Log(ctx, "error getting Workflows by Hardware", "error", err)
+		return nil, errors.Join(ErrBackendRead, status.Errorf(codes.Internal, "error getting workflows: %v", err))
+	}
+	return wfs, nil
+}
+
+// workflowAwaitsAgent returns a NotFound status when a Workflow that has not finished has a task for agentID
+// that it is not running yet: it has not been rendered, or another task is current. Enrolling such an
+// Agent would give it a second Workflow. hw is the Agent's Hardware, nil if it has none.
+func (h *Handler) workflowAwaitsAgent(ctx context.Context, agentID string, hw *v1alpha2.Hardware) error {
+	peers, err := h.hardwareWorkflows(ctx, hw)
+	if err != nil {
+		return err
+	}
+	return h.awaitsAgent(ctx, agentID, hw, peers)
+}
+
+// awaitsAgent is workflowAwaitsAgent given the Workflows of the Agent's Hardware (peers). The tasks
+// assigned to the Agent are found by its ID, but a task that targets a Hardware has no Agent in the
+// Workflow until the Tink controller records status.tasks[].agentID, so the Workflows of the Agent's
+// Hardware are searched too.
+func (h *Handler) awaitsAgent(ctx context.Context, agentID string, hw *v1alpha2.Hardware, peers []v1alpha2.Workflow) error {
 	wfs, err := h.Backend.ListWorkflows(ctx, data.WorkflowFilter{ByTaskAgentID: agentID})
 	if err != nil {
 		journal.Log(ctx, "error getting Workflows by task Agent", "error", err)
 		return errors.Join(ErrBackendRead, status.Errorf(codes.Internal, "error getting workflows: %v", err))
 	}
-	for _, w := range wfs {
-		if st := w.Status.Metadata.Workflow.State; st == v1alpha2.StateSuccess || st == v1alpha2.StateFailed || st == v1alpha2.StateTimeout {
-			continue
+	for i := range wfs {
+		if w := &wfs[i]; !engine.Finished(w) {
+			return awaitingError(ctx, w, agentID)
 		}
-		journal.Log(ctx, "Workflow has a later Task for the Agent", "workflow", w.Name, "namespace", w.Namespace)
-		return status.Errorf(codes.NotFound, "Workflow %s/%s has a Task for Agent %s that it is not running yet", w.Namespace, w.Name, agentID)
+	}
+	for i := range peers {
+		if w := &peers[i]; holdsHardware(w) && runsOnHardware(w, hw) {
+			return awaitingError(ctx, w, agentID)
+		}
 	}
 	return nil
 }
 
-// workflowHoldsHardware returns a NotFound status when a Workflow that has not finished and is not
-// disabled references hw, so that auto enrollment does not queue a second Workflow behind it.
-func (h *Handler) workflowHoldsHardware(ctx context.Context, hw *v1alpha2.Hardware) error {
-	if hw == nil {
-		return nil
+func awaitingError(ctx context.Context, w *v1alpha2.Workflow, agentID string) error {
+	journal.Log(ctx, "Workflow has a later Task for the Agent", "workflow", w.Name, "namespace", w.Namespace)
+	return status.Errorf(codes.NotFound, "Workflow %s/%s has a Task for Agent %s that it is not running yet", w.Namespace, w.Name, agentID)
+}
+
+// runsOnHardware reports whether w has a task that an Agent runs on hw: not one that only boots it.
+func runsOnHardware(w *v1alpha2.Workflow, hw *v1alpha2.Hardware) bool {
+	for _, t := range w.Spec.Tasks {
+		if t.Target.HardwareRef != nil && t.Target.HardwareRef.Name == hw.Name && (t.TaskRef != nil || engine.Compat(w)) {
+			return true
+		}
 	}
-	wfs, err := h.Backend.ListWorkflows(ctx, data.WorkflowFilter{ByHardware: types.NamespacedName{Namespace: hw.Namespace, Name: hw.Name}})
-	if err != nil {
-		journal.Log(ctx, "error getting Workflows by Hardware", "error", err)
-		return errors.Join(ErrBackendRead, status.Errorf(codes.Internal, "error getting workflows: %v", err))
+	return false
+}
+
+// holdsHardware reports whether w holds the Hardware its tasks target, as the Tink controller's queue does
+// (decision D22): a Workflow that has started and not finished always does; one that has not started
+// does unless it is disabled by the tinkerbell.org/disabled annotation or cannot render
+// (TemplateRenderedSuccess is False), which holds nothing.
+func holdsHardware(w *v1alpha2.Workflow) bool {
+	if w.DeletionTimestamp != nil || engine.Finished(w) {
+		return false
 	}
-	for _, w := range wfs {
-		if w.Status.Metadata.Workflow.State.Terminal() || (w.Spec.Disabled != nil && *w.Spec.Disabled) {
+	if engine.Started(w) {
+		return true
+	}
+	if _, disabled := engine.Disabled(w); disabled {
+		return false
+	}
+	return !apimeta.IsStatusConditionFalse(w.Status.Conditions, v1alpha2.TemplateRenderedSuccess)
+}
+
+// holdsHardware returns a NotFound status when a Workflow of hw (peers) holds it, so that auto enrollment
+// does not queue a second Workflow behind it. See holdsHardware(w) for what holds.
+func (h *Handler) holdsHardware(ctx context.Context, hw *v1alpha2.Hardware, peers []v1alpha2.Workflow) error {
+	for i := range peers {
+		w := &peers[i]
+		if !holdsHardware(w) {
 			continue
 		}
 		journal.Log(ctx, "skipping auto enrollment, Hardware has an active Workflow", "workflow", w.Name, "namespace", w.Namespace, "hardware", hw.Name)
@@ -418,24 +503,33 @@ func actionCommand(a v1alpha2.Action) []string {
 	return nil
 }
 
-func volumes(lists ...[]v1alpha2.Volume) []string {
+func volumes(vs []v1alpha2.Volume) []string {
 	var out []string
-	for _, l := range lists {
-		for _, v := range l {
-			out = append(out, string(v))
-		}
+	for _, v := range vs {
+		out = append(out, string(v))
 	}
 	return out
+}
+
+// environment returns env as the Agent runs it: KEY=value, sorted. The Workflow Task's env, the
+// Workflow's and the Task's are merged into the rendered Action already.
+func environment(env map[string]string) []string {
+	resp := []string{}
+	for k, v := range env {
+		resp = append(resp, fmt.Sprintf("%s=%s", k, v))
+	}
+	sort.Strings(resp)
+	return resp
 }
 
 // actionRetries is how many times the agent runs a, sent only when the Action sets it, so that
 // responses to Actions without retries are unchanged.
 func actionRetries(a v1alpha2.Action) *int64 {
-	if a.Retries <= 0 {
+	if a.Retries == nil || *a.Retries <= 0 {
 		return nil
 	}
 
-	return toPtr(int64(a.Retries))
+	return toPtr(int64(*a.Retries))
 }
 
 func pointerValue[T any](p *T) T {
@@ -447,7 +541,7 @@ func pointerValue[T any](p *T) T {
 }
 
 // firstTaskWithActions returns the index of the first rendered task with actions, or 0.
-func firstTaskWithActions(tasks []v1alpha2.TaskWithMetadata) int {
+func firstTaskWithActions(tasks []v1alpha2.WorkflowTaskStatus) int {
 	for i := range tasks {
 		if len(tasks[i].Actions) > 0 {
 			return i
@@ -456,82 +550,28 @@ func firstTaskWithActions(tasks []v1alpha2.TaskWithMetadata) int {
 	return 0
 }
 
-// resolveAction determines which action to serve for the given task based on the workflow's current state:
-// the current Action in m.Action, unset before the first Action is served.
-func resolveAction(ctx context.Context, task *v1alpha2.TaskWithMetadata, m *v1alpha2.WorkflowMetadata) (*v1alpha2.ActionWithMetadata, error) {
-	current := m.Action
+// hardwareKey returns the Hardware status task j runs against, or nil. It is in the Workflow's namespace.
+func hardwareKey(wf *v1alpha2.Workflow, j int) *types.NamespacedName {
+	ref := engine.HardwareRef(wf, j)
+	if ref == nil {
+		return nil
+	}
+	return &types.NamespacedName{Namespace: wf.Namespace, Name: ref.Name}
+}
+
+// workflowStateName is the v1alpha1 name of the state of wf, for the Agent: that of its current task, or
+// of the Workflow when it finished.
+func workflowStateName(wf *v1alpha2.Workflow) v1alpha1.WorkflowState {
 	switch {
-	case isFirstAction(*task):
-		journal.Log(ctx, "first Action")
-		return &task.Actions[0], nil
-
-	case current.ID != "" && (current.State == v1alpha2.StateRunning || current.State == v1alpha2.StatePending):
-		// Re-serve the current action. This handles two restart scenarios:
-		// 1. Server restarts after serving an action but before the agent reports RUNNING
-		//    (the current Action persisted as PENDING by GetAction).
-		// 2. Server restarts while the agent is executing (the current Action is RUNNING).
-		for idx := range task.Actions {
-			if task.Actions[idx].Metadata.ID == current.ID {
-				journal.Log(ctx, "re-serving in-progress Action", "actionID", task.Actions[idx].Metadata.ID, "state", current.State)
-				return &task.Actions[idx], nil
-			}
-		}
-		journal.Log(ctx, "in-progress Action not found in task")
-		return nil, status.Error(codes.NotFound, "in-progress Action not found in task")
-
-	default:
-		// Get the next Action after the one defined in the current state.
-		if current.ID == "" {
-			journal.Log(ctx, "no current state available")
-			return nil, status.Error(codes.FailedPrecondition, "no current state available")
-		}
-		if current.State != v1alpha2.StateSuccess {
-			journal.Log(ctx, "current Action not in success state")
-			return nil, status.Error(codes.FailedPrecondition, "current Action not in success state")
-		}
-		for idx, act := range task.Actions {
-			if act.Metadata.ID == current.ID {
-				if idx == len(task.Actions)-1 {
-					journal.Log(ctx, "last Action in task")
-					return nil, status.Error(codes.NotFound, "last Action in task")
-				}
-				journal.Log(ctx, "found Action", "actionID", task.Actions[idx+1].Metadata.ID)
-				return &task.Actions[idx+1], nil
-			}
-		}
-		journal.Log(ctx, "no Action found")
-		return nil, status.Error(codes.NotFound, "no Action found")
+	case engine.Succeeded(wf):
+		return v1alpha1.WorkflowStateSuccess
+	case engine.Finished(wf):
+		return v1alpha1.WorkflowStateFailed
 	}
-}
-
-// isFirstAction checks if the Task is at the first Action.
-func isFirstAction(t v1alpha2.TaskWithMetadata) bool {
-	if len(t.Actions) == 0 {
-		return false
+	if j, _, ok := engine.Current(wf); ok {
+		return conversion.StateToV1Alpha1(wf.Status.Tasks[j].State)
 	}
-	if t.Actions[0].Metadata.State == v1alpha2.StatePending {
-		return true
-	}
-	return false
-}
-
-func isTaskSuccessful(t v1alpha2.TaskWithMetadata) bool {
-	return engine.TaskDone(&t)
-}
-
-// isAgentTerminalWorkflowState reports whether a workflow has finished its agent-driven execution, or
-// is between tasks, running boot options: no Action is running, so reports can only be stale.
-func isAgentTerminalWorkflowState(state v1alpha2.State) bool {
-	switch state {
-	case v1alpha2.StatePreparing,
-		v1alpha2.StatePost,
-		v1alpha2.StateSuccess,
-		v1alpha2.StateFailed,
-		v1alpha2.StateTimeout:
-		return true
-	default:
-		return false
-	}
+	return v1alpha1.WorkflowStateSuccess
 }
 
 func (h *Handler) ReportActionStatus(ctx context.Context, req *proto.ActionStatusRequest) (*proto.ActionStatusResponse, error) {
@@ -546,6 +586,9 @@ func (h *Handler) ReportActionStatus(ctx context.Context, req *proto.ActionStatu
 	if req.GetActionId() == "" {
 		return nil, status.Errorf(codes.InvalidArgument, errInvalidActionName)
 	}
+	if err := h.requireCurrentSchema(ctx); err != nil {
+		return nil, err
+	}
 	// 2. Get the workflow
 	wf, err := h.Backend.ReadWorkflow(ctx, name, namespace)
 	if err != nil {
@@ -554,88 +597,69 @@ func (h *Handler) ReportActionStatus(ctx context.Context, req *proto.ActionStatu
 		}
 		return nil, errors.Join(ErrBackendRead, status.Errorf(codes.Internal, "error getting workflow: %v", err))
 	}
-	// 3. Find the Action in the workflow from the request
-	for ti := range wf.Status.RenderedTasks {
-		task := &wf.Status.RenderedTasks[ti]
+	// 3. Find the Action in the workflow from the request: by the ULIDs of its task and itself, the ones
+	// the Agent was given, which the storage migration keeps.
+	for ti := range wf.Status.Tasks {
+		task := &wf.Status.Tasks[ti]
+		if string(task.ID) != req.GetTaskId() || task.AgentID != req.GetAgentId() {
+			continue
+		}
 		for ai := range task.Actions {
 			action := &task.Actions[ai]
-			if string(action.Metadata.ID) != req.GetActionId() || task.Metadata.AgentID != req.GetAgentId() {
+			if string(action.ID) != req.GetActionId() {
 				continue
 			}
-			if isAgentTerminalWorkflowState(wf.Status.Metadata.Workflow.State) {
-				switch req.GetActionState() {
-				case proto.ActionStatusRequest_SUCCESS, proto.ActionStatusRequest_FAILED, proto.ActionStatusRequest_TIMEOUT:
-					return &proto.ActionStatusResponse{}, nil
-				default:
-					return nil, status.Errorf(codes.FailedPrecondition, "Workflow is in %s state", conversion.StateToV1Alpha1(wf.Status.Metadata.Workflow.State))
-				}
+			finished := false
+			switch req.GetActionState() {
+			case proto.ActionStatusRequest_SUCCESS, proto.ActionStatusRequest_FAILED, proto.ActionStatusRequest_TIMEOUT:
+				finished = true
+			case proto.ActionStatusRequest_UNSPECIFIED, proto.ActionStatusRequest_PENDING, proto.ActionStatusRequest_RUNNING:
 			}
-			actionState := conversion.StateToV1Alpha2(v1alpha1.WorkflowState(req.GetActionState().String()))
-			if actionState == 0 {
+			// No Action runs while the Workflow finished, or its task has not started, boots, or finishes: a
+			// report can only be stale.
+			if engine.Finished(wf) || (task.State != v1alpha2.WorkflowTaskStateWaitingForAgent && task.State != v1alpha2.WorkflowTaskStateRunning) {
+				if finished {
+					return &proto.ActionStatusResponse{}, nil
+				}
+				return nil, status.Errorf(codes.FailedPrecondition, "Workflow is in %s state", workflowStateName(wf))
+			}
+			state, reason := reportedState(req.GetActionState())
+			if state == "" {
 				return nil, status.Errorf(codes.InvalidArgument, "invalid action state %s", req.GetActionState())
 			}
-			// A retried report of a finished action, or a report for a task the Workflow has moved on
-			// from, is stale: recording it again would hand the Workflow over a second time.
-			if stale(wf, ti, action, actionState) {
-				switch req.GetActionState() {
-				case proto.ActionStatusRequest_SUCCESS, proto.ActionStatusRequest_FAILED, proto.ActionStatusRequest_TIMEOUT:
+			// A retried report of a finished action, or a report for an action that is not the one the
+			// Workflow is at, is stale: recording it again would hand the Workflow over a second time.
+			if cur, curAction, _ := engine.Current(wf); cur != ti || curAction != ai || (finished && action.State == state) {
+				if finished {
 					return &proto.ActionStatusResponse{}, nil
-				default:
-					return nil, status.Errorf(codes.FailedPrecondition, "task %s is finished", task.Name)
 				}
+				return nil, status.Errorf(codes.FailedPrecondition, "task %s is finished", task.Name)
 			}
 
-			action.Metadata.State = actionState
-			action.Metadata.StartTime = &metav1.Time{Time: req.GetExecutionStart().AsTime()}
-			action.Metadata.EndTime = &metav1.Time{Time: req.GetExecutionStop().AsTime()}
-			action.Metadata.ExecutionDuration = req.GetExecutionDuration()
-			action.Metadata.Message = req.GetMessage().GetMessage()
-
-			// 4. Write the updated workflow
-			advanced := false
-			switch {
-			case actionState != v1alpha2.StateSuccess:
-				wf.Status.Metadata.Workflow.State = actionState
-				task.Metadata.State = actionState
-				if actionState == v1alpha2.StateFailed || actionState == v1alpha2.StateTimeout {
-					msg := fmt.Sprintf("action %q of task %q: %s", action.Name, task.Name, strings.ToLower(actionState.String()))
-					if m := req.GetMessage().GetMessage(); m != "" {
-						msg += ": " + m
-					}
-					task.Metadata.Message = msg
-					wf.Status.Metadata.Workflow.Message = msg
+			// 4. Record the report, and move the Workflow on.
+			now := h.now()
+			engine.CheckIn(wf, now)
+			message := req.GetMessage().GetMessage()
+			switch state {
+			case v1alpha2.ActionStateSucceeded:
+				engine.Advance(wf, now)
+			case v1alpha2.ActionStateFailed:
+				msg := fmt.Sprintf("action %q of task %q: %s", action.Name, task.Name, strings.ToLower(req.GetActionState().String()))
+				if message != "" {
+					msg += ": " + message
 				}
-			case ai == len(task.Actions)-1:
-				// The last action of the task. Boot options run, and a Workflow finishes, in Post.
-				next := engine.NextTask(wf, ti)
-				if next < 0 || engine.BootAfter(wf, ti).Post() || engine.BootBefore(wf, next).Pre() {
-					wf.Status.Metadata.Workflow.State = v1alpha2.StatePost
-					task.Metadata.State = v1alpha2.StatePost
-				} else {
-					// The next task runs straight away, on its own Agent.
-					engine.Advance(wf, ti)
-					advanced = true
-				}
-			default:
-				task.Metadata.State = v1alpha2.StateRunning
+				engine.FailTask(wf, ti, ai, reason, msg, now)
+			case v1alpha2.ActionStateRunning:
+				engine.Start(wf, now)
+			case v1alpha2.ActionStatePending:
+				// Nothing started: only the Agent's message is recorded.
 			}
-
-			// update the status current state
-			if !advanced {
-				wf.Status.Metadata.Task = v1alpha2.Metadata{
-					AgentID:  req.GetAgentId(),
-					ID:       task.Metadata.ID,
-					Name:     task.Name,
-					Hardware: task.Metadata.Hardware,
-					State:    task.Metadata.State,
-				}
+			// The times are the Agent's.
+			action.StartTime = &metav1.Time{Time: req.GetExecutionStart().AsTime()}
+			if finished {
+				action.EndTime = &metav1.Time{Time: req.GetExecutionStop().AsTime()}
 			}
-			wf.Status.Metadata.Action = v1alpha2.Metadata{
-				ID:      action.Metadata.ID,
-				Name:    req.GetActionName(),
-				State:   actionState,
-				Message: req.GetMessage().GetMessage(),
-			}
+			action.Message = message
 			if err := h.Backend.UpdateWorkflow(ctx, wf, data.UpdateOptions{StatusOnly: true}); err != nil {
 				code := codes.Internal
 				if apierrors.IsConflict(err) {
@@ -650,15 +674,23 @@ func (h *Handler) ReportActionStatus(ctx context.Context, req *proto.ActionStatu
 	return nil, status.Error(codes.NotFound, "action not found")
 }
 
-// stale reports whether a report of state for action, of rendered task ti, comes after the fact: the
-// action already finished in that state, or the Workflow's current task is a later one.
-func stale(wf *v1alpha2.Workflow, ti int, action *v1alpha2.ActionWithMetadata, state v1alpha2.State) bool {
-	finished := state == v1alpha2.StateSuccess || state == v1alpha2.StateFailed || state == v1alpha2.StateTimeout
-	if finished && action.Metadata.State == state {
-		return true
+// reportedState returns the state of an Action that an Agent's report of state means, and for a failure the
+// reason. It is empty for a state that is no state of an Action.
+func reportedState(s proto.ActionStatusRequest_StateType) (v1alpha2.ActionState, string) {
+	switch s {
+	case proto.ActionStatusRequest_SUCCESS:
+		return v1alpha2.ActionStateSucceeded, ""
+	case proto.ActionStatusRequest_RUNNING:
+		return v1alpha2.ActionStateRunning, ""
+	case proto.ActionStatusRequest_PENDING:
+		return v1alpha2.ActionStatePending, ""
+	case proto.ActionStatusRequest_FAILED:
+		return v1alpha2.ActionStateFailed, v1alpha2.ReasonActionFailed
+	case proto.ActionStatusRequest_TIMEOUT:
+		return v1alpha2.ActionStateFailed, v1alpha2.ReasonTimedOut
+	case proto.ActionStatusRequest_UNSPECIFIED:
 	}
-	cur := engine.TaskIndex(wf, wf.Status.Metadata.Task.ID)
-	return cur >= 0 && ti < cur
+	return "", ""
 }
 
 // resolveAndAnnotateHardware resolves the Hardware object for a Workflow and persists agent attributes
@@ -666,7 +698,7 @@ func stale(wf *v1alpha2.Workflow, ti int, action *v1alpha2.ActionWithMetadata, s
 // avoid unnecessary backend reads; see updateHardwareWithAttributes for why the annotation, once set, is
 // never refreshed by later Workflow runs. The resolved Hardware is returned so callers that need it again
 // in the same request (e.g. for status.attributes.inBand) don't have to re-read it from the backend.
-func (h *Handler) resolveAndAnnotateHardware(ctx context.Context, log logr.Logger, hwRef *v1alpha2.Hardware, ref *v1alpha2.SimpleReference, attrs *data.AgentAttributes) *v1alpha2.Hardware {
+func (h *Handler) resolveAndAnnotateHardware(ctx context.Context, log logr.Logger, hwRef *v1alpha2.Hardware, ref *types.NamespacedName, attrs *data.AgentAttributes) *v1alpha2.Hardware {
 	if attrs == nil {
 		return hwRef
 	}
@@ -717,17 +749,17 @@ func (h *Handler) updateHardwareWithAttributes(ctx context.Context, log logr.Log
 
 // resolveAndApplyInBandAttributes resolves the Hardware object for a Workflow and applies the calling
 // Agent's attributes to status.attributes.inBand, but only when the calling Agent is the Hardware's own
-// Agent (hw.Spec.AgentID) - other Agents used by the Workflow (e.g. an administrative Agent handling
+// Agent (hw.Spec.Agent.ID) - other Agents used by the Workflow (e.g. an administrative Agent handling
 // network or Netbox tasks) don't run on the target Hardware and would otherwise overwrite its in-band
 // attributes with unrelated data. Unlike the legacy annotation, this is applied every time a matching
 // Agent reports in, regardless of any existing value, so Hardware changes or a Tink Agent update are
 // reflected on the next report rather than being permanently masked by the first one ever recorded.
-func (h *Handler) resolveAndApplyInBandAttributes(ctx context.Context, log logr.Logger, hwRef *v1alpha2.Hardware, ref *v1alpha2.SimpleReference, agentID string, attrs *data.AgentAttributes) {
+func (h *Handler) resolveAndApplyInBandAttributes(ctx context.Context, log logr.Logger, hwRef *v1alpha2.Hardware, ref *types.NamespacedName, agentID string, attrs *data.AgentAttributes) {
 	if attrs == nil {
 		return
 	}
 	hwRef = h.resolveHardware(ctx, hwRef, ref)
-	if hwRef == nil || hwRef.Spec.AgentID != agentID {
+	if hwRef == nil || hwRef.Spec.Agent == nil || hwRef.Spec.Agent.ID != agentID {
 		return
 	}
 	// inBandAttributesFromAgent(attrs) only returns nil when attrs is nil, already
@@ -745,7 +777,7 @@ func (h *Handler) resolveAndApplyInBandAttributes(ctx context.Context, log logr.
 
 // resolveHardware returns hwRef unchanged if already resolved, otherwise reads the Hardware ref names from
 // the backend. It returns nil when neither is set.
-func (h *Handler) resolveHardware(ctx context.Context, hwRef *v1alpha2.Hardware, ref *v1alpha2.SimpleReference) *v1alpha2.Hardware {
+func (h *Handler) resolveHardware(ctx context.Context, hwRef *v1alpha2.Hardware, ref *types.NamespacedName) *v1alpha2.Hardware {
 	if hwRef != nil {
 		return hwRef
 	}

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
-	bmcv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,10 +17,10 @@ func hardwareV1Alpha2(name, mac, ipv4, ipv6 string) *v1alpha2.Hardware {
 	return &v1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tink"},
 		Spec: v1alpha2.HardwareSpec{
-			AgentID:  name + "-agent",
+			Agent:    &v1alpha2.Agent{ID: name + "-agent"},
 			Instance: &v1alpha2.Instance{LookupID: name + "-lookup"},
 			NetworkInterfaces: v1alpha2.NetworkInterfaces{
-				v1alpha2.MAC(mac): {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IP{Address: ipv4}, IPv6: &v1alpha2.IP{Address: ipv6}}},
+				v1alpha2.MAC(mac): {IPAM: &v1alpha2.IPAM{IPv4: &v1alpha2.IPConfig{Address: ipv4}, IPv6: &v1alpha2.IPConfig{Address: ipv6}}},
 			},
 		},
 	}
@@ -112,7 +111,7 @@ func TestReadHardware(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got.Spec.AgentID != "machine1-agent" {
+			if err != nil || got.Spec.Agent == nil || got.Spec.Agent.ID != "machine1-agent" {
 				t.Fatalf("got %v, %v", got, err)
 			}
 		})
@@ -139,32 +138,32 @@ func TestCreateAndUpdateHardware(t *testing.T) {
 	}
 
 	updated := read()
-	updated.Spec.Arch = "arm64"
+	updated.Spec.Platform = &v1alpha2.Platform{Arch: "arm64"}
 	if err := b.UpdateHardware(ctx, updated, data.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	original := read()
 	patched := original.DeepCopy()
-	patched.Spec.AgentID = "patched"
+	patched.Spec.Agent = &v1alpha2.Agent{ID: "patched"}
 	if err := b.UpdateHardware(ctx, patched, data.UpdateOptions{PatchFrom: original}); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(); got.Spec.Arch != "arm64" || got.Spec.AgentID != "patched" {
+	if got := read(); got.Spec.Platform == nil || got.Spec.Platform.Arch != "arm64" || got.Spec.Agent == nil || got.Spec.Agent.ID != "patched" {
 		t.Fatalf("spec = %+v, want the update and the patch", got.Spec)
 	}
 
 	status := read()
-	status.Status.Conditions = append(status.Status.Conditions, bmcv1alpha2.Condition{Type: "Ready", Status: "True"})
-	status.Spec.Arch = "ignored"
+	status.Status.Conditions = append(status.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue})
+	status.Spec.Platform = &v1alpha2.Platform{Arch: "ignored"}
 	if err := b.UpdateHardware(ctx, status, data.UpdateOptions{StatusOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(`{"spec":{"arch":"x86_64"}}`)
+	raw := []byte(`{"spec":{"platform":{"arch":"x86_64"}}}`)
 	if err := b.UpdateHardware(ctx, read(), data.UpdateOptions{RawPatch: raw, RawPatchType: string(types.MergePatchType)}); err != nil {
 		t.Fatal(err)
 	}
 	got := read()
-	if got.Spec.Arch != "x86_64" || !slices.ContainsFunc(got.Status.Conditions, func(c bmcv1alpha2.Condition) bool { return c.Type == "Ready" }) {
+	if got.Spec.Platform == nil || got.Spec.Platform.Arch != "x86_64" || !slices.ContainsFunc(got.Status.Conditions, func(c metav1.Condition) bool { return c.Type == "Ready" }) {
 		t.Fatalf("got spec %+v status %+v; want the status update without its spec change, then the raw patch", got.Spec, got.Status)
 	}
 	if err := b.UpdateHardware(ctx, got, data.UpdateOptions{RawPatch: raw}); err == nil {

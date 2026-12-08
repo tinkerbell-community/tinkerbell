@@ -1,0 +1,34 @@
+{
+  "kind": "Workflow",
+  "apiVersion": "tinkerbell.org/v1alpha2",
+  "metadata": {
+    "name": "compat",
+    "namespace": "tinkerbell",
+    "uid": "0c7b0a4e-1a8e-4f7c-9a52-6d2b5f1e9a01",
+    "resourceVersion": "4242",
+    "generation": 3,
+    "creationTimestamp": "2025-12-06T05:46:40Z",
+    "annotations": {
+      "tinkerbell.org/v1alpha1-template": "tpl-1"
+    }
+  },
+  "spec": {
+    "tasks": [
+      {
+        "taskRef": {
+          "name": "from-template"
+        }
+      }
+    ]
+  },
+  "status": {
+    "bootOptions": {
+      "allowNetboot": {}
+    },
+    "metadata": {
+      "workflow": {},
+      "task": {},
+      "action": {}
+    }
+  }
+}

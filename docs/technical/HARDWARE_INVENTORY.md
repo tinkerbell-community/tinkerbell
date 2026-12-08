@@ -130,18 +130,16 @@ Collection is performed by Rufio, as it polls a machine's BMC, using [bmclib](ht
 ### Prerequisites
 
 - The Rufio controller must be enabled (`deployment.envs.globals.enableRufioController=true`, the default).
-- The Hardware object must have a BMC: either a `v1alpha2` `spec.bmc.connection` of its own, or, through `v1alpha1`, a reference to a `machine.bmc.tinkerbell.org` object via `spec.bmcRef`.
+- The Hardware object must have a BMC: either a `v1alpha2` `spec.bmc` of its own, or, through `v1alpha1`, a reference to a `machine.bmc.tinkerbell.org` object via `spec.bmcRef`.
 
   ```yaml
   apiVersion: tinkerbell.org/v1alpha2
   kind: Hardware
   spec:
     bmc:
-      connection:
-        host: 192.168.2.10
-        credentialsRef:
-          name: example-bmc-auth
-          namespace: tinkerbell
+      host: 192.168.2.10
+      credentialsSecretRef:
+        name: example-bmc-auth   # a Secret in the Hardware's namespace
   ```
 
   ```yaml

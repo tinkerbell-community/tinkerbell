@@ -1,0 +1,104 @@
+{
+  "kind": "Workflow",
+  "apiVersion": "tinkerbell.org/v1alpha2",
+  "metadata": {
+    "name": "compat-running",
+    "namespace": "tinkerbell",
+    "uid": "0c7b0a4e-1a8e-4f7c-9a52-6d2b5f1e9a01",
+    "resourceVersion": "4242",
+    "generation": 3,
+    "creationTimestamp": "2025-12-06T05:46:40Z",
+    "annotations": {
+      "tinkerbell.org/v1alpha1-template": "tpl-1"
+    }
+  },
+  "spec": {
+    "tasks": [
+      {
+        "agentID": "00:11:22:33:44:55",
+        "hardware": {
+          "hardwareRef": {
+            "name": "node-1"
+          },
+          "bootOptions": {
+            "toggleNetboot": true,
+            "bootMode": "isoboot",
+            "isoURL": "http://x/y.iso"
+          }
+        },
+        "timeoutSeconds": 0
+      }
+    ]
+  },
+  "status": {
+    "bootOptions": {
+      "allowNetboot": {
+        "toggledTrue": true
+      },
+      "jobs": {
+        "iso-mount-compat-running-0": {
+          "uid": "u1"
+        },
+        "netboot-compat-running": {
+          "uid": "u2",
+          "complete": true
+        }
+      }
+    },
+    "metadata": {
+      "workflow": {
+        "id": "01JCWF",
+        "state": "Running",
+        "startTime": "2025-12-06T05:48:20Z"
+      },
+      "task": {
+        "id": "01JCTASK2",
+        "name": "second",
+        "state": "Running"
+      },
+      "action": {
+        "id": "01JCACT2",
+        "name": "run",
+        "state": "Running"
+      }
+    },
+    "globalTimeout": 600,
+    "globalExecutionStop": "2025-12-06T05:58:20Z",
+    "renderedTasks": [
+      {
+        "name": "first",
+        "taskMetadata": {
+          "id": "01JCTASK1",
+          "state": "Success"
+        },
+        "actions": [
+          {
+            "name": "a",
+            "image": "i",
+            "actionMetadata": {
+              "id": "01JCACT1",
+              "state": "Success"
+            }
+          }
+        ]
+      },
+      {
+        "name": "second",
+        "taskMetadata": {
+          "id": "01JCTASK2",
+          "state": "Running"
+        },
+        "actions": [
+          {
+            "name": "run",
+            "image": "i",
+            "actionMetadata": {
+              "id": "01JCACT2",
+              "state": "Running"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

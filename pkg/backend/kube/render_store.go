@@ -3,7 +3,6 @@ package kube
 import (
 	"context"
 	"errors"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -427,13 +426,13 @@ func (s *renderStore) forget(key types.NamespacedName) {
 // track records what key references, so that a change to a referenced object
 // re-renders it, and starts watching referenced types not yet watched.
 func (s *renderStore) track(ctx context.Context, key types.NamespacedName, references map[string]v1alpha2.Reference) error {
-	if len(s.namespaces) > 0 {
-		references = maps.Clone(references)
-		maps.DeleteFunc(references, func(_ string, r v1alpha2.Reference) bool { return !slices.Contains(s.namespaces, r.Namespace) })
+	// A reference is in the namespace of the Hardware holding it.
+	if len(s.namespaces) > 0 && !slices.Contains(s.namespaces, key.Namespace) {
+		references = nil
 	}
 	refs := make([]refKey, 0, len(references))
 	for _, r := range references {
-		refs = append(refs, refKey{strings.ToLower(r.Group), strings.ToLower(r.Resource), r.Namespace, r.Name})
+		refs = append(refs, refKey{strings.ToLower(r.Group), strings.ToLower(r.Resource), key.Namespace, r.Name})
 	}
 
 	s.mu.Lock()

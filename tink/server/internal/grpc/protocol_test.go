@@ -12,12 +12,15 @@ import (
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"github.com/tinkerbell/tinkerbell/pkg/proto"
+	"github.com/tinkerbell/tinkerbell/tink/internal/engine"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -114,10 +117,12 @@ func TestAgentProtocolV1Alpha1View(t *testing.T) {
 	if resp.GetActionId() != "a0" || resp.GetTaskId() != "t0" || resp.GetWorkflowId() != "default/wf" || resp.GetTimeout() != 60 {
 		t.Fatalf("first action = %v", resp)
 	}
+	// The Action runs from the moment the Agent is given it: the Workflow is Running, whatever the Agent
+	// has not reported yet.
 	check("first action served", state{
-		State: pending, AgentID: "agent-1",
-		CurrentState: &tinkerbell.CurrentState{AgentID: "agent-1", TaskID: "t0", TaskName: "first", ActionID: "a0", ActionName: "a0", State: pending},
-		Actions:      []tinkerbell.WorkflowState{pending, pending, pending},
+		State: running, AgentID: "agent-1",
+		CurrentState: &tinkerbell.CurrentState{AgentID: "agent-1", TaskID: "t0", TaskName: "first", ActionID: "a0", ActionName: "a0", State: running},
+		Actions:      []tinkerbell.WorkflowState{running, pending, pending},
 	})
 
 	reportOK(report("agent-1", "t0", "a0", "a0", proto.ActionStatusRequest_RUNNING, ""))
@@ -137,11 +142,11 @@ func TestAgentProtocolV1Alpha1View(t *testing.T) {
 	}
 	reportOK(report("agent-1", "t0", "a1", "a1", proto.ActionStatusRequest_RUNNING, ""))
 	reportOK(report("agent-1", "t0", "a1", "a1", proto.ActionStatusRequest_SUCCESS, ""))
-	// The first task is done: the Workflow is on the second task's Agent straight away. v1alpha1 clients
-	// read that Agent as currentState.agentID too.
+	// The first task is done: the Workflow is on the second task's Agent straight away, waiting for it to pick
+	// the task up. v1alpha1 clients read that Agent as currentState.agentID too.
 	check("first task done", state{
-		State: running, AgentID: "agent-2",
-		CurrentState: &tinkerbell.CurrentState{AgentID: "agent-2", TaskID: "t1", TaskName: "second", ActionID: "a1", ActionName: "a1", State: success},
+		State: pending, AgentID: "agent-2",
+		CurrentState: &tinkerbell.CurrentState{AgentID: "agent-2", TaskID: "t1", TaskName: "second", ActionID: "b0", ActionName: "b0", State: pending},
 		Actions:      []tinkerbell.WorkflowState{success, success, pending},
 	})
 	if _, err := h.GetAction(ctx, &proto.ActionRequest{AgentId: toPtr("agent-1")}); status.Code(err) != codes.NotFound {
@@ -158,9 +163,9 @@ func TestAgentProtocolV1Alpha1View(t *testing.T) {
 	}
 	reportOK(report("agent-2", "t1", "b0", "b0", proto.ActionStatusRequest_RUNNING, ""))
 	reportOK(report("agent-2", "t1", "b0", "b0", proto.ActionStatusRequest_SUCCESS, "done"))
-	// The last action of the last task: the controller finishes the Workflow in Post.
+	// The last action of the last task, which has no boot operations to run after it: the Workflow succeeded.
 	check("last action done", state{
-		State: tinkerbell.WorkflowStatePost, AgentID: "agent-2",
+		State: success, AgentID: "agent-2",
 		CurrentState: &tinkerbell.CurrentState{AgentID: "agent-2", TaskID: "t1", TaskName: "second", ActionID: "b0", ActionName: "b0", State: success},
 		Actions:      []tinkerbell.WorkflowState{success, success, success},
 	})
@@ -190,8 +195,9 @@ func TestReportActionStatusFailure(t *testing.T) {
 			if got := toV1Workflow(backend.workflowV2).Status.State; got != tc.want {
 				t.Errorf("state = %s, want %s", got, tc.want)
 			}
-			if msg := backend.workflowV2.Status.Metadata.Workflow.Message; msg != `action "a0" of task "first": `+lower(tc.want)+`: disk not found` {
-				t.Errorf("workflow message = %q", msg)
+			cond := apimeta.FindStatusCondition(backend.workflowV2.Status.Conditions, v1alpha2.WorkflowConditionSucceeded)
+			if cond == nil || cond.Status != metav1.ConditionFalse || cond.Message != `action "a0" of task "first": `+lower(tc.want)+`: disk not found` {
+				t.Errorf("Succeeded condition = %+v", cond)
 			}
 		})
 	}
@@ -215,7 +221,7 @@ func TestReportActionStatusInvalidState(t *testing.T) {
 // TestReportActionStatusPreparing verifies reports are stale while boot options run between tasks.
 func TestReportActionStatusPreparing(t *testing.T) {
 	wf := toV2Workflow(twoAgentWorkflow())
-	wf.Status.Metadata.Workflow.State = v1alpha2.StatePreparing
+	wf.Status.Tasks[0].State = v1alpha2.WorkflowTaskStatePreparing
 	backend := &mockBackendReadWriter{workflowV2: wf}
 	h := &Handler{Logger: logr.Discard(), Backend: backend}
 	if _, err := h.ReportActionStatus(context.Background(), report("agent-1", "t0", "a0", "a0", proto.ActionStatusRequest_RUNNING, "")); status.Code(err) != codes.FailedPrecondition {
@@ -229,28 +235,28 @@ func TestReportActionStatusPreparing(t *testing.T) {
 	}
 }
 
-// nativeWorkflow is a native Workflow, rendered, with a task on each of two Agents.
-func nativeWorkflow(first, second *v1alpha2.BootOptions) *v1alpha2.Workflow {
-	hw := func(bo *v1alpha2.BootOptions) *v1alpha2.WorkflowHardware {
-		return &v1alpha2.WorkflowHardware{HardwareRef: &v1alpha2.SimpleReference{Name: "hw"}, BootOptions: bo}
-	}
-	action := func(id string) v1alpha2.ActionWithMetadata {
-		return v1alpha2.ActionWithMetadata{
-			Action:   v1alpha2.Action{Name: id, Image: "alpine", Command: "/bin/sh", Args: []string{"-c", "echo " + id}, Env: map[string]string{"A": id}, Volumes: []v1alpha2.Volume{"/a:/a"}, Namespaces: v1alpha2.Namespaces{Network: "host"}, TimeoutSeconds: toPtr(int64(30))},
-			Metadata: v1alpha2.Metadata{ID: types.UID("id-" + id), Name: id, State: v1alpha2.StatePending},
+// nativeWorkflow is a native Workflow, rendered, with a task on each of two Agents. Its first task waits
+// for its Agent.
+func nativeWorkflow(first, second *v1alpha2.Boot) *v1alpha2.Workflow {
+	hw := &v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: "hw"}}
+	action := func(id string) v1alpha2.ActionStatus {
+		return v1alpha2.ActionStatus{
+			Action: v1alpha2.Action{Name: id, Image: "alpine", Command: "/bin/sh", Args: []string{"-c", "echo " + id}, Env: map[string]string{"A": id, "T": "task"}, Volumes: []v1alpha2.Volume{"/t:/t", "/a:/a"}, Namespaces: v1alpha2.Namespaces{Network: "host"}, TimeoutSeconds: toPtr(int64(30))},
+			ID:     types.UID("id-" + id),
+			State:  v1alpha2.ActionStatePending,
 		}
 	}
 	return &v1alpha2.Workflow{
 		ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: "default"},
 		Spec: v1alpha2.WorkflowSpec{Tasks: []v1alpha2.WorkflowTask{
-			{AgentID: "agent-1", TaskRef: v1alpha2.SimpleReference{Name: "t0"}, Hardware: hw(first)},
-			{AgentID: "agent-2", TaskRef: v1alpha2.SimpleReference{Name: "t1"}, Hardware: hw(second)},
+			{Name: "t0", Target: *hw.DeepCopy(), TaskRef: &v1alpha2.SimpleReference{Name: "t0"}, Boot: first},
+			{Name: "t1", Target: *hw.DeepCopy(), TaskRef: &v1alpha2.SimpleReference{Name: "t1"}, Boot: second},
 		}},
 		Status: v1alpha2.WorkflowStatus{
-			Metadata: v1alpha2.WorkflowMetadata{Workflow: v1alpha2.Metadata{State: v1alpha2.StatePending}, Task: v1alpha2.Metadata{AgentID: "agent-1"}},
-			RenderedTasks: []v1alpha2.TaskWithMetadata{
-				{Name: "t0", Env: map[string]string{"A": "task", "T": "t0"}, Volumes: []v1alpha2.Volume{"/t:/t"}, Metadata: v1alpha2.Metadata{ID: "t0", Name: "t0", AgentID: "agent-1", Hardware: "hw", State: v1alpha2.StatePending}, Actions: []v1alpha2.ActionWithMetadata{action("a0")}},
-				{Name: "t1", Metadata: v1alpha2.Metadata{ID: "t1", Name: "t1", AgentID: "agent-2", Hardware: "hw", State: v1alpha2.StatePending}, Actions: []v1alpha2.ActionWithMetadata{action("b0")}},
+			Conditions: []metav1.Condition{{Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionUnknown, Reason: v1alpha2.ReasonPending}},
+			Tasks: []v1alpha2.WorkflowTaskStatus{
+				{Name: "t0", ID: "t0", AgentID: "agent-1", State: v1alpha2.WorkflowTaskStateWaitingForAgent, Actions: []v1alpha2.ActionStatus{action("a0")}},
+				{Name: "t1", ID: "t1", AgentID: "agent-2", State: v1alpha2.WorkflowTaskStatePending, Actions: []v1alpha2.ActionStatus{action("b0")}},
 			},
 		},
 	}
@@ -273,53 +279,91 @@ func TestGetActionNative(t *testing.T) {
 		Timeout:     toPtr(int64(30)),
 		Command:     []string{"/bin/sh", "-c", "echo a0"},
 		Volumes:     []string{"/t:/t", "/a:/a"},
-		Environment: []string{"A=a0", "T=t0"},
+		Environment: []string{"A=a0", "T=task"},
 		Pid:         toPtr(""),
 		Namespaces:  &proto.Namespaces{Network: toPtr("host"), Pid: toPtr("")},
 	}
 	if d := cmp.Diff(want, resp, protocmp.Transform()); d != "" {
 		t.Errorf("response (-want +got):\n%s", d)
 	}
-	m := backend.workflowV2.Status.Metadata
-	if m.Task.ID != "t0" || m.Task.Hardware != "hw" || m.Action.ID != "id-a0" || m.Action.State != v1alpha2.StatePending {
-		t.Errorf("current state = %+v", m)
+	// The Agent was given the Action, which runs from now on, and with it its task.
+	st := backend.workflowV2.Status
+	if st.Tasks[0].State != v1alpha2.WorkflowTaskStateRunning || st.Tasks[0].Actions[0].State != v1alpha2.ActionStateRunning || st.StartTime == nil {
+		t.Errorf("status = %+v, want the first task and its Action Running, the Workflow started", st)
+	}
+}
+
+// TestGetActionNoTimeout verifies an Action without a timeout (timeoutSeconds 0 or unset) is served with
+// none: the Agent applies no deadline to a timeout of 0.
+func TestGetActionNoTimeout(t *testing.T) {
+	wf := nativeWorkflow(nil, nil)
+	wf.Status.Tasks[0].Actions[0].TimeoutSeconds = nil
+	h := &Handler{Logger: logr.Discard(), Backend: &mockBackendReadWriter{workflowV2: wf}}
+	resp, err := h.GetAction(context.Background(), &proto.ActionRequest{AgentId: toPtr("agent-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Timeout == nil || resp.GetTimeout() != 0 {
+		t.Errorf("timeout = %v, want 0, no deadline", resp.Timeout)
+	}
+}
+
+// TestGetActionRetries verifies the retries of an Action reach the Agent: the number of attempts, sent
+// only when the Action sets it.
+func TestGetActionRetries(t *testing.T) {
+	for name, tc := range map[string]struct {
+		retries *int32
+		want    *int64
+	}{
+		"unset":   {},
+		"zero":    {retries: toPtr(int32(0))},
+		"one":     {retries: toPtr(int32(1)), want: toPtr(int64(1))},
+		"several": {retries: toPtr(int32(3)), want: toPtr(int64(3))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wf := nativeWorkflow(nil, nil)
+			wf.Status.Tasks[0].Actions[0].Retries = tc.retries
+			h := &Handler{Logger: logr.Discard(), Backend: &mockBackendReadWriter{workflowV2: wf}}
+			resp, err := h.GetAction(context.Background(), &proto.ActionRequest{AgentId: toPtr("agent-1")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := cmp.Diff(tc.want, resp.Retries); d != "" {
+				t.Errorf("retries (-want +got):\n%s", d)
+			}
+		})
 	}
 }
 
 // TestNativeTaskHandOff verifies a task's last action hands the Workflow to the next task's Agent
-// straight away, unless boot options must run in between, which the controller does in Post.
+// straight away, unless boot operations must run in between, which the controller does while the task
+// is Finishing or the next one Preparing.
 func TestNativeTaskHandOff(t *testing.T) {
-	toggle := &v1alpha2.BootOptions{ToggleNetboot: true}
+	toggle := &v1alpha2.Boot{NetbootPolicy: v1alpha2.NetbootPolicyEnabledDuringTask}
 	tests := map[string]struct {
-		first, second *v1alpha2.BootOptions
-		wantState     v1alpha2.State
-		wantAgent     string
+		first, second *v1alpha2.Boot
+		wantFirst     v1alpha2.WorkflowTaskState
+		wantSecond    v1alpha2.WorkflowTaskState
 	}{
-		"no boot options":                 {wantState: v1alpha2.StateRunning, wantAgent: "agent-2"},
-		"first task undoes its netboot":   {first: toggle, wantState: v1alpha2.StatePost, wantAgent: "agent-1"},
-		"second task prepares its boot":   {second: toggle, wantState: v1alpha2.StatePost, wantAgent: "agent-1"},
-		"netboot needs nothing undone":    {first: &v1alpha2.BootOptions{BootMode: v1alpha2.BootModeNetboot}, wantState: v1alpha2.StateRunning, wantAgent: "agent-2"},
-		"isoboot ejects after the task":   {first: &v1alpha2.BootOptions{BootMode: v1alpha2.BootModeIsoboot, ISOURL: "http://x/y.iso"}, wantState: v1alpha2.StatePost, wantAgent: "agent-1"},
-		"second task boots in customboot": {second: &v1alpha2.BootOptions{BootMode: v1alpha2.BootModeCustomboot}, wantState: v1alpha2.StatePost, wantAgent: "agent-1"},
+		"no boot options":                 {wantFirst: v1alpha2.WorkflowTaskStateSucceeded, wantSecond: v1alpha2.WorkflowTaskStateWaitingForAgent},
+		"first task undoes its netboot":   {first: toggle, wantFirst: v1alpha2.WorkflowTaskStateFinishing, wantSecond: v1alpha2.WorkflowTaskStatePending},
+		"second task prepares its boot":   {second: toggle, wantFirst: v1alpha2.WorkflowTaskStateSucceeded, wantSecond: v1alpha2.WorkflowTaskStatePreparing},
+		"netboot needs nothing undone":    {first: &v1alpha2.Boot{Method: v1alpha2.BootMethodNetboot}, wantFirst: v1alpha2.WorkflowTaskStateSucceeded, wantSecond: v1alpha2.WorkflowTaskStateWaitingForAgent},
+		"isoboot ejects after the task":   {first: &v1alpha2.Boot{Method: v1alpha2.BootMethodISOBoot, ISOBoot: &v1alpha2.ISOBoot{URL: "http://x/y.iso"}}, wantFirst: v1alpha2.WorkflowTaskStateFinishing, wantSecond: v1alpha2.WorkflowTaskStatePending},
+		"second task boots in customboot": {second: &v1alpha2.Boot{Method: v1alpha2.BootMethodCustomBoot, CustomBoot: &v1alpha2.CustomBoot{PreOperations: []bmc.Operation{{Power: toPtr(bmc.PowerOperationOn)}}}}, wantFirst: v1alpha2.WorkflowTaskStateSucceeded, wantSecond: v1alpha2.WorkflowTaskStatePreparing},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			wf := nativeWorkflow(tt.first, tt.second)
-			wf.Status.Metadata.Workflow.State = v1alpha2.StateRunning
+			wf.Status.Tasks[0].State = v1alpha2.WorkflowTaskStateRunning
 			backend := &mockBackendReadWriter{workflowV2: wf}
 			h := &Handler{Logger: logr.Discard(), Backend: backend}
 			if _, err := h.ReportActionStatus(context.Background(), report("agent-1", "t0", "id-a0", "a0", proto.ActionStatusRequest_SUCCESS, "")); err != nil {
 				t.Fatal(err)
 			}
 			got := backend.workflowV2.Status
-			if got.Metadata.Workflow.State != tt.wantState || got.Metadata.Task.AgentID != tt.wantAgent {
-				t.Errorf("state %s on %s, want %s on %s", got.Metadata.Workflow.State, got.Metadata.Task.AgentID, tt.wantState, tt.wantAgent)
-			}
-			if tt.wantState == v1alpha2.StatePost && (got.Metadata.Task.ID != "t0" || got.RenderedTasks[0].Metadata.State != v1alpha2.StatePost) {
-				t.Errorf("current task %+v, want the first task, in Post", got.Metadata.Task)
-			}
-			if tt.wantState == v1alpha2.StateRunning && (got.Metadata.Task.ID != "t1" || got.RenderedTasks[0].Metadata.State != v1alpha2.StateSuccess) {
-				t.Errorf("current task %+v, want the second task, the first a success", got.Metadata.Task)
+			if got.Tasks[0].State != tt.wantFirst || got.Tasks[1].State != tt.wantSecond {
+				t.Errorf("tasks %s, %s; want %s, %s", got.Tasks[0].State, got.Tasks[1].State, tt.wantFirst, tt.wantSecond)
 			}
 		})
 	}
@@ -328,18 +372,33 @@ func TestNativeTaskHandOff(t *testing.T) {
 // TestEnrollmentWaitsForAssignedWorkflow verifies an Agent that a Workflow assigns a task to, but that is
 // not running it yet, is not enrolled into a second Workflow.
 func TestEnrollmentWaitsForAssignedWorkflow(t *testing.T) {
+	// assigned is a Workflow with a task on agent-1, which is not the task it is at.
+	assigned := func() v1alpha2.Workflow {
+		return v1alpha2.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "assigned", Namespace: "default"},
+			Spec: v1alpha2.WorkflowSpec{
+				Agents: []v1alpha2.WorkflowAgent{{ID: "agent-1", Authentication: v1alpha2.WorkflowAgentAuthentication{Enrollment: &v1alpha2.WorkflowAgentEnrollment{}}}},
+				Tasks:  []v1alpha2.WorkflowTask{{Name: "t", Target: v1alpha2.WorkflowTaskTarget{AgentID: "agent-1"}, TaskRef: &v1alpha2.SimpleReference{Name: "x"}}},
+			},
+		}
+	}
 	tests := map[string]struct {
-		state      v1alpha2.State
+		mutate     func(*v1alpha2.Workflow)
 		wantEnroll bool
 	}{
-		"not rendered yet": {state: 0},
-		"another task":     {state: v1alpha2.StateRunning},
-		"finished":         {state: v1alpha2.StateSuccess, wantEnroll: true},
+		"not rendered yet": {mutate: func(*v1alpha2.Workflow) {}},
+		"another task": {mutate: func(w *v1alpha2.Workflow) {
+			w.Status.Tasks = []v1alpha2.WorkflowTaskStatus{{Name: "t", AgentID: "agent-1", State: v1alpha2.WorkflowTaskStatePending}}
+			w.Status.StartTime = &metav1.Time{}
+		}},
+		"finished": {mutate: func(w *v1alpha2.Workflow) {
+			w.Status.Conditions = []metav1.Condition{{Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionTrue}}
+		}, wantEnroll: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assigned := v1alpha2.Workflow{ObjectMeta: metav1.ObjectMeta{Name: "assigned", Namespace: "default"}}
-			assigned.Status.Metadata.Workflow.State = tt.state
+			wf := assigned()
+			tt.mutate(&wf)
 			var enrolled bool
 			caps := &mockAutoCapabilities{
 				ListWorkflowRuleSetsFunc: func(context.Context, data.WorkflowFilter) ([]tinkerbell.WorkflowRuleSet, error) {
@@ -347,7 +406,7 @@ func TestEnrollmentWaitsForAssignedWorkflow(t *testing.T) {
 					return nil, nil
 				},
 			}
-			backend := &mockBackendReadWriter{hardwareErr: notFoundError{}, taskAgentWorkflows: []v1alpha2.Workflow{assigned}}
+			backend := &mockBackendReadWriter{hardwareErr: notFoundError{}, taskAgentWorkflows: []v1alpha2.Workflow{wf}}
 			h := &Handler{
 				Logger:           logr.Discard(),
 				Backend:          backend,
@@ -399,10 +458,10 @@ func TestEnrollCompatibilityWorkflow(t *testing.T) {
 	}
 
 	// The v1alpha2 Workflow runs the Template in compatibility mode.
-	if created.Annotations[conversion.AnnotationTemplate] != "provision" || len(created.Spec.Tasks) != 1 || created.Spec.Tasks[0].TaskRef.Name != "" {
+	if created.Annotations[conversion.AnnotationTemplate] != "provision" || len(created.Spec.Tasks) != 1 || created.Spec.Tasks[0].TaskRef != nil {
 		t.Errorf("not a compatibility mode Workflow: %+v", created)
 	}
-	if ref := created.Spec.Tasks[0].Hardware.HardwareRef; ref == nil || ref.Name != "hw" || ref.Namespace != "tink" {
+	if ref := created.Spec.Tasks[0].Target.HardwareRef; ref == nil || ref.Name != "hw" {
 		t.Errorf("hardwareRef = %+v", ref)
 	}
 
@@ -522,23 +581,41 @@ func TestStaleReports(t *testing.T) {
 	if _, err := h.ReportActionStatus(context.Background(), report("agent-2", "t1", "b0", "b0", proto.ActionStatusRequest_SUCCESS, "")); err != nil {
 		t.Fatal(err)
 	}
-	if got := toV1Workflow(backend.workflowV2).Status.State; got != tinkerbell.WorkflowStatePost {
-		t.Errorf("state = %s, want POST", got)
+	if got := toV1Workflow(backend.workflowV2).Status.State; got != tinkerbell.WorkflowStateSuccess {
+		t.Errorf("state = %s, want SUCCESS", got)
 	}
 }
 
 // TestEnrollmentSkipsHardwareWithActiveWorkflow verifies an Agent whose Hardware has a Workflow that has
 // not finished, whichever Agent it targets, is not enrolled into a second one.
 func TestEnrollmentSkipsHardwareWithActiveWorkflow(t *testing.T) {
-	disabled := true
+	started := func(w *v1alpha2.Workflow) { w.Status.StartTime = &metav1.Time{Time: time.Unix(1_700_000_000, 0)} }
+	finish := func(result metav1.ConditionStatus) func(*v1alpha2.Workflow) {
+		return func(w *v1alpha2.Workflow) {
+			started(w)
+			w.Status.Conditions = []metav1.Condition{{Type: v1alpha2.WorkflowConditionSucceeded, Status: result}}
+		}
+	}
+	disable := func(reason string) func(*v1alpha2.Workflow) {
+		return func(w *v1alpha2.Workflow) { w.Annotations = map[string]string{engine.AnnotationDisabled: reason} }
+	}
+	cannotRender := func(w *v1alpha2.Workflow) {
+		w.Status.Conditions = []metav1.Condition{{Type: v1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionFalse}}
+	}
 	tests := map[string]struct {
 		mutate     func(*v1alpha2.Workflow)
 		wantEnroll bool
 	}{
-		"running":  {mutate: func(w *v1alpha2.Workflow) { w.Status.Metadata.Workflow.State = v1alpha2.StateRunning }},
-		"new":      {mutate: func(*v1alpha2.Workflow) {}},
-		"finished": {mutate: func(w *v1alpha2.Workflow) { w.Status.Metadata.Workflow.State = v1alpha2.StateSuccess }, wantEnroll: true},
-		"disabled": {mutate: func(w *v1alpha2.Workflow) { w.Spec.Disabled = &disabled }, wantEnroll: true},
+		"started":                   {mutate: started},
+		"new":                       {mutate: func(*v1alpha2.Workflow) {}},
+		"succeeded":                 {mutate: finish(metav1.ConditionTrue), wantEnroll: true},
+		"failed":                    {mutate: finish(metav1.ConditionFalse), wantEnroll: true},
+		"disabled":                  {mutate: disable("on hold"), wantEnroll: true},
+		"disabled without a reason": {mutate: disable("")},
+		"disabled but started":      {mutate: func(w *v1alpha2.Workflow) { started(w); disable("on hold")(w) }},
+		"cannot render":             {mutate: cannotRender, wantEnroll: true},
+		"cannot render but started": {mutate: func(w *v1alpha2.Workflow) { started(w); cannotRender(w) }},
+		"being deleted":             {mutate: func(w *v1alpha2.Workflow) { w.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)} }, wantEnroll: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

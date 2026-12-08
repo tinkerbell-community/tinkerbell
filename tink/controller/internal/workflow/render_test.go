@@ -6,168 +6,79 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"github.com/tinkerbell/tinkerbell/api/conversion"
-	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"github.com/tinkerbell/tinkerbell/tink/internal/engine"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
-
-func nativeHardware() *v1alpha2.Hardware {
-	return &v1alpha2.Hardware{
-		ObjectMeta: metav1.ObjectMeta{Name: "hw1", Namespace: "default"},
-		Spec: v1alpha2.HardwareSpec{
-			AgentID:           "agent-hw",
-			Instance:          &v1alpha2.Instance{Userdata: valueToPointer("{{ .references.ud.data.v }}")},
-			NetworkInterfaces: v1alpha2.NetworkInterfaces{mac1: {Netboot: &v1alpha2.Netboot{Disabled: true}}},
-			BMC:               &v1alpha2.BMC{Connection: &bmc.Connection{Host: "10.0.0.1"}},
-		},
-	}
-}
-
-// nativeWorkflow runs task-a on the Hardware hw1 and task-b on agent-2.
-func nativeWorkflow() *v1alpha2.Workflow {
-	return &v1alpha2.Workflow{
-		ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: "default", UID: "wf-uid"},
-		Spec: v1alpha2.WorkflowSpec{
-			References: map[string]v1alpha2.Reference{"cfg": {Name: "cfg", Namespace: "default", Resource: "configmaps", Version: "v1"}},
-			Globals: &v1alpha2.Extra{
-				Env:         map[string]string{"G": "{{ .references.cfg.data.v }}", "SHARED": "global"},
-				TemplateMap: map[string]string{"k": "v-{{ .hardware.spec.agentID }}"},
-				Volumes:     []v1alpha2.Volume{"/g:/g"},
-			},
-			TimeoutSeconds: valueToPointer(int64(600)),
-			Tasks: []v1alpha2.WorkflowTask{
-				{
-					TaskRef:  v1alpha2.SimpleReference{Name: "task-a"},
-					Hardware: &v1alpha2.WorkflowHardware{HardwareRef: &v1alpha2.SimpleReference{Name: "hw1"}},
-					Extra:    &v1alpha2.Extra{Env: map[string]string{"SHARED": "extra"}, Volumes: []v1alpha2.Volume{"/e:/e"}},
-				},
-				{AgentID: "agent-2", TaskRef: v1alpha2.SimpleReference{Name: "task-b"}},
-			},
-		},
-	}
-}
-
-func nativeTasks() []client.Object {
-	return []client.Object{
-		&v1alpha2.Task{
-			ObjectMeta: metav1.ObjectMeta{Name: "task-a", Namespace: "default", Annotations: map[string]string{conversion.AnnotationTemplateTask: "os install"}},
-			Spec: v1alpha2.TaskSpec{
-				Env:        map[string]string{"T": "{{ .task.spec.vars.x }}", "SHARED": "task"},
-				Vars:       map[string]string{"x": "y"},
-				References: map[string]v1alpha2.Reference{"r": {Name: "r", Namespace: "default", Resource: "secrets", Version: "v1"}},
-				Volumes:    []v1alpha2.Volume{"/t:/t"},
-				Actions: []v1alpha2.Action{
-					{
-						Name: "a1", Image: "alpine", Command: "/bin/sh",
-						Args: []string{"-c", "echo {{ .task.spec.vars.x }}"},
-						Env: map[string]string{
-							"UD":  "{{ .hardware.spec.instance.userdata }}",
-							"WF":  "{{ .workflow.spec.globals.templateMap.k }}",
-							"MD":  "{{ .metadata_url }}",
-							"REF": "{{ .references.r.data.z }}",
-						},
-						TimeoutSeconds: valueToPointer(int64(60)),
-					},
-					{Name: "a2", Image: "alpine", If: `{{ eq .hardware.spec.agentID "nope" }}`},
-					{Name: "a3", Image: "alpine", If: "TRUE"},
-				},
-			},
-		},
-		&v1alpha2.Task{
-			ObjectMeta: metav1.ObjectMeta{Name: "task-b", Namespace: "default"},
-			Spec:       v1alpha2.TaskSpec{Actions: []v1alpha2.Action{{Name: "b1", Image: "alpine", If: "false"}}},
-		},
-	}
-}
-
-func nativeReferences() fakeReferences {
-	rendered := nativeHardware()
-	rendered.Spec.Instance.Userdata = valueToPointer("#cloud-config")
-	return fakeReferences{
-		rendered2: rendered,
-		refsFor: map[string]map[string]any{
-			"wf":     {"cfg": map[string]any{"data": map[string]any{"v": "gv"}}},
-			"task-a": {"r": map[string]any{"data": map[string]any{"z": "zz"}}},
-		},
-	}
-}
 
 func TestRenderNative(t *testing.T) {
 	wf := nativeWorkflow()
-	objs := append(nativeTasks(), nativeHardware(), wf)
-	r := NewReconciler(GetFakeClientBuilder().WithObjects(objs...).Build(), nativeReferences(), WithMetadataURL("http://192.0.2.10:7080"))
-	r.nowFunc = TestTime.Now
+	h := newHarness(t, wf, nativeReferences(), append(nativeTasks(), nativeHardware())...)
+	h.reconcile()
+	got := h.get().Status
 
-	key := client.ObjectKeyFromObject(wf)
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: key}); err != nil {
-		t.Fatal(err)
-	}
-	got := &v1alpha2.Workflow{}
-	if err := r.client.Get(context.Background(), key, got); err != nil {
-		t.Fatal(err)
-	}
-
-	want := v1alpha2.WorkflowStatus{
-		GlobalTimeout: 600,
-		Metadata: v1alpha2.WorkflowMetadata{
-			Workflow: v1alpha2.Metadata{State: v1alpha2.StatePending},
-			Task:     v1alpha2.Metadata{AgentID: "agent-hw"},
-		},
-		RenderedTasks: []v1alpha2.TaskWithMetadata{
-			{
-				// The name of the template task the Task was translated from.
-				Name: "os install",
-				// The Task's environment, with the Workflow's globals and the task's extra over it.
-				Env:     map[string]string{"T": "y", "SHARED": "extra", "G": "gv"},
-				Volumes: []v1alpha2.Volume{"/t:/t", "/g:/g", "/e:/e"},
-				// The task has no agentID: it runs on its Hardware's Agent.
-				Metadata: v1alpha2.Metadata{Name: "os install", AgentID: "agent-hw", Hardware: "hw1", State: v1alpha2.StatePending},
-				Actions: []v1alpha2.ActionWithMetadata{
-					{
-						Action: v1alpha2.Action{
-							Name: "a1", Image: "alpine", Command: "/bin/sh", Args: []string{"-c", "echo y"},
-							Env: map[string]string{
-								"UD":  "#cloud-config", // the backend's rendering of the Hardware
-								"WF":  "v-agent-hw",    // the Workflow, rendered with the task's Hardware
-								"MD":  "http://192.0.2.10:7080",
-								"REF": "zz",
-							},
-							TimeoutSeconds: valueToPointer(int64(60)),
+	// The first task has no boot options: its Agent is waited for straight away. The second renders
+	// to nothing and succeeds.
+	wantTasks := []v1alpha2.WorkflowTaskStatus{
+		{
+			Name: "task-a", AgentID: "agent-hw", State: v1alpha2.WorkflowTaskStateWaitingForAgent,
+			Actions: []v1alpha2.ActionStatus{
+				{
+					Action: v1alpha2.Action{
+						Name: "a1", Image: "alpine", Command: "/bin/sh", Args: []string{"-c", "echo y"},
+						Env: map[string]string{
+							// Task < Workflow < Workflow Task < Action.
+							"T": "y", "SHARED": "extra", "G": "gv",
+							"UD":  "#cloud-config", // the backend's rendering of the Hardware
+							"WF":  "v-agent-hw",    // the Workflow, rendered with the task's Hardware
+							"MD":  "http://192.0.2.10:7080",
+							"REF": "zz",
 						},
-						Metadata: v1alpha2.Metadata{Name: "a1", State: v1alpha2.StatePending},
+						Volumes:        []v1alpha2.Volume{"/t:/t", "/g:/g", "/e:/e"},
+						TimeoutSeconds: valueToPointer(int64(60)),
 					},
-					// a2 renders if to false and is skipped.
-					{Action: v1alpha2.Action{Name: "a3", Image: "alpine", If: "TRUE"}, Metadata: v1alpha2.Metadata{Name: "a3", State: v1alpha2.StatePending}},
+					State: v1alpha2.ActionStatePending,
+				},
+				// a2 renders its if to false and is skipped.
+				{
+					Action: v1alpha2.Action{
+						Name: "a3", Image: "alpine", If: "TRUE",
+						Env:     map[string]string{"T": "y", "SHARED": "extra", "G": "gv"},
+						Volumes: []v1alpha2.Volume{"/t:/t", "/g:/g", "/e:/e"},
+					},
+					State: v1alpha2.ActionStatePending,
 				},
 			},
-			// Every action is skipped: nothing to run.
-			{
-				Name: "task-b", Env: map[string]string{"G": "gv", "SHARED": "global"}, Volumes: []v1alpha2.Volume{"/g:/g"},
-				Metadata: v1alpha2.Metadata{Name: "task-b", AgentID: "agent-2", State: v1alpha2.StateSuccess},
-			},
 		},
-		Conditions: []v1alpha2.WorkflowCondition{{Type: v1alpha2.TemplateRenderedSuccess, Status: metav1.ConditionTrue, Reason: reasonComplete, Message: "template rendered successfully"}},
+		{Name: "task-b", AgentID: "agent-2", State: v1alpha2.WorkflowTaskStateSucceeded, Reason: engine.ReasonSkipped},
 	}
-	if d := cmp.Diff(want, got.Status, cmpopts.IgnoreFields(v1alpha2.Metadata{}, "ID"), cmpopts.IgnoreFields(v1alpha2.WorkflowCondition{}, "Time"), cmpopts.EquateEmpty()); d != "" {
-		t.Errorf("status (-want +got):\n%s", d)
+	if d := cmp.Diff(wantTasks, got.Tasks, ignoreIDs, cmpopts.IgnoreFields(v1alpha2.WorkflowTaskStatus{}, "ID", "Message", "EndTime"), cmpopts.EquateEmpty()); d != "" {
+		t.Errorf("tasks (-want +got):\n%s", d)
 	}
-	for _, rt := range got.Status.RenderedTasks {
-		if rt.Metadata.ID == "" {
-			t.Errorf("task %s has no ID", rt.Name)
+	for _, tk := range got.Tasks {
+		if tk.ID == "" {
+			t.Errorf("task %s has no ID", tk.Name)
 		}
-		for _, a := range rt.Actions {
-			if a.Metadata.ID == "" {
+		for _, a := range tk.Actions {
+			if a.ID == "" {
 				t.Errorf("action %s has no ID", a.Name)
 			}
 		}
+	}
+	if c := condition(h.get(), v1alpha2.TemplateRenderedSuccess); c == nil || c.Status != metav1.ConditionTrue || c.Reason != reasonComplete {
+		t.Errorf("TemplateRenderedSuccess = %+v, want True/%s", c, reasonComplete)
+	}
+	if c := condition(h.get(), v1alpha2.WorkflowConditionSucceeded); c == nil || c.Status != metav1.ConditionUnknown {
+		t.Errorf("Succeeded = %+v, want Unknown while the Workflow runs", c)
+	}
+	// Rendering the Workflow does not start it: nothing ran, and no Agent took the task.
+	if engine.Started(h.get()) {
+		t.Error("a Workflow waiting for its Agent has not started")
 	}
 }
 
@@ -177,28 +88,20 @@ func TestRenderNativeErrors(t *testing.T) {
 		wantErr string
 	}{
 		"task without a taskRef": {
-			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Tasks[1].TaskRef = v1alpha2.SimpleReference{} },
+			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Tasks[1].TaskRef = nil },
 			wantErr: "no taskRef",
 		},
 		"missing Task": {
 			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Tasks[1].TaskRef.Name = "missing" },
 			wantErr: "missing",
 		},
-		"Hardware in another namespace": {
-			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Tasks[0].Hardware.HardwareRef.Namespace = "other" },
-			wantErr: "not in the workflow's namespace",
-		},
 		"no Agent": {
-			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Tasks[1].AgentID = "" },
+			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Tasks[1].Target.AgentID = "" },
 			wantErr: "no agentID",
 		},
 		"template error": {
-			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Globals.Env["BAD"] = "{{ .nope.nope }}" },
+			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Env["BAD"] = "{{ .nope.nope }}" },
 			wantErr: "rendering workflow",
-		},
-		"no tasks": {
-			mutate:  func(wf *v1alpha2.Workflow) { wf.Spec.Tasks = nil },
-			wantErr: "no tasks",
 		},
 	}
 	for name, tt := range tests {
@@ -206,12 +109,9 @@ func TestRenderNativeErrors(t *testing.T) {
 			wf := nativeWorkflow()
 			tt.mutate(wf)
 			r := NewReconciler(GetFakeClientBuilder().WithObjects(append(nativeTasks(), nativeHardware())...).Build(), nativeReferences(), WithMetadataURL("http://192.0.2.10:7080"))
-			err := r.processWorkflow(context.Background(), logr.Discard(), wf)
+			_, err := r.renderTasks(context.Background(), wf, []int{0, 1})
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
-			}
-			if wf.Status.HasCondition(v1alpha2.TemplateRenderedSuccess, metav1.ConditionTrue) || len(wf.Status.RenderedTasks) != 0 {
-				t.Errorf("a failed rendering must not publish tasks: %+v", wf.Status)
 			}
 		})
 	}
@@ -221,155 +121,91 @@ func TestRenderNativeErrors(t *testing.T) {
 // allowed and the machine netbooted before it, and netboot disallowed after it.
 func TestNativeBootOptionsPerTask(t *testing.T) {
 	wf := nativeWorkflow()
-	wf.Spec.Tasks[1].Hardware = &v1alpha2.WorkflowHardware{
-		HardwareRef: &v1alpha2.SimpleReference{Name: "hw1"},
-		BootOptions: &v1alpha2.BootOptions{ToggleNetboot: true, BootMode: v1alpha2.BootModeNetboot},
-	}
+	wf.Spec.Tasks[1].Target = v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: "hw1"}}
 	wf.Spec.Tasks[1].TaskRef.Name = "task-a"
-	c := GetFakeClientBuilder().WithObjects(append(nativeTasks(), nativeHardware(), wf)...).Build()
-	r := NewReconciler(c, nativeReferences(), WithMetadataURL("http://192.0.2.10:7080"))
-	r.nowFunc = TestTime.Now
-	ctx := context.Background()
-	key := client.ObjectKeyFromObject(wf)
-	reconcileOnce := func() {
-		t.Helper()
-		if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read := func() *v1alpha2.Workflow {
-		t.Helper()
-		got := &v1alpha2.Workflow{}
-		if err := c.Get(ctx, key, got); err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	update := func(f func(*v1alpha2.Workflow)) {
-		t.Helper()
-		got := read()
-		f(got)
-		if err := c.Status().Update(ctx, got); err != nil {
-			t.Fatal(err)
-		}
-	}
+	wf.Spec.Tasks[1].Boot = &v1alpha2.Boot{Method: v1alpha2.BootMethodNetboot, NetbootPolicy: v1alpha2.NetbootPolicyEnabledDuringTask}
+	h := newHarness(t, wf, nativeReferences(), append(nativeTasks(), nativeHardware())...)
 	netboot := func() bool {
 		t.Helper()
 		hw := &v1alpha2.Hardware{}
-		if err := c.Get(ctx, types.NamespacedName{Name: "hw1", Namespace: "default"}, hw); err != nil {
+		if err := h.c.Get(context.Background(), types.NamespacedName{Name: "hw1", Namespace: "default"}, hw); err != nil {
 			t.Fatal(err)
 		}
-		return !hw.Spec.NetworkInterfaces[mac1].Netboot.Disabled
+		d := hw.Spec.NetworkInterfaces[mac1].Netboot.Disabled
+		return d != nil && !*d
 	}
 
-	// The first task has no boot options: its actions are served straight away.
-	reconcileOnce()
-	if got := read(); got.Status.Metadata.Workflow.State != v1alpha2.StatePending || got.Status.Metadata.Task.AgentID != "agent-hw" {
-		t.Fatalf("state %v, agent %q; want pending on agent-hw", got.Status.Metadata.Workflow.State, got.Status.Metadata.Task.AgentID)
+	// The first task has no boot options: its Agent is waited for straight away.
+	h.reconcile()
+	if got := h.get().Status.Tasks[0]; got.State != v1alpha2.WorkflowTaskStateWaitingForAgent || got.AgentID != "agent-hw" {
+		t.Fatalf("task = %s on %s, want it waiting for agent-hw", got.State, got.AgentID)
 	}
-
-	// The Tink server records the first task's success and, as the next task has boot options, hands over in Post.
-	update(func(wf *v1alpha2.Workflow) {
-		rt := &wf.Status.RenderedTasks[0]
-		for i := range rt.Actions {
-			rt.Actions[i].Metadata.State = v1alpha2.StateSuccess
-		}
-		wf.Status.Metadata.Workflow.State = v1alpha2.StatePost
-		wf.Status.Metadata.Task = v1alpha2.Metadata{AgentID: "agent-hw", ID: rt.Metadata.ID, Name: rt.Name, State: v1alpha2.StatePost}
-		wf.Status.Metadata.Action = v1alpha2.Metadata{ID: rt.Actions[1].Metadata.ID, Name: "a3", State: v1alpha2.StateSuccess}
-	})
-	reconcileOnce()
-	got := read()
-	if got.Status.Metadata.Workflow.State != v1alpha2.StatePreparing || got.Status.Metadata.Task.AgentID != "agent-2" || got.Status.Metadata.Task.ID != got.Status.RenderedTasks[1].Metadata.ID {
-		t.Fatalf("state %v, current task %+v; want preparing the second task, on agent-2", got.Status.Metadata.Workflow.State, got.Status.Metadata.Task)
+	// Its actions run; the Tink server moves the Workflow to the second task, whose boot options run first.
+	h.agent(func(wf *v1alpha2.Workflow) { engine.Start(wf, metav1.NewTime(h.now)) })
+	h.succeed()
+	h.succeed()
+	if got := h.get().Status.Tasks[0].State; got != v1alpha2.WorkflowTaskStateSucceeded {
+		t.Fatalf("first task %s, want succeeded", got)
+	}
+	if netboot() {
+		t.Fatal("netboot allowed before the second task prepares")
 	}
 
 	// Preparing allows netboot and netboots the machine with a Job of the second task.
-	reconcileOnce()
+	h.reconcile()
+	if got := h.get().Status.Tasks[1].State; got != v1alpha2.WorkflowTaskStatePreparing {
+		t.Fatalf("second task %s, want preparing", got)
+	}
 	if !netboot() {
 		t.Error("netboot was not allowed before the task")
 	}
 	jobKey := types.NamespacedName{Name: "netboot-wf-1", Namespace: "default"}
-	for i := 0; i < 8 && read().Status.Metadata.Workflow.State == v1alpha2.StatePreparing; i++ {
-		completeJob(t, c, jobKey)
-		reconcileOnce()
+	for i := 0; i < 8 && h.get().Status.Tasks[1].State == v1alpha2.WorkflowTaskStatePreparing; i++ {
+		if job := completeJob(t, h.c, jobKey); job != nil && len(job.Spec.Operations) != 3 {
+			t.Errorf("job spec = %+v", job.Spec)
+		}
+		h.reconcile()
 	}
-	// The Workflow has started, so it continues running.
-	if got := read(); got.Status.Metadata.Workflow.State != v1alpha2.StateRunning {
-		t.Fatalf("state %v, want running", got.Status.Metadata.Workflow.State)
+	if got := h.get().Status.Tasks[1].State; got != v1alpha2.WorkflowTaskStateWaitingForAgent {
+		t.Fatalf("second task %s, want it waiting for its Agent", got)
 	}
 
 	// The second task succeeds: its netboot is disallowed again and the Workflow succeeds.
-	update(func(wf *v1alpha2.Workflow) {
-		rt := &wf.Status.RenderedTasks[1]
-		for i := range rt.Actions {
-			rt.Actions[i].Metadata.State = v1alpha2.StateSuccess
-		}
-		wf.Status.Metadata.Workflow.State = v1alpha2.StatePost
-		wf.Status.Metadata.Task = v1alpha2.Metadata{AgentID: "agent-2", ID: rt.Metadata.ID, Name: rt.Name, State: v1alpha2.StatePost}
-		wf.Status.Metadata.Action = v1alpha2.Metadata{ID: rt.Actions[1].Metadata.ID, Name: "a3", State: v1alpha2.StateSuccess}
-	})
-	reconcileOnce()
+	h.agent(func(wf *v1alpha2.Workflow) { engine.Start(wf, metav1.NewTime(h.now)) })
+	h.succeed()
+	h.succeed()
+	if got := h.get().Status.Tasks[1].State; got != v1alpha2.WorkflowTaskStateFinishing {
+		t.Fatalf("second task %s, want finishing", got)
+	}
+	h.reconcile()
 	if netboot() {
 		t.Error("netboot was not disallowed after the task")
 	}
-	got = read()
-	if got.Status.Metadata.Workflow.State != v1alpha2.StateSuccess || got.Status.RenderedTasks[1].Metadata.State != v1alpha2.StateSuccess {
-		t.Fatalf("state %v, task state %v; want success", got.Status.Metadata.Workflow.State, got.Status.RenderedTasks[1].Metadata.State)
-	}
-}
-
-// completeJob makes the Job key, if it exists, complete. The fake client gives objects no UID, which the
-// engine tracks Jobs by and the API server sets, so the Job is created again with one.
-func completeJob(t *testing.T, c client.Client, key types.NamespacedName) {
-	t.Helper()
-	job := &bmc.Job{}
-	if err := c.Get(context.Background(), key, job); err != nil {
-		return
-	}
-	if job.Spec.HardwareRef == nil || job.Spec.HardwareRef.Name != "hw1" || len(job.Spec.Operations) != 3 || job.Spec.Operations[1].BootDevice == nil || job.Spec.Operations[1].BootDevice.Name != bmc.BootDevicePXE {
-		t.Errorf("job spec = %+v", job.Spec)
-	}
-	if job.UID != "" {
-		return
-	}
-	if err := c.Delete(context.Background(), job); err != nil {
-		t.Fatal(err)
-	}
-	job = &bmc.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: job.Name, Namespace: job.Namespace, UID: "job-uid", OwnerReferences: job.OwnerReferences},
-		Spec:       job.Spec,
-		Status:     bmc.JobStatus{Conditions: []bmc.Condition{{Type: bmc.ConditionTypeCompleted, Status: bmc.ConditionStatusTrue}}},
-	}
-	if err := c.Create(context.Background(), job); err != nil {
-		t.Fatal(err)
+	got := h.get()
+	if !engine.Succeeded(got) || got.Status.Tasks[1].State != v1alpha2.WorkflowTaskStateSucceeded {
+		t.Fatalf("Succeeded = %+v, task %s; want success", condition(got, v1alpha2.WorkflowConditionSucceeded), got.Status.Tasks[1].State)
 	}
 }
 
 // TestNativeBootOptionsRendered verifies templated boot options are rendered with the task's Hardware.
 func TestNativeBootOptionsRendered(t *testing.T) {
 	wf := nativeWorkflow()
-	wf.Spec.Tasks[0].Hardware.BootOptions = &v1alpha2.BootOptions{BootMode: v1alpha2.BootModeIsoboot, ISOURL: "http://example.com/{{ .hardware.spec.agentID }}.iso"}
-	c := GetFakeClientBuilder().WithObjects(append(nativeTasks(), nativeHardware(), wf)...).Build()
-	r := NewReconciler(c, nativeReferences(), WithMetadataURL("http://192.0.2.10:7080"))
-	r.nowFunc = TestTime.Now
-	ctx := context.Background()
+	wf.Spec.Tasks[0].Boot = &v1alpha2.Boot{Method: v1alpha2.BootMethodISOBoot, ISOBoot: &v1alpha2.ISOBoot{URL: "http://example.com/{{ .hardware.spec.agent.id }}.iso"}}
+	h := newHarness(t, wf, nativeReferences(), append(nativeTasks(), nativeHardware())...)
 	for range 3 {
-		if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(wf)}); err != nil {
-			t.Fatal(err)
-		}
+		h.reconcile()
 	}
 	job := &bmc.Job{}
-	if err := c.Get(ctx, types.NamespacedName{Name: "iso-mount-wf", Namespace: "default"}, job); err != nil {
+	if err := h.c.Get(context.Background(), types.NamespacedName{Name: "iso-mount-wf", Namespace: "default"}, job); err != nil {
 		t.Fatal(err)
 	}
 	var urls []string
 	for _, op := range job.Spec.Operations {
-		if op.VirtualMediaAction != nil {
-			urls = append(urls, op.VirtualMediaAction.MediaURL)
+		if op.VirtualMedia != nil {
+			urls = append(urls, op.VirtualMedia.URL)
 		}
-		if op.BootDevice != nil && !op.BootDevice.EFIBoot {
-			t.Error("Hardware without spec.bmc.bootMode BIOS boots UEFI")
+		if op.BootDevice != nil && op.BootDevice.Mode != bmc.BootDeviceModeUEFI {
+			t.Errorf("boot device mode = %q; Hardware without a platform boots UEFI", op.BootDevice.Mode)
 		}
 	}
 	if d := cmp.Diff([]string{"", "http://example.com/agent-hw.iso"}, urls); d != "" {
@@ -382,127 +218,121 @@ func TestTaskTimeout(t *testing.T) {
 	wf.Spec.Tasks[0].TimeoutSeconds = valueToPointer(int64(10))
 	start := metav1.NewTime(TestTime.BeforeSec(1))
 	wf.Status = v1alpha2.WorkflowStatus{
-		Metadata: v1alpha2.WorkflowMetadata{
-			Workflow: v1alpha2.Metadata{State: v1alpha2.StateRunning},
-			Task:     v1alpha2.Metadata{AgentID: "agent-hw", ID: "t0"},
-			Action:   v1alpha2.Metadata{ID: "a0", State: v1alpha2.StateRunning},
+		StartTime: &start,
+		Tasks: []v1alpha2.WorkflowTaskStatus{
+			{Name: "task-a", ID: "t0", AgentID: "agent-hw", State: v1alpha2.WorkflowTaskStateRunning, StartTime: &start, Actions: []v1alpha2.ActionStatus{{Action: v1alpha2.Action{Name: "a1"}, ID: "a0", State: v1alpha2.ActionStateRunning, StartTime: &start}}},
+			{Name: "task-b", ID: "t1", AgentID: "agent-2", State: v1alpha2.WorkflowTaskStatePending, Actions: []v1alpha2.ActionStatus{{Action: v1alpha2.Action{Name: "b1"}, ID: "a1", State: v1alpha2.ActionStatePending}}},
 		},
-		RenderedTasks: []v1alpha2.TaskWithMetadata{
-			{Name: "t0", Metadata: v1alpha2.Metadata{ID: "t0", AgentID: "agent-hw"}, Actions: []v1alpha2.ActionWithMetadata{{Metadata: v1alpha2.Metadata{ID: "a0", State: v1alpha2.StateRunning, StartTime: &start}}}},
-			{Name: "t1", Metadata: v1alpha2.Metadata{ID: "t1", AgentID: "agent-2"}, Actions: []v1alpha2.ActionWithMetadata{{Metadata: v1alpha2.Metadata{ID: "a1", State: v1alpha2.StatePending}}}},
-		},
+		Conditions: []metav1.Condition{{Type: v1alpha2.WorkflowConditionSucceeded, Status: metav1.ConditionUnknown, Reason: v1alpha2.ReasonRunning, LastTransitionTime: start}},
 	}
-	c := GetFakeClientBuilder().WithObjects(wf).Build()
-	now := TestTime.Now()
-	r := NewReconciler(c, fakeReferences{})
-	r.nowFunc = func() time.Time { return now }
-	req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(wf)}
+	h := newHarness(t, wf, fakeReferences{})
+	h.now = TestTime.Now()
 
-	res, err := r.Reconcile(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
+	if res := h.reconcile(); res.RequeueAfter != 9*time.Second {
+		t.Errorf("RequeueAfter = %v, want what is left of the task's timeout", res.RequeueAfter)
 	}
-	if res.RequeueAfter != 10*time.Second {
-		t.Errorf("RequeueAfter = %v, want the task's timeout", res.RequeueAfter)
+	h.now = h.now.Add(11 * time.Second)
+	h.reconcile()
+	got := h.get()
+	c := condition(got, v1alpha2.WorkflowConditionSucceeded)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha2.ReasonTimedOut || !strings.Contains(c.Message, "task-a timed out") {
+		t.Errorf("Succeeded = %+v, want False/%s naming the task", c, v1alpha2.ReasonTimedOut)
 	}
-	now = now.Add(11 * time.Second)
-	if _, err := r.Reconcile(context.Background(), req); err != nil {
-		t.Fatal(err)
-	}
-	got := &v1alpha2.Workflow{}
-	if err := c.Get(context.Background(), req.NamespacedName, got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.Metadata.Workflow.State != v1alpha2.StateTimeout || got.Status.RenderedTasks[0].Metadata.State != v1alpha2.StateTimeout || !strings.Contains(got.Status.Metadata.Workflow.Message, "t0 timed out") {
-		t.Errorf("status = %+v, want the task and Workflow timed out", got.Status.Metadata)
+	if got.Status.Tasks[0].State != v1alpha2.WorkflowTaskStateFailed || got.Status.Tasks[0].Reason != v1alpha2.ReasonTimedOut {
+		t.Errorf("task = %+v, want it failed as timed out", got.Status.Tasks[0])
 	}
 }
 
+// TestDisabledNative shows a Workflow with the tinkerbell.org/disabled annotation lists its tasks, so
+// the Agents it waits for are known, and starts nothing.
 func TestDisabledNative(t *testing.T) {
 	wf := nativeWorkflow()
-	wf.Spec.Disabled = valueToPointer(true)
-	c := GetFakeClientBuilder().WithObjects(append(nativeTasks(), nativeHardware(), wf)...).Build()
-	r := NewReconciler(c, nativeReferences(), WithMetadataURL("http://192.0.2.10:7080"))
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(wf)}); err != nil {
-		t.Fatal(err)
+	wf.Annotations = map[string]string{engine.AnnotationDisabled: "maintenance"}
+	h := newHarness(t, wf, nativeReferences(), append(nativeTasks(), nativeHardware())...)
+	h.reconcile()
+	got := h.get()
+	if len(got.Status.Tasks) != 2 || got.Status.Tasks[0].AgentID != "agent-hw" || got.Status.Tasks[1].AgentID != "agent-2" {
+		t.Fatalf("tasks = %+v, want both listed with their Agents", got.Status.Tasks)
 	}
-	got := &v1alpha2.Workflow{}
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(wf), got); err != nil {
-		t.Fatal(err)
+	for _, tk := range got.Status.Tasks {
+		if tk.State != v1alpha2.WorkflowTaskStatePending || len(tk.Actions) != 0 {
+			t.Errorf("task %s = %s with %d actions, want it pending and unrendered", tk.Name, tk.State, len(tk.Actions))
+		}
 	}
-	// The Tink server finds the Workflow by its Agent, so that is all a disabled Workflow records.
-	want := v1alpha2.WorkflowStatus{Metadata: v1alpha2.WorkflowMetadata{Task: v1alpha2.Metadata{AgentID: "agent-hw"}}}
-	if d := cmp.Diff(want, got.Status, cmpopts.EquateEmpty()); d != "" {
-		t.Errorf("status (-want +got):\n%s", d)
+	if c := condition(got, v1alpha2.WorkflowConditionDisabled); c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1alpha2.ReasonDisabled || c.Message != "maintenance" {
+		t.Errorf("Disabled = %+v, want True/%s with the annotation's reason", c, v1alpha2.ReasonDisabled)
+	}
+	if engine.Started(got) {
+		t.Error("a disabled Workflow does not start")
 	}
 }
 
-// TestGlobalTimeoutFirstActionSkipped verifies the Workflow's timeout starts with its first action when its
-// first task runs nothing.
+// TestGlobalTimeoutFirstActionSkipped verifies the Workflow's timeout counts from the start of the
+// Workflow, the first boot operation or Agent pickup, and a first task that runs nothing does not start it.
 func TestGlobalTimeoutFirstActionSkipped(t *testing.T) {
 	wf := nativeWorkflow()
-	start := metav1.NewTime(TestTime.Now())
-	wf.Status = v1alpha2.WorkflowStatus{
-		GlobalTimeout: 600,
-		Metadata: v1alpha2.WorkflowMetadata{
-			Workflow: v1alpha2.Metadata{State: v1alpha2.StateRunning},
-			Task:     v1alpha2.Metadata{AgentID: "agent-2", ID: "t1"},
-			Action:   v1alpha2.Metadata{ID: "b0", State: v1alpha2.StateRunning},
-		},
-		RenderedTasks: []v1alpha2.TaskWithMetadata{
-			{Name: "t0", Metadata: v1alpha2.Metadata{ID: "t0", AgentID: "agent-hw", State: v1alpha2.StateSuccess}},
-			{Name: "t1", Metadata: v1alpha2.Metadata{ID: "t1", AgentID: "agent-2"}, Actions: []v1alpha2.ActionWithMetadata{{Metadata: v1alpha2.Metadata{ID: "b0", State: v1alpha2.StateRunning, StartTime: &start}}}},
-		},
+	// task-b, which renders to nothing, goes first.
+	wf.Spec.Tasks[0], wf.Spec.Tasks[1] = wf.Spec.Tasks[1], wf.Spec.Tasks[0]
+	h := newHarness(t, wf, nativeReferences(), append(nativeTasks(), nativeHardware())...)
+	h.reconcile()
+	got := h.get()
+	if got.Status.Tasks[0].State != v1alpha2.WorkflowTaskStateSucceeded || engine.Started(got) {
+		t.Fatalf("first task %s, started %v; want it skipped and the Workflow not started", got.Status.Tasks[0].State, engine.Started(got))
 	}
-	c := GetFakeClientBuilder().WithObjects(wf).Build()
-	r := NewReconciler(c, fakeReferences{})
-	r.nowFunc = TestTime.Now
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(wf)}); err != nil {
-		t.Fatal(err)
+	h.agent(func(wf *v1alpha2.Workflow) { engine.Start(wf, metav1.NewTime(h.now)) })
+	if got := h.get(); got.Status.StartTime == nil || !got.Status.StartTime.Time.Equal(h.now) {
+		t.Fatalf("startTime = %v, want it set when the Agent picked up the first task that runs", got.Status.StartTime)
 	}
-	got := &v1alpha2.Workflow{}
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(wf), got); err != nil {
-		t.Fatal(err)
+	// 600s from then.
+	h.now = h.now.Add(599 * time.Second)
+	if h.reconcile(); engine.Finished(h.get()) {
+		t.Fatal("timed out early")
 	}
-	if got.Status.GlobalExecutionStop == nil {
-		t.Fatal("the Workflow's timeout did not start")
+	h.now = h.now.Add(2 * time.Second)
+	h.reconcile()
+	if c := condition(h.get(), v1alpha2.WorkflowConditionSucceeded); c == nil || c.Reason != v1alpha2.ReasonTimedOut {
+		t.Fatalf("Succeeded = %+v, want timed out", c)
 	}
 }
 
+// TestEFIBoot shows the Jobs boot Hardware with the mode its platform says, spelled out on every boot
+// device operation, whatever way the BMC is reached.
 func TestEFIBoot(t *testing.T) {
-	v1 := func(uefi bool) *v1alpha2.Hardware {
-		return v2(t, &v1alpha1.Hardware{
-			ObjectMeta: metav1.ObjectMeta{Name: "hw", Namespace: "default"},
-			Spec:       v1alpha1.HardwareSpec{Interfaces: []v1alpha1.Interface{{DHCP: &v1alpha1.DHCP{MAC: string(mac1), UEFI: uefi}}}},
-		}).(*v1alpha2.Hardware)
-	}
-	withBMC := func(hw *v1alpha2.Hardware, mode v1alpha2.FirmwareMode) *v1alpha2.Hardware {
-		hw = hw.DeepCopy()
-		hw.Spec.BMC = &v1alpha2.BMC{BootMode: mode, Connection: &bmc.Connection{Host: "10.0.0.1"}}
+	withPlatform := func(f v1alpha2.FirmwareInterface) *v1alpha2.Hardware {
+		hw := nativeHardware()
+		if f != "" {
+			hw.Spec.Platform = &v1alpha2.Platform{Firmware: f}
+		}
 		return hw
 	}
-	native := &v1alpha2.Hardware{ObjectMeta: metav1.ObjectMeta{Name: "hw", Namespace: "default"}}
 	tests := map[string]struct {
 		hw   *v1alpha2.Hardware
-		want bool
+		want bmc.BootDeviceMode
 	}{
-		// Without spec.bmc, only v1alpha1's dhcp.uefi says it.
-		"v1alpha1 Hardware booting UEFI": {hw: v1(true), want: true},
-		"v1alpha1 Hardware booting BIOS": {hw: v1(false)},
-		// With spec.bmc, its bootMode says it, whatever the v1alpha1 data the Hardware was created with
-		// says: a v1alpha2 client that adds spec.bmc gets the UEFI default.
-		"v1alpha1 Hardware given spec.bmc with the default boot mode": {hw: withBMC(v1(false), ""), want: true},
-		"v1alpha1 Hardware given spec.bmc booting UEFI":               {hw: withBMC(v1(false), v1alpha2.FirmwareModeUEFI), want: true},
-		"v1alpha1 Hardware given spec.bmc booting BIOS":               {hw: withBMC(v1(true), v1alpha2.FirmwareModeBIOS)},
-		"v1alpha2 Hardware booting UEFI":                              {hw: withBMC(native, v1alpha2.FirmwareModeUEFI), want: true},
-		"v1alpha2 Hardware with the default boot mode":                {hw: withBMC(native, ""), want: true},
-		"v1alpha2 Hardware booting BIOS":                              {hw: withBMC(native, v1alpha2.FirmwareModeBIOS)},
-		"v1alpha2 Hardware without spec.bmc":                          {hw: native},
+		"UEFI firmware":     {hw: withPlatform(v1alpha2.FirmwareInterfaceUEFI), want: bmc.BootDeviceModeUEFI},
+		"BIOS firmware":     {hw: withPlatform(v1alpha2.FirmwareInterfaceBIOS), want: bmc.BootDeviceModeBIOS},
+		"firmware not said": {hw: withPlatform(""), want: bmc.BootDeviceModeUEFI},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got := efiBoot(tt.hw); got != tt.want {
-				t.Errorf("efiBoot = %v, want %v", got, tt.want)
+			wf := nativeWorkflow()
+			wf.Spec.Tasks[0].Boot = &v1alpha2.Boot{Method: v1alpha2.BootMethodNetboot}
+			h := newHarness(t, wf, nativeReferences(), append(nativeTasks(), tt.hw)...)
+			for range 4 {
+				h.reconcile()
+			}
+			job := &bmc.Job{}
+			if err := h.c.Get(context.Background(), client.ObjectKey{Name: "netboot-wf", Namespace: "default"}, job); err != nil {
+				t.Fatal(err)
+			}
+			var modes []bmc.BootDeviceMode
+			for _, op := range job.Spec.Operations {
+				if op.BootDevice != nil {
+					modes = append(modes, op.BootDevice.Mode)
+				}
+			}
+			if d := cmp.Diff([]bmc.BootDeviceMode{tt.want}, modes); d != "" {
+				t.Errorf("boot device modes (-want +got):\n%s", d)
 			}
 		})
 	}

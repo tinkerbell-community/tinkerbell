@@ -200,7 +200,7 @@ func TestOSIEURLsServeV1Alpha1Scripts(t *testing.T) {
 	for hname, h := range parityHandlers() {
 		for _, f := range paritytest.Fixtures() {
 			v2 := paritytest.V1Alpha2(t, f.Hardware)
-			if v2.Spec.Instance == nil || v2.Spec.Instance.OSIE == nil || v2.Spec.Instance.OSIE.KernelURL == "" {
+			if v2.Spec.OSIE == nil || v2.Spec.OSIE.KernelURL == "" {
 				continue
 			}
 			delete(v2.Annotations, conversion.AnnotationV1Alpha1)

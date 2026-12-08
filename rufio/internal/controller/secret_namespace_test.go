@@ -11,8 +11,8 @@ import (
 )
 
 // A Secret reference of a v1alpha1 Machine without a namespace refers to a Secret in the Machine's
-// namespace. v1alpha2 requires a name and a namespace together, so the connection translated into
-// Hardware.spec.bmc, which the API server would reject otherwise, spells the namespace out.
+// namespace. A v1alpha2 reference has no namespace: it is the namespace of the Hardware, which is the
+// Machine's, so the connection translated into Hardware.spec.bmc keeps the names.
 func TestMachineTranslationDefaultsSecretNamespaces(t *testing.T) {
 	machine := withoutSecretNamespaces(createMachineWithRPC(secretInNamespace(createHMACSecret(), "")))
 	machine.Spec.Connection.AuthSecretRef.Name = "test-bm-auth"
@@ -23,15 +23,15 @@ func TestMachineTranslationDefaultsSecretNamespaces(t *testing.T) {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 	got := getHardware(t, cl, hw)
-	if got.Spec.BMC == nil || got.Spec.BMC.Connection == nil {
+	if got.Spec.BMC == nil || got.Spec.BMC.Host == "" {
 		t.Fatalf("spec.bmc = %+v, want the Machine's connection", got.Spec.BMC)
 	}
 	conn := got.Spec.BMC.Connection
-	if want := (bmcv2.SimpleReference{Name: "test-bm-auth", Namespace: "test-namespace"}); conn.CredentialsRef != want {
-		t.Errorf("credentialsRef = %+v, want %+v", conn.CredentialsRef, want)
+	if want := (&bmcv2.CredentialsSecretReference{Name: "test-bm-auth"}); !cmp.Equal(want, conn.CredentialsSecretRef) {
+		t.Errorf("credentialsSecretRef = %+v, want %+v", conn.CredentialsSecretRef, want)
 	}
-	want := bmcv2.HMACSecrets{"sha256": {{Name: "test-bm-hmac", Namespace: "test-namespace"}}}
-	if diff := cmp.Diff(want, conn.ProviderOptions.RPC.HMAC.Secrets); diff != "" {
+	want := bmcv2.HMACSecretRefs{"sha256": {{Name: "test-bm-hmac", Key: "secret"}}}
+	if diff := cmp.Diff(want, conn.ProviderOptions.RPC.HMAC.SecretRefs); diff != "" {
 		t.Errorf("hmac secrets (-want +got):\n%s", diff)
 	}
 }
@@ -40,7 +40,7 @@ func TestMachineTranslationDefaultsSecretNamespaces(t *testing.T) {
 // Secrets that Machine refers to, found in the Machine's namespace when its references have none.
 func TestJobMachineSecretWithoutNamespace(t *testing.T) {
 	machine := withoutSecretNamespaces(createMachine())
-	job := newJob(powerOp(bmcv2.PowerActionOn))
+	job := newJob(powerOp(bmcv2.PowerOperationOn))
 	job.Namespace = "other-namespace"
 	job.Annotations = map[string]string{conversion.AnnotationMachine: "test-namespace/test-bm"}
 	cl := newClientBuilder().WithObjects(job, machine, createSecret()).Build()

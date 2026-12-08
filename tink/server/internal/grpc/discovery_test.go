@@ -75,12 +75,12 @@ func TestHandlerDiscover(t *testing.T) {
 					ResourceVersion: "1",
 				},
 				Spec: v1alpha2.HardwareSpec{
-					AgentID: "test-id",
-					Auto: v1alpha2.AutoCapabilities{
-						EnrollmentEnabled: true,
+					Agent: &v1alpha2.Agent{ID: "test-id"},
+					Workflows: &v1alpha2.HardwareWorkflows{
+						EnrollmentEnabled: toPtr(true),
 					},
 					NetworkInterfaces: v1alpha2.NetworkInterfaces{
-						"00:11:22:33:44:55": {DHCP: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{}}, Netboot: &v1alpha2.Netboot{Disabled: true}},
+						"00:11:22:33:44:55": {DHCP: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{}}, Netboot: &v1alpha2.Netboot{Disabled: toPtr(true)}},
 					},
 				},
 			},
@@ -188,12 +188,12 @@ func TestHandlerDiscover(t *testing.T) {
 					ResourceVersion: "1",
 				},
 				Spec: v1alpha2.HardwareSpec{
-					AgentID: "test-id",
-					Auto: v1alpha2.AutoCapabilities{
-						EnrollmentEnabled: true,
+					Agent: &v1alpha2.Agent{ID: "test-id"},
+					Workflows: &v1alpha2.HardwareWorkflows{
+						EnrollmentEnabled: toPtr(true),
 					},
 					NetworkInterfaces: v1alpha2.NetworkInterfaces{
-						"00:11:22:33:44:55": {DHCP: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{}}, Netboot: &v1alpha2.Netboot{Disabled: true}},
+						"00:11:22:33:44:55": {DHCP: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{}}, Netboot: &v1alpha2.Netboot{Disabled: toPtr(true)}},
 					},
 				},
 			},
@@ -341,7 +341,7 @@ func (m *mockAutoDiscoveryClient) FilterHardware(ctx context.Context, opts data.
 		return nil, err
 	}
 	for i := range hwList.Items {
-		if hwList.Items[i].Spec.AgentID == opts.ByAgentID {
+		if hwList.Items[i].Spec.Agent != nil && hwList.Items[i].Spec.Agent.ID == opts.ByAgentID {
 			return &hwList.Items[i], nil
 		}
 	}

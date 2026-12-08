@@ -70,10 +70,10 @@ func TestMachineTranslation(t *testing.T) {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 	got := getHardware(t, cl, hw)
-	if got.Spec.BMC == nil || got.Spec.BMC.Connection == nil {
+	if got.Spec.BMC == nil || got.Spec.BMC.Host == "" {
 		t.Fatalf("spec.bmc = %+v, want the Machine's connection", got.Spec.BMC)
 	}
-	if diff := cmp.Diff(machineConnection(t, machine), got.Spec.BMC.Connection); diff != "" {
+	if diff := cmp.Diff(machineConnection(t, machine), &got.Spec.BMC.Connection); diff != "" {
 		t.Errorf("connection (-want +got):\n%s", diff)
 	}
 	if a := got.Annotations[conversion.AnnotationMachine]; a != "test-namespace/test-bm" {
@@ -102,7 +102,7 @@ func TestMachineTranslation(t *testing.T) {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 	got = getHardware(t, cl, hw)
-	if h := got.Spec.BMC.Connection.Host; h != "10.0.0.9" {
+	if h := got.Spec.BMC.Host; h != "10.0.0.9" {
 		t.Errorf("host after the Machine changed = %q, want 10.0.0.9", h)
 	}
 
@@ -119,7 +119,7 @@ func TestMachineTranslation(t *testing.T) {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 	got = getHardware(t, cl, hw)
-	if h := got.Spec.BMC.Connection.Host; h != "10.0.0.9" {
+	if h := got.Spec.BMC.Host; h != "10.0.0.9" {
 		t.Errorf("host of a connection that is no longer translated = %q, want it left at 10.0.0.9", h)
 	}
 }
@@ -135,7 +135,7 @@ func TestMachineTranslationCases(t *testing.T) {
 	translated := func(t *testing.T) *v1alpha2.Hardware {
 		t.Helper()
 		hw := createHardwareForMachine(machine.Name)
-		hw.Spec.BMC = &v1alpha2.BMC{Connection: machineConnection(t, machine)}
+		hw.Spec.BMC = &v1alpha2.HardwareBMC{Connection: *machineConnection(t, machine)}
 		hw.Annotations[conversion.AnnotationMachine] = "test-namespace/test-bm"
 		return hw
 	}
@@ -148,7 +148,7 @@ func TestMachineTranslationCases(t *testing.T) {
 		"a connection a user set is never overwritten": {
 			hardware: func(*testing.T) *v1alpha2.Hardware {
 				hw := createHardwareForMachine(machine.Name)
-				hw.Spec.BMC = &v1alpha2.BMC{Connection: userConnection}
+				hw.Spec.BMC = &v1alpha2.HardwareBMC{Connection: *userConnection}
 				return hw
 			},
 			wantConnection: userConnection,
@@ -204,7 +204,7 @@ func TestMachineTranslationCases(t *testing.T) {
 			got := getHardware(t, cl, hw)
 			var conn *bmcv2.Connection
 			if got.Spec.BMC != nil {
-				conn = got.Spec.BMC.Connection
+				conn = &got.Spec.BMC.Connection
 			}
 			if diff := cmp.Diff(tt.wantConnection, conn); diff != "" {
 				t.Errorf("connection (-want +got):\n%s", diff)
@@ -234,15 +234,15 @@ func v1HardwareForMachine(t *testing.T, machineName string, uefi bool) *v1alpha2
 	return hw
 }
 
-// The translation gives spec.bmc the boot mode v1alpha1's dhcp.uefi says, not
-// the CRD default.
+// The translated Hardware has the firmware v1alpha1's dhcp.uefi says, not the
+// default, UEFI.
 func TestMachineTranslationBootMode(t *testing.T) {
 	for _, tt := range []struct {
 		uefi bool
-		want v1alpha2.FirmwareMode
+		want v1alpha2.FirmwareInterface
 	}{
-		{uefi: false, want: v1alpha2.FirmwareModeBIOS},
-		{uefi: true, want: v1alpha2.FirmwareModeUEFI},
+		{uefi: false, want: v1alpha2.FirmwareInterfaceBIOS},
+		{uefi: true, want: v1alpha2.FirmwareInterfaceUEFI},
 	} {
 		t.Run(string(tt.want), func(t *testing.T) {
 			machine := createMachine()
@@ -253,8 +253,8 @@ func TestMachineTranslationBootMode(t *testing.T) {
 				t.Fatalf("Reconcile() error = %v", err)
 			}
 			got := getHardware(t, cl, hw)
-			if got.Spec.BMC == nil || got.Spec.BMC.Connection == nil || got.Spec.BMC.BootMode != tt.want {
-				t.Fatalf("spec.bmc = %+v, want the Machine's connection with boot mode %s", got.Spec.BMC, tt.want)
+			if got.Spec.BMC == nil || got.Spec.BMC.Host == "" || got.Spec.Platform == nil || got.Spec.Platform.Firmware != tt.want {
+				t.Fatalf("spec.bmc = %+v, spec.platform = %+v, want the Machine's connection with firmware %s", got.Spec.BMC, got.Spec.Platform, tt.want)
 			}
 			v1 := &tinkerbell.Hardware{}
 			if err := conversion.HardwareToV1Alpha1(got, v1); err != nil {
@@ -267,23 +267,24 @@ func TestMachineTranslationBootMode(t *testing.T) {
 	}
 }
 
-// A translated Hardware whose spec.bmc has the CRD default boot mode gets the one
-// v1alpha1 says; Hardware whose spec.bmc a v1alpha2 client set keeps its boot
-// mode. Whether a field manager owns the boot mode needs an API server: see
+// A translated Hardware whose spec.platform.firmware is the default gets the one
+// v1alpha1 says; Hardware whose firmware a v1alpha2 client set keeps it. Whether a
+// field manager owns the firmware needs an API server: see
 // TestMachineTranslationBootModeAgainstAPIServer.
 func TestMachineTranslationBackfillsBootMode(t *testing.T) {
 	tests := map[string]struct {
 		translated bool
-		want       v1alpha2.FirmwareMode
+		want       v1alpha2.FirmwareInterface
 	}{
-		"translated, defaulted":    {translated: true, want: v1alpha2.FirmwareModeBIOS},
-		"set by a v1alpha2 client": {want: v1alpha2.FirmwareModeUEFI},
+		"translated, defaulted":    {translated: true, want: v1alpha2.FirmwareInterfaceBIOS},
+		"set by a v1alpha2 client": {want: v1alpha2.FirmwareInterfaceUEFI},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			machine := createMachine()
 			hw := v1HardwareForMachine(t, machine.Name, false)
-			hw.Spec.BMC = &v1alpha2.BMC{BootMode: v1alpha2.FirmwareModeUEFI, Connection: machineConnection(t, machine)}
+			hw.Spec.BMC = &v1alpha2.HardwareBMC{Connection: *machineConnection(t, machine)}
+			hw.Spec.Platform = &v1alpha2.Platform{Firmware: v1alpha2.FirmwareInterfaceUEFI}
 			if tt.translated {
 				hw.Annotations[conversion.AnnotationMachine] = "test-namespace/test-bm"
 			}
@@ -293,8 +294,8 @@ func TestMachineTranslationBackfillsBootMode(t *testing.T) {
 				t.Fatalf("Reconcile() error = %v", err)
 			}
 			got := getHardware(t, cl, hw)
-			if got.Spec.BMC == nil || got.Spec.BMC.BootMode != tt.want || got.Spec.BMC.Connection == nil {
-				t.Errorf("spec.bmc = %+v, want boot mode %s with the connection kept", got.Spec.BMC, tt.want)
+			if got.Spec.BMC == nil || got.Spec.BMC.Host == "" || got.Spec.Platform == nil || got.Spec.Platform.Firmware != tt.want {
+				t.Errorf("spec.bmc = %+v, spec.platform = %+v, want firmware %s with the connection kept", got.Spec.BMC, got.Spec.Platform, tt.want)
 			}
 		})
 	}

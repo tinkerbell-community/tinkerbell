@@ -63,10 +63,8 @@ func (h *Handler) Discover(ctx context.Context, agentID string, attrs *data.Agen
 			},
 		},
 		Spec: v1alpha2.HardwareSpec{
-			AgentID: agentID,
-			Auto: v1alpha2.AutoCapabilities{
-				EnrollmentEnabled: h.AutoCapabilities.Discovery.EnrollmentEnabled,
-			},
+			Agent:     &v1alpha2.Agent{ID: agentID},
+			Workflows: &v1alpha2.HardwareWorkflows{EnrollmentEnabled: toPtr(h.AutoCapabilities.Discovery.EnrollmentEnabled)},
 		},
 	}
 
@@ -102,7 +100,7 @@ func (h *Handler) Discover(ctx context.Context, agentID string, attrs *data.Agen
 	// This enables a one-time auto enrollment for this Hardware object.
 	// If the desired behavior is to always have auto enrollment enabled for discovered Hardware,
 	// then the user should edit the Hardware object after creation.
-	hw.Spec.Auto.EnrollmentEnabled = true
+	hw.Spec.Workflows.EnrollmentEnabled = toPtr(true)
 
 	journal.Log(ctx, "Hardware object created successfully", "hardwareName", hwName, "namespace", ns)
 	return hw, nil
@@ -147,7 +145,7 @@ func updateHardware(ctx context.Context, hw *v1alpha2.Hardware, attrs *data.Agen
 				}
 				hw.Spec.NetworkInterfaces[v1alpha2.MAC(mac.String())] = v1alpha2.NetworkInterface{
 					DHCP:    &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{}},
-					Netboot: &v1alpha2.Netboot{Disabled: true},
+					Netboot: &v1alpha2.Netboot{Disabled: toPtr(true)},
 				}
 			}
 		}

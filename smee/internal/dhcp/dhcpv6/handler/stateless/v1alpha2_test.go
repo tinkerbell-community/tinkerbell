@@ -39,20 +39,20 @@ func TestHandleV1Alpha2(t *testing.T) {
 		wantDNS     []net.IP
 	}{
 		"server defaults": {
-			ni:          v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv6: &v1alpha2.IP{Nameservers: []v1alpha2.Nameserver{"2001:db8::53"}}}},
+			ni:          v1alpha2.NetworkInterface{IPAM: &v1alpha2.IPAM{IPv6: &v1alpha2.IPConfig{Nameservers: []v1alpha2.Nameserver{"2001:db8::53"}}}},
 			configured:  time.Hour,
 			wantRefresh: time.Hour,
 			wantURL:     "tftp://[2001:db8::1]/00:01:02:03:04:05/ipxe.efi",
 			wantDNS:     []net.IP{net.ParseIP("2001:db8::53")},
 		},
 		"Hardware refresh time": {
-			ni:          v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{InformationRefreshTime: ptrTo[int64](7200)}}},
+			ni:          v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{InformationRefreshTimeSeconds: ptrTo[int64](7200)}}},
 			configured:  time.Hour,
 			wantRefresh: 2 * time.Hour,
 			wantURL:     "tftp://[2001:db8::1]/00:01:02:03:04:05/ipxe.efi",
 		},
 		"Hardware refresh time below the minimum": {
-			ni:          v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{InformationRefreshTime: ptrTo[int64](60)}}},
+			ni:          v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{InformationRefreshTimeSeconds: ptrTo[int64](60)}}},
 			wantRefresh: minInformationRefreshTime,
 			wantURL:     "tftp://[2001:db8::1]/00:01:02:03:04:05/ipxe.efi",
 		},
@@ -65,11 +65,11 @@ func TestHandleV1Alpha2(t *testing.T) {
 			wantParams:  []string{"console=ttyS0"},
 		},
 		"DHCPv6 disabled": {
-			ni:          v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{Disabled: true}}},
+			ni:          v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{IPv6: &v1alpha2.DHCPv6{Disabled: ptrTo(true)}}},
 			wantNoReply: true,
 		},
 		"DHCPv4 disabled": {
-			ni:          v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{Disabled: true}}},
+			ni:          v1alpha2.NetworkInterface{DHCP: &v1alpha2.DHCP{IPv4: &v1alpha2.DHCPv4{Disabled: ptrTo(true)}}},
 			wantRefresh: defaultInformationRefreshTime,
 			wantURL:     "tftp://[2001:db8::1]/00:01:02:03:04:05/ipxe.efi",
 		},

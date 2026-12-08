@@ -50,19 +50,20 @@ var secretChanged = predicate.Funcs{
 	DeleteFunc: func(event.DeleteEvent) bool { return false },
 }
 
-// connectionSecrets returns the Secrets conn refers to, as index values.
-func connectionSecrets(conn *bmc.Connection) []string {
+// connectionSecrets returns the Secrets conn, which belongs to an object in namespace, refers to,
+// as index values. A v1alpha2 connection refers to Secrets in the namespace of the object that holds it.
+func connectionSecrets(conn *bmc.Connection, namespace string) []string {
 	if conn == nil {
 		return nil
 	}
 	var out []string
-	if ref := conn.CredentialsRef; ref.Name != "" {
-		out = append(out, secretIndexValue(ref.Namespace, ref.Name))
+	if ref := conn.CredentialsSecretRef; ref != nil && ref.Name != "" {
+		out = append(out, secretIndexValue(namespace, ref.Name))
 	}
 	if po := conn.ProviderOptions; po != nil && po.RPC != nil && po.RPC.HMAC != nil {
-		for _, refs := range po.RPC.HMAC.Secrets {
+		for _, refs := range po.RPC.HMAC.SecretRefs {
 			for _, ref := range refs {
-				out = append(out, secretIndexValue(ref.Namespace, ref.Name))
+				out = append(out, secretIndexValue(namespace, ref.Name))
 			}
 		}
 	}
@@ -76,10 +77,10 @@ func secretIndexValue(namespace, name string) string {
 // hardwareSecretIndexFunc is the IndexerFunc for hardwareSecretIndexKey.
 func hardwareSecretIndexFunc(obj client.Object) []string {
 	hw, ok := obj.(*v1alpha2.Hardware)
-	if !ok || hw.Spec.BMC == nil {
+	if !ok || !hasBMCConnection(hw) {
 		return nil
 	}
-	return connectionSecrets(hw.Spec.BMC.Connection)
+	return connectionSecrets(&hw.Spec.BMC.Connection, hw.Namespace)
 }
 
 // machineSecretIndexFunc is the IndexerFunc for machineSecretIndexKey.
@@ -88,11 +89,11 @@ func machineSecretIndexFunc(obj client.Object) []string {
 	if !ok {
 		return nil
 	}
-	conn, err := conversion.MachineConnectionToV1Alpha2(m.Spec.Connection)
+	conn, err := conversion.MachineConnectionToV1Alpha2InNamespace(m.Spec.Connection, m.Namespace)
 	if err != nil {
 		return nil
 	}
-	return connectionSecrets(conn)
+	return connectionSecrets(conn, m.Namespace)
 }
 
 // jobSecretIndexFunc is the IndexerFunc for jobSecretIndexKey. Only a Job with a connection of
@@ -103,7 +104,7 @@ func jobSecretIndexFunc(obj client.Object) []string {
 	if !ok {
 		return nil
 	}
-	return connectionSecrets(job.Spec.Connection)
+	return connectionSecrets(job.Spec.Connection, job.Namespace)
 }
 
 // secretRequests lists the objects of list that refer to secret through index.

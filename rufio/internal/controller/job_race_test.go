@@ -56,7 +56,7 @@ func TestJobTakeoverMatchesTasksByJobUID(t *testing.T) {
 			job := toV1Alpha2(t, old)
 			task := v1alpha1Task(old, 0, tt.conditions...)
 			task.OwnerReferences[0].UID = types.UID(tt.taskOwnerUID)
-			cl := newClientBuilder().WithObjects(job, task, createMachine(), createSecret()).Build()
+			cl := newClientBuilder().WithObjects(job, task, createMachine(), biosHardwareForMachine(), createSecret()).Build()
 			provider := &testProvider{Powerstate: "on", PowerSetOK: true, BootdeviceOK: true}
 			r := controller.NewJobReconciler(cl, cl, newTestClient(provider))
 

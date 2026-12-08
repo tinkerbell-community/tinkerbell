@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
@@ -32,14 +33,35 @@ type Hardware struct {
 // Addressing returns the interface's IP configuration for uses that take one,
 // such as a static IP kernel argument: the IPv4 configuration, or the IPv6
 // configuration when the interface has an IPv6 address and no IPv4 address.
+//
+// Its name servers and NTP servers are those of both families, the ones of the
+// returned configuration first: those uses take one list, and v1alpha2 holds
+// one per family.
 func (h Hardware) Addressing() *DHCP {
-	if h.DHCP != nil && h.DHCP.IPAddress.IsValid() {
-		return h.DHCP
+	primary, other := h.DHCP, h.DHCPv6
+	if (primary == nil || !primary.IPAddress.IsValid()) && other != nil && other.IPAddress.IsValid() {
+		primary, other = other, primary
 	}
-	if h.DHCPv6 != nil && h.DHCPv6.IPAddress.IsValid() {
-		return h.DHCPv6
+	if primary == nil || other == nil {
+		return primary
 	}
-	return h.DHCP
+	d := *primary
+	d.NameServers = appendNew(d.NameServers, other.NameServers)
+	d.NTPServers = appendNew(d.NTPServers, other.NTPServers)
+
+	return &d
+}
+
+// appendNew returns list followed by the addresses of more that it lacks.
+func appendNew(list, more []net.IP) []net.IP {
+	out := slices.Clone(list)
+	for _, ip := range more {
+		if !slices.ContainsFunc(out, ip.Equal) {
+			out = append(out, ip)
+		}
+	}
+
+	return out
 }
 
 // VLANID returns the interface's VLAN ID: that of its IPv4 configuration, or
@@ -122,7 +144,7 @@ type RPI struct {
 // OSIE or OS Installation Environment is the data about where the OSIE parts are located.
 //
 // The kernel and initrd are located by KernelURL and InitrdURL, the Hardware's
-// instance.osie, or, for Hardware created through v1alpha1, by BaseURL, Kernel
+// spec.osie, or, for Hardware created through v1alpha1, by BaseURL, Kernel
 // and Initrd as v1alpha1 held them. Only one of the two forms is set.
 type OSIE struct {
 	// KernelURL is the URL of the kernel: absolute, or a reference relative to

@@ -1,7 +1,8 @@
 package tinkerbell
 
-import "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
-
+// Fork: upstream has no apply configuration for Hardware; the fork keeps this one for its
+// Server-Side Apply writers of status.attributes (hardware-bmc-report section 2.7).
+//
 // HardwareApplyConfiguration is a minimal hand-written implementation of
 // runtime.ApplyConfiguration for Hardware, sufficient for the Server-Side
 // Apply patches to status.attributes.inBand (tink-server) and
@@ -47,8 +48,8 @@ type HardwareStatusApplyConfiguration struct {
 //
 // +kubebuilder:object:generate=false
 type HardwareAttributesApplyConfiguration struct {
-	InBand    *inventory.Attributes `json:"inBand,omitempty"`
-	OutOfBand *inventory.Attributes `json:"outOfBand,omitempty"`
+	InBand    *Attributes `json:"inBand,omitempty"`
+	OutOfBand *Attributes `json:"outOfBand,omitempty"`
 }
 
 func (h *HardwareApplyConfiguration) IsApplyConfiguration()  {}

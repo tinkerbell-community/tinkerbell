@@ -81,13 +81,13 @@ func TestSetNetboot(t *testing.T) {
 	}{
 		"allow netboot on every interface": {
 			hardware: netbootHardware(v1alpha2.NetworkInterfaces{
-				mac1: {Netboot: &v1alpha2.Netboot{Disabled: true, IPXE: &v1alpha2.IPXE{URL: "http://example.com/auto.ipxe"}}},
+				mac1: {Netboot: &v1alpha2.Netboot{Disabled: valueToPointer(true), IPXE: &v1alpha2.IPXE{URL: "http://example.com/auto.ipxe"}}},
 				mac2: {},
 			}),
 			allow: true,
 			wantNetboots: map[v1alpha2.MAC]*v1alpha2.Netboot{
-				mac1: {IPXE: &v1alpha2.IPXE{URL: "http://example.com/auto.ipxe"}},
-				mac2: {},
+				mac1: {Disabled: valueToPointer(false), IPXE: &v1alpha2.IPXE{URL: "http://example.com/auto.ipxe"}},
+				mac2: {Disabled: valueToPointer(false)},
 			},
 		},
 		"disallow netboot on every interface": {
@@ -97,8 +97,8 @@ func TestSetNetboot(t *testing.T) {
 			}),
 			allow: false,
 			wantNetboots: map[v1alpha2.MAC]*v1alpha2.Netboot{
-				mac1: {Disabled: true},
-				mac2: {Disabled: true},
+				mac1: {Disabled: valueToPointer(true)},
+				mac2: {Disabled: valueToPointer(true)},
 			},
 		},
 		"no interfaces": {
@@ -225,7 +225,7 @@ func TestSetNetbootRetryMechanism(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			hardware := netbootHardware(v1alpha2.NetworkInterfaces{mac1: {Netboot: &v1alpha2.Netboot{Disabled: true}}})
+			hardware := netbootHardware(v1alpha2.NetworkInterfaces{mac1: {Netboot: &v1alpha2.Netboot{Disabled: valueToPointer(true)}}})
 			baseClient := fake.NewClientBuilder().WithScheme(runtimescheme).WithObjects(hardware).Build()
 			conflictClient := &conflictingClient{
 				Client:                     baseClient,
@@ -251,7 +251,7 @@ func TestSetNetbootRetryMechanism(t *testing.T) {
 			if err := baseClient.Get(context.Background(), client.ObjectKeyFromObject(hardware), updated); err != nil {
 				t.Fatalf("failed to get updated hardware: %v", err)
 			}
-			if nb := updated.Spec.NetworkInterfaces[mac1].Netboot; nb == nil || nb.Disabled {
+			if nb := updated.Spec.NetworkInterfaces[mac1].Netboot; nb == nil || (nb.Disabled != nil && *nb.Disabled) {
 				t.Errorf("netboot = %+v, want it allowed after a successful retry", nb)
 			}
 		})
@@ -261,10 +261,10 @@ func TestSetNetbootRetryMechanism(t *testing.T) {
 // TestSetNetbootJSONPatchPreservesUnknownInterfaceFields guards against replacing whole interfaces.
 func TestSetNetbootJSONPatchPreservesUnknownInterfaceFields(t *testing.T) {
 	hw := netbootHardware(v1alpha2.NetworkInterfaces{
-		mac1: {Netboot: &v1alpha2.Netboot{Disabled: true}},
+		mac1: {Netboot: &v1alpha2.Netboot{Disabled: valueToPointer(true)}},
 		mac2: {},
 	})
-	hw.Spec.Instance = &v1alpha2.Instance{Userdata: valueToPointer("#cloud-config")}
+	hw.Spec.Instance = &v1alpha2.Instance{UserData: valueToPointer("#cloud-config")}
 	cc := interceptor.NewClient(fake.NewClientBuilder().WithScheme(runtimescheme).WithObjects(hw).Build(), interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if patch.Type() != types.JSONPatchType {
@@ -339,7 +339,7 @@ func TestSetNetbootJSONPatchPreservesUnknownInterfaceFields(t *testing.T) {
 func TestHardwareFromOtherNamespace(t *testing.T) {
 	wf := &v1alpha2.Workflow{ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: "default"}}
 	c := fake.NewClientBuilder().WithScheme(runtimescheme).WithObjects(&v1alpha2.Hardware{ObjectMeta: metav1.ObjectMeta{Name: "hw", Namespace: "other"}}).Build()
-	if _, err := hardwareFrom(context.Background(), c, wf, v1alpha2.SimpleReference{Name: "hw", Namespace: "other"}); err == nil {
+	if _, err := hardwareFrom(context.Background(), c, wf, v1alpha2.SimpleReference{Name: "hw"}); err == nil {
 		t.Fatal("a Workflow must not act on Hardware in another namespace")
 	}
 }

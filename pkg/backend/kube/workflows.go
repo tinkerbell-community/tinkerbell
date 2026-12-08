@@ -34,10 +34,12 @@ func (b *Backend) ReadWorkflow(ctx context.Context, name, namespace string) (*v1
 	return wflw, nil
 }
 
-// ListWorkflows returns the Workflows matching opts. ByAgentID matches
-// the Agent running the current Task (status.metadata.task.agentID),
-// ByTaskAgentID any Agent a Task is assigned to (spec.tasks[].agentID),
-// ByHardware any Hardware a Task references (spec.tasks[].hardware.hardwareRef).
+// ListWorkflows returns the Workflows matching opts. ByAgentID matches the
+// Agent running the current Task (the first unfinished status.tasks[].agentID)
+// and the Agents the Workflow declares (spec.agents[].id), ByTaskAgentID any
+// Agent a Task is assigned to (spec.tasks[].target.agentID or
+// status.tasks[].agentID), ByHardware any Hardware a Task targets
+// (spec.tasks[].target.hardwareRef).
 func (b *Backend) ListWorkflows(ctx context.Context, opts data.WorkflowFilter) ([]v1alpha2.Workflow, error) {
 	los := []client.ListOption{}
 	if opts.InNamespace != "" {

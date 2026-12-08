@@ -33,6 +33,8 @@ type TaskList struct {
 // TaskSpec defines the desired state of a Task.
 type TaskSpec struct {
 	// Actions are the list of individual Actions that are part of this Task.
+	// +listType=map
+	// +listMapKey=name
 	Actions []Action `json:"actions"`
 
 	// Env variables here are added to all Actions in the Task.
@@ -47,7 +49,6 @@ type TaskSpec struct {
 	// References:
 	//   config:
 	//     name: my-config
-	//     namespace: tinkerbell
 	//     resource: configmaps
 	//     version: v1
 	//
@@ -69,7 +70,9 @@ type TaskSpec struct {
 
 // Action represents a Task Action.
 type Action struct {
-	// Name is a human readable name for the Action.
+	// Name is a human readable name for the Action. It must be unique among the Task's Actions.
+	// +kubebuilder:validation:MinLength=1
+	// +required
 	Name string `json:"name" yaml:"name"`
 
 	// If determines whether the Action is executed. It is a string boolean:
@@ -79,7 +82,7 @@ type Action struct {
 	// so "True", "TRUE", "False", "FALSE" are all valid.
 	//
 	// The value is typically a Go template that evaluates to the boolean, e.g.
-	// "{{ eq .hardware.spec.arch \"amd64\" }}". Templating runs before
+	// "{{ eq .hardware.spec.platform.arch \"x86_64\" }}". Templating runs before
 	// the result is parsed, so the template output — not the raw field — is what
 	// must resolve to true/false/"".
 	// +optional
@@ -93,6 +96,9 @@ type Action struct {
 	// (entrypoint) of the Action image. It is the path to an executable program, or a program name
 	// resolved through the image's PATH, as Docker does. When omitted, the image's default
 	// command/entrypoint is used.
+	//
+	// Fork: upstream requires an absolute path (^(/[^/ ]*)+$). Translated v1alpha1 Templates use
+	// program names such as sh, so the fork accepts any value without whitespace.
 	// +kubebuilder:validation:Pattern=`^\S+$`
 	// +optional
 	Command string `json:"command,omitempty,omitzero" yaml:"command,omitempty,omitzero"`
@@ -114,14 +120,15 @@ type Action struct {
 	Namespaces Namespaces `json:"namespaces,omitempty,omitzero" yaml:"namespaces,omitempty,omitzero"`
 
 	// Retries is the number of times the Action should be run until completed successfully.
-	// Zero and one both mean it is run once.
+	//
+	// Fork: zero and one both mean the Action is run once, as v1alpha1 Workflows ran it.
 	// +kubebuilder:validation:Minimum=0
-	Retries int `json:"retries,omitempty,omitzero" yaml:"retries,omitempty,omitzero"`
+	Retries *int32 `json:"retries,omitempty,omitzero" yaml:"retries,omitempty,omitzero"`
 
-	// TimeoutSeconds is the total number of seconds the Action is allowed to run without completing
-	// before marking it as timed out.
-	// This includes all retries. Unset or zero means the Action has no timeout of its own; the
-	// Task and Workflow timeouts still apply.
+	// TimeoutSeconds is how long the Action may run before it fails, including all retries.
+	// Unset means no limit.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
 	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty,omitzero" yaml:"timeoutSeconds,omitempty,omitzero"`
 
 	// Background or Detach indicates that the Action should be run in the background and not block the execution of other Actions.
@@ -129,7 +136,12 @@ type Action struct {
 	// Then the Action will be run in the background and move on to the next Action immediately without waiting for completion.
 	// This is useful for Actions that do things like kexec, reboot, or power off a machine.
 	// +optional
-	Background bool `json:"background,omitempty,omitzero" yaml:"background,omitempty,omitzero"`
+	Background *bool `json:"background,omitempty,omitzero" yaml:"background,omitempty,omitzero"`
+
+	// PrivilegedModeDisabled indicates whether the Action should run in privileged mode or not.
+	// default is false, meaning privileged mode is enabled by default.
+	// +optional
+	PrivilegedModeDisabled *bool `json:"privilegedModeDisabled,omitempty,omitzero" yaml:"privilegedModeDisabled,omitempty,omitzero"`
 }
 
 // Volume is a specification for mounting a location on a Host into an Action container.
@@ -158,4 +170,12 @@ type Namespaces struct {
 	// PID defines the PID namespace
 	// +optional
 	PID string `json:"pid,omitempty,omitzero" yaml:"pid,omitempty,omitzero"`
+
+	// Mount defines the mount namespace.
+	// +optional
+	Mount string `json:"mount,omitempty,omitzero" yaml:"mount,omitempty,omitzero"`
+
+	// IPC defines the IPC namespace.
+	// +optional
+	IPC string `json:"ipc,omitempty,omitzero" yaml:"ipc,omitempty,omitzero"`
 }

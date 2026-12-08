@@ -14,6 +14,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	tinkerbell "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	bmcv2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -85,7 +86,7 @@ func createHardwareForMachine(machineName string) *v1alpha2.Hardware {
 // through a full Reconcile() call.
 func newOpenTestBMCClient(t *testing.T, provider *testProvider) *bmclib.Client {
 	t.Helper()
-	cl, err := newTestClient(provider)(context.Background(), logr.Discard(), "0.0.0.0", "user", "pass", &controller.BMCOptions{})
+	cl, err := newTestClient(provider)(context.Background(), logr.Discard(), &bmcv2.Connection{Host: "0.0.0.0"}, controller.Credentials{Username: "user", Password: "pass"})
 	if err != nil {
 		t.Fatalf("failed to open test BMC client: %v", err)
 	}

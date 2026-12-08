@@ -57,16 +57,27 @@ func TestConvertParity(t *testing.T) {
 // Smee's consumers read them. v1alpha1 had one DHCP structure for both DHCPv4
 // and DHCPv6; v1alpha2 has one per family.
 //
-// One difference is deliberate: an interface with no positive lease_time now
-// gets the v1alpha2 lease defaults (see paritytest.ApplyLeaseDefaults).
+// Two differences are deliberate. An interface with no positive lease_time now
+// gets the v1alpha2 lease defaults (see paritytest.ApplyLeaseDefaults). And
+// upstream's name server and NTP server lists hold one address family each, so
+// the conversion splits v1alpha1's one list over ipam.ipv4 and ipam.ipv6: the
+// DHCPv4 data carries the IPv4 servers (DHCPv4 option 6 already served IPv4
+// servers only, and option 42 no longer gets an IPv6 address), while the
+// interface's addressing, which has one list, still carries both families.
 func compareParity(t *testing.T, hw *v1alpha1.Hardware, want, got dhcp.Hardware) {
 	t.Helper()
 	v4Lease, v6Lease := paritytest.ApplyLeaseDefaults(hw, want.DHCP.MACAddress, want.DHCP)
-	wantV4 := *want.DHCP
-	wantV4.LeaseTime = v4Lease
-	want.DHCP = &wantV4
+	wantLease := *want.DHCP
+	wantLease.LeaseTime = v4Lease
+	want.DHCP = &wantLease
 	wantV6 := dhcpv6Of(want.DHCP)
 	wantV6.LeaseTime = v6Lease
+
+	wantAddressing := addressingOf(want.DHCP)
+	wantV4 := *want.DHCP
+	wantV4.NameServers = ofFamily(wantV4.NameServers, false)
+	wantV4.NTPServers = ofFamily(wantV4.NTPServers, false)
+	want.DHCP = &wantV4
 
 	// The DHCPv4 handler answers when DHCP is enabled and there is an IPv4
 	// address, and then serves all of it.
@@ -81,7 +92,7 @@ func compareParity(t *testing.T, hw *v1alpha1.Hardware, want, got dhcp.Hardware)
 		t.Errorf("DHCPv6 data differs (-v1alpha1 +v1alpha2):\n%s", diff)
 	}
 	// The iPXE script, TFTP and ISO handlers read the interface's addressing.
-	if diff := cmp.Diff(addressingOf(want.DHCP), addressingOf(got.Addressing()), cmpOpts); diff != "" {
+	if diff := cmp.Diff(wantAddressing, addressingOf(got.Addressing()), cmpOpts); diff != "" {
 		t.Errorf("addressing differs (-v1alpha1 +v1alpha2):\n%s", diff)
 	}
 	if got.VLANID() != want.DHCP.VLANID {
@@ -99,6 +110,17 @@ func compareParity(t *testing.T, hw *v1alpha1.Hardware, want, got dhcp.Hardware)
 	if got.AgentID != want.AgentID {
 		t.Errorf("agent ID = %q, want %q", got.AgentID, want.AgentID)
 	}
+}
+
+// ofFamily returns the addresses of ips of the IPv6 family, or else of the IPv4 one.
+func ofFamily(ips []net.IP, v6 bool) []net.IP {
+	var out []net.IP
+	for _, ip := range ips {
+		if (ip.To4() == nil) == v6 {
+			out = append(out, ip)
+		}
+	}
+	return out
 }
 
 func servesDHCPv4(d *dhcp.DHCP) bool {
@@ -225,7 +247,7 @@ func TestConvertV1Alpha1Differences(t *testing.T) {
 			Netboot: &v1alpha1.Netboot{AllowPXE: ptrTo(true), OSIE: &v1alpha1.OSIE{BaseURL: "http://old.example.com"}},
 		}}}}
 		v2 := paritytest.V1Alpha2(t, hw)
-		v2.Spec.Instance.OSIE = &v1alpha2.OSIE{KernelURL: "http://new.example.com/vmlinuz"}
+		v2.Spec.OSIE = &v1alpha2.OSIE{KernelURL: "http://new.example.com/vmlinuz"}
 		got, err := dhcp.ConvertByMac(ctx, mac, v2)
 		if err != nil {
 			t.Fatal(err)

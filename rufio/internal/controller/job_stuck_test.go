@@ -20,12 +20,13 @@ func (c *fakeClock) Now() time.Time          { return c.now }
 func (c *fakeClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
 
 func TestJobUnresolvedConnectionFailsAfterTheOperationTimeout(t *testing.T) {
-	stuck := newJob(powerOp(bmcv2.PowerActionOn))
+	stuck := newJob(powerOp(bmcv2.PowerOperationOn))
 	stuck.Name = "stuck"
 	stuck.CreationTimestamp = metav1.NewTime(queueEpoch.Add(-time.Hour).Truncate(time.Second))
-	stuck.Spec.Operations[0].TimeoutSeconds = 60
+	sixty := int64(60)
+	stuck.Spec.Operations[0].TimeoutSeconds = &sixty
 	stuck.Spec.Connection = newConnection("10.0.0.1")
-	stuck.Spec.Connection.CredentialsRef = bmcv2.SimpleReference{Name: "missing", Namespace: "test-namespace"}
+	stuck.Spec.Connection.CredentialsSecretRef = &bmcv2.CredentialsSecretReference{Name: "missing"}
 	started(stuck)
 
 	next := queuedJob("next", "10.0.0.1", time.Minute)

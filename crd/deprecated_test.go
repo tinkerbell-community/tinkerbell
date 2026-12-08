@@ -128,7 +128,7 @@ func TestRemoveDeprecated(t *testing.T) {
 	started := workflow("started", metav1.OwnerReference{APIVersion: "tinkerbell.org/v1alpha1", Kind: "WorkflowRuleSet", Name: rs.Name, UID: rs.UID})
 	pending := workflow("pending")
 	create(started, pending)
-	started.Status.Metadata.Workflow.State = v1alpha2.StateRunning
+	started.Status.StartTime = ptrTo(metav1.Now())
 	if err := c.Status().Update(ctx, started); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,11 @@ func TestRemoveDeprecated(t *testing.T) {
 	hardware := func(name, machine string) *v1alpha2.Hardware {
 		v1 := &v1alpha1.Hardware{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-			Spec:       v1alpha1.HardwareSpec{BMCRef: &corev1.TypedLocalObjectReference{APIGroup: ptrTo("bmc.tinkerbell.org"), Kind: "Machine", Name: machine}},
+			Spec: v1alpha1.HardwareSpec{
+				BMCRef: &corev1.TypedLocalObjectReference{APIGroup: ptrTo("bmc.tinkerbell.org"), Kind: "Machine", Name: machine},
+				// DHCP data without dhcp.uefi: the v1alpha1 Hardware boots BIOS.
+				Interfaces: []v1alpha1.Interface{{DHCP: &v1alpha1.DHCP{MAC: "52:54:00:00:00:0" + name[len(name)-1:], Arch: "x86_64"}}},
+			},
 		}
 		hw := &v1alpha2.Hardware{}
 		if err := conversion.HardwareToV1Alpha2(v1, hw); err != nil {
@@ -155,7 +159,9 @@ func TestRemoveDeprecated(t *testing.T) {
 	m1, m2 := machine("m1"), machine("m2")
 	hw1, hw2 := hardware("hw1", m1.Name), hardware("hw2", m2.Name)
 	hw1.Annotations[conversion.AnnotationMachine] = ns + "/" + m1.Name
-	hw1.Spec.BMC = &v1alpha2.BMC{Connection: &bmcv2.Connection{Host: "10.0.0.10", CredentialsRef: bmcv2.SimpleReference{Name: "bmc", Namespace: ns}}}
+	// Rufio has not set the boot mode the v1alpha1 interfaces say.
+	hw1.Spec.Platform = &v1alpha2.Platform{Firmware: v1alpha2.FirmwareInterfaceUEFI}
+	hw1.Spec.BMC = &v1alpha2.HardwareBMC{Connection: bmcv2.Connection{Host: "10.0.0.10", CredentialsSecretRef: &bmcv2.CredentialsSecretReference{Name: "bmc"}}}
 	create(m1, m2, hw1, hw2)
 
 	// A bmc Task that has not finished.
@@ -221,7 +227,7 @@ func TestRemoveDeprecated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pending.Status.Metadata.Workflow.State = v1alpha2.StateSuccess
+	pending.Status.StartTime = ptrTo(metav1.Now())
 	if err := c.Status().Update(ctx, pending); err != nil {
 		t.Fatal(err)
 	}
@@ -234,10 +240,10 @@ func TestRemoveDeprecated(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(hw1), hw1); err != nil {
 		t.Fatal(err)
 	}
-	if want, pending := conversion.TranslatedBootModePending(hw1); !pending || want != v1alpha2.FirmwareModeBIOS {
+	if want, pending := conversion.TranslatedBootModePending(hw1); !pending || want != v1alpha2.FirmwareInterfaceBIOS {
 		t.Fatalf("hw1's boot mode: TranslatedBootModePending() = %s, %v; want BIOS, true", want, pending)
 	}
-	hw1.Spec.BMC.BootMode = v1alpha2.FirmwareModeBIOS
+	hw1.Spec.Platform = &v1alpha2.Platform{Firmware: v1alpha2.FirmwareInterfaceBIOS}
 	if err := c.Update(ctx, hw1); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +262,7 @@ func TestRemoveDeprecated(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(hw1), hw1); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := hw1.Annotations[conversion.AnnotationMachine]; ok || hw1.Spec.BMC == nil || hw1.Spec.BMC.Connection == nil || hw1.Spec.BMC.Connection.Host != "10.0.0.10" {
+	if _, ok := hw1.Annotations[conversion.AnnotationMachine]; ok || hw1.Spec.BMC == nil || hw1.Spec.BMC.Host != "10.0.0.10" {
 		t.Errorf("Hardware after the Machine CRD was removed: annotations %v, bmc %+v", hw1.Annotations, hw1.Spec.BMC)
 	}
 

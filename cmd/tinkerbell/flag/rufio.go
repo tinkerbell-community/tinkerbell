@@ -55,7 +55,7 @@ var RufioEnableInventoryCollection = Config{
 
 var RufioVerifyBMCTLS = Config{
 	Name:  "rufio-verify-bmc-tls",
-	Usage: "verify the TLS certificate of every BMC whose connection does not set insecureTLS; set insecureTLS: true on BMCs with self-signed certificates, or give their CA with --rufio-bmc-ca-file, before enabling",
+	Usage: "verify the TLS certificate of every BMC whose connection does not set tls.verificationDisabled or name a tls.caBundleConfigMapRef; set tls.verificationDisabled: true on BMCs with self-signed certificates, or give their CA with --rufio-bmc-ca-file, before enabling",
 }
 
 var RufioBMCCAFile = Config{

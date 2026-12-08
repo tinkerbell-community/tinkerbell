@@ -96,7 +96,8 @@ func newTestHardwareV1Alpha1(name, namespace, mac, ip string) *tinkv1alpha1.Hard
 			},
 		}
 		if ip != "" {
-			hw.Spec.Interfaces[0].DHCP.IP = &tinkv1alpha1.IP{Address: ip}
+			// v1alpha2 keeps an address only with its prefix.
+			hw.Spec.Interfaces[0].DHCP.IP = &tinkv1alpha1.IP{Address: ip, Netmask: "255.255.255.0"}
 		}
 	}
 	return hw

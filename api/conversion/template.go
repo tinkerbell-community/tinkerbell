@@ -146,7 +146,6 @@ func ConvertTemplate(data string, funcs template.FuncMap) (*TemplateConversion, 
 	}
 
 	// Second pass: rewrite each action for v1alpha2.
-	workerTask := map[string]int{}
 	workerKeys := make([]string, len(wf.Tasks))
 	for i, t := range wf.Tasks {
 		if placeholderRE.MatchString(t.Worker) {
@@ -159,14 +158,11 @@ func ConvertTemplate(data string, funcs template.FuncMap) (*TemplateConversion, 
 				return nil, notConvertible("task %q worker is not a single variable", t.Name)
 			}
 			workerKeys[i] = key
-			if _, dup := workerTask[key]; !dup {
-				workerTask[key] = i
-			}
 		}
 	}
 	rewritten := make([]string, len(actions))
 	for i, a := range actions {
-		s, err := rewriteAction(a, workerTask)
+		s, err := rewriteAction(a)
 		if err != nil {
 			return nil, err
 		}
@@ -184,6 +180,9 @@ func ConvertTemplate(data string, funcs template.FuncMap) (*TemplateConversion, 
 		return nil
 	}
 
+	if len(wf.Tasks) > 32 {
+		return nil, notConvertible("it has %d tasks; a v1alpha2 Workflow has at most 32", len(wf.Tasks))
+	}
 	out := &TemplateConversion{GlobalTimeout: wf.GlobalTimeout}
 	for i, t := range wf.Tasks {
 		if err := noPlaceholder("task name", t.Name); err != nil {
@@ -208,6 +207,9 @@ func ConvertTemplate(data string, funcs template.FuncMap) (*TemplateConversion, 
 			if err := noPlaceholder("action name", a.Name); err != nil {
 				return nil, err
 			}
+			if a.Name == "" {
+				return nil, notConvertible("task %q has an action without a name", t.Name)
+			}
 			act := v1alpha2.Action{Name: a.Name, Image: expand(a.Image)}
 			if len(a.Command) > 0 {
 				act.Command = expand(a.Command[0])
@@ -227,6 +229,9 @@ func ConvertTemplate(data string, funcs template.FuncMap) (*TemplateConversion, 
 			act.Namespaces = v1alpha2.Namespaces{Network: expand(a.Namespaces.Network), PID: expand(a.Namespaces.PID)}
 			if act.Namespaces.PID == "" {
 				act.Namespaces.PID = expand(a.Pid)
+			}
+			if slices.ContainsFunc(tt.Spec.Actions, func(o v1alpha2.Action) bool { return o.Name == a.Name }) {
+				return nil, notConvertible("task %q has several actions named %q; v1alpha2 action names are unique within a Task", t.Name, a.Name)
 			}
 			tt.Spec.Actions = append(tt.Spec.Actions, act)
 		}
@@ -250,11 +255,11 @@ func expandMap(in map[string]string, expand func(string) string) (map[string]str
 }
 
 // rewriteAction returns the v1alpha2 form of a template action.
-func rewriteAction(a *parse.ActionNode, workerTask map[string]int) (string, error) {
+func rewriteAction(a *parse.ActionNode) (string, error) {
 	if len(a.Pipe.Decl) > 0 {
 		return "", notConvertible("action %s declares variables", a)
 	}
-	if err := rewritePipe(a.Pipe, workerTask); err != nil {
+	if err := rewritePipe(a.Pipe); err != nil {
 		return "", err
 	}
 	return a.String(), nil
@@ -262,16 +267,16 @@ func rewriteAction(a *parse.ActionNode, workerTask map[string]int) (string, erro
 
 // rewritePipe rewrites every command of a pipeline, including the pipelines
 // nested in parentheses, such as {{ formatPartition (index .Hardware.Disks 0) 3 }}.
-func rewritePipe(p *parse.PipeNode, workerTask map[string]int) error {
+func rewritePipe(p *parse.PipeNode) error {
 	for _, cmd := range p.Cmds {
-		if err := rewriteCommand(cmd, workerTask); err != nil {
+		if err := rewriteCommand(cmd); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func rewriteCommand(cmd *parse.CommandNode, workerTask map[string]int) error {
+func rewriteCommand(cmd *parse.CommandNode) error {
 	if len(cmd.Args) == 0 {
 		return nil
 	}
@@ -290,7 +295,7 @@ func rewriteCommand(cmd *parse.CommandNode, workerTask map[string]int) error {
 		}
 	}
 	for i, arg := range cmd.Args {
-		repl, err := rewriteNode(arg, workerTask)
+		repl, err := rewriteNode(arg)
 		if err != nil {
 			return err
 		}
@@ -299,13 +304,13 @@ func rewriteCommand(cmd *parse.CommandNode, workerTask map[string]int) error {
 	return nil
 }
 
-func rewriteNode(n parse.Node, workerTask map[string]int) (parse.Node, error) {
+func rewriteNode(n parse.Node) (parse.Node, error) {
 	switch n := n.(type) {
 	case *parse.FieldNode:
-		return rewriteField(n.Ident, workerTask)
+		return rewriteField(n.Ident)
 	case *parse.VariableNode:
 		if len(n.Ident) > 1 && n.Ident[0] == "$" {
-			return rewriteField(n.Ident[1:], workerTask)
+			return rewriteField(n.Ident[1:])
 		}
 		if len(n.Ident) == 1 && n.Ident[0] == "$" {
 			return nil, notConvertible("it uses the whole template data ($)")
@@ -317,12 +322,12 @@ func rewriteNode(n parse.Node, workerTask map[string]int) (parse.Node, error) {
 		if len(n.Decl) > 0 {
 			return nil, notConvertible("it declares variables in %s", n)
 		}
-		if err := rewritePipe(n, workerTask); err != nil {
+		if err := rewritePipe(n); err != nil {
 			return nil, err
 		}
 		return n, nil
 	case *parse.ChainNode:
-		inner, err := rewriteNode(n.Node, workerTask)
+		inner, err := rewriteNode(n.Node)
 		if err != nil {
 			return nil, err
 		}
@@ -333,7 +338,7 @@ func rewriteNode(n parse.Node, workerTask map[string]int) (parse.Node, error) {
 }
 
 // rewriteField maps a v1alpha1 template data path to its v1alpha2 Task data path.
-func rewriteField(ident []string, workerTask map[string]int) (parse.Node, error) {
+func rewriteField(ident []string) (parse.Node, error) {
 	field := func(path ...string) parse.Node {
 		return &parse.FieldNode{NodeType: parse.NodeField, Ident: path}
 	}
@@ -349,9 +354,9 @@ func rewriteField(ident []string, workerTask map[string]int) (parse.Node, error)
 		// up with dig and the same zero value.
 		switch {
 		case slices.Equal(ident, []string{identHardwareV1, "UserData"}):
-			return digInstance("userdata", emptyString()), nil
+			return digInstance("userData", emptyString()), nil
 		case slices.Equal(ident, []string{identHardwareV1, "VendorData"}):
-			return digInstance("vendordata", emptyString()), nil
+			return digInstance("vendorData", emptyString()), nil
 		case slices.Equal(ident, []string{identHardwareV1, "Metadata", "Instance", "ID"}):
 			return digInstance("lookupID", emptyString()), nil
 		case slices.Equal(ident, []string{identHardwareV1, "Metadata", "Instance", "SSHKeys"}):
@@ -366,11 +371,11 @@ func rewriteField(ident []string, workerTask map[string]int) (parse.Node, error)
 		case len(rest) >= 1 && rest[0] == "metadata":
 			return field(ident...), nil
 		case slices.Equal(rest, []string{identSpec, "agentID"}):
-			return field(ident...), nil
+			return field(identHardware, identSpec, "agent", "id"), nil
 		case slices.Equal(rest, []string{identSpec, "userData"}):
-			return field(identHardware, identSpec, identInstance, "userdata"), nil
+			return field(identHardware, identSpec, identInstance, "userData"), nil
 		case slices.Equal(rest, []string{identSpec, "vendorData"}):
-			return field(identHardware, identSpec, identInstance, "vendordata"), nil
+			return field(identHardware, identSpec, identInstance, "vendorData"), nil
 		case slices.Equal(rest, []string{identSpec, "metadata", identInstance, "id"}):
 			return field(identHardware, identSpec, identInstance, "lookupID"), nil
 		case slices.Equal(rest, []string{identSpec, "metadata", identInstance, "ssh_keys"}):
@@ -381,16 +386,9 @@ func rewriteField(ident []string, workerTask map[string]int) (parse.Node, error)
 	if len(ident) > 1 {
 		return nil, notConvertible("it uses %s; hardwareMap values are strings", path)
 	}
-	// A hardwareMap key. If it is a task's worker, it is that task's Agent.
-	if i, ok := workerTask[ident[0]]; ok {
-		agents := &parse.FieldNode{NodeType: parse.NodeField, Ident: []string{"workflow", identSpec, "tasks"}}
-		idx := &parse.CommandNode{NodeType: parse.NodeCommand, Args: []parse.Node{
-			&parse.IdentifierNode{NodeType: parse.NodeIdentifier, Ident: "index"}, agents,
-			&parse.NumberNode{NodeType: parse.NodeNumber, IsInt: true, Int64: int64(i), Text: strconv.Itoa(i)},
-		}}
-		return &parse.ChainNode{NodeType: parse.NodeChain, Node: &parse.PipeNode{NodeType: parse.NodePipe, Cmds: []*parse.CommandNode{idx}}, Field: []string{"agentID"}}, nil
-	}
-	return field("workflow", identSpec, "globals", "templateMap", ident[0]), nil
+	// A hardwareMap key, whether or not it is a task's worker: in v1alpha2 it is a Workflow var. (A
+	// task's worker is the Agent of the Hardware it targets, so it is not read from the task.)
+	return field("workflow", identSpec, "vars", ident[0]), nil
 }
 
 // digInstance returns (dig "spec" "instance" key def .hardware): the v1alpha2

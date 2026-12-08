@@ -1174,11 +1174,12 @@ templ WorkflowDetailContent(wf WorkflowDetail, baseURL string) {
 	}
 }
 
-// WorkflowDisabledControl renders the current spec.disabled state of a Workflow.
-// Only an "Enable" action is offered, and the backend endpoint it posts to only
-// ever sets spec.disabled to false: a Workflow left enabled leaves State == ""
-// almost immediately on its own, so a "Disable" action would only ever win a
-// narrow race against the controller and isn't offered.
+// WorkflowDisabledControl renders whether a Workflow is disabled, which it is
+// while it has a tinkerbell.org/disabled annotation with a reason. Only an
+// "Enable" action is offered, and the backend endpoint it posts to only ever
+// removes the annotation: a Workflow left enabled starts almost immediately on
+// its own, so a "Disable" action would only ever win a narrow race against the
+// controller and isn't offered.
 //
 // If the user lacks update permission, the Enable button is rendered
 // non-actionable (aria-disabled + tooltip, not the native disabled attribute,
@@ -1602,7 +1603,7 @@ templ PolicyDetailContent(policy PolicyDetail, baseURL string) {
 
 	<!-- Workflow Auto-Creation Rules -->
 	for i, rule := range policy.Rules {
-		@SectionBox("Workflow Auto-Creation Rule " + strconv.Itoa(i+1)) {
+		@SectionBox(policyRuleTitle(i, rule)) {
 			<div class="space-y-4">
 				<div>
 					<h4 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">Matches any of</h4>

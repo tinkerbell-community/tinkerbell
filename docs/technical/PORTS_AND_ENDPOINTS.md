@@ -159,7 +159,7 @@ All metadata routes identify the requesting machine by its source IP address
 | `/2009-04-04/meta-data/operating-system/license_activation/state` | GET | ✅ | ✅ | License activation state. |
 | `/tootles/` | GET | ✅ | ✅ | Instance-endpoint mirror of EC2 metadata (enabled via `--tootles-instance-endpoint`). Supports paths like `/tootles/instanceID/<id>/2009-04-04/...` |
 | `/metadata` | GET | ✅ | ✅ | Legacy JSON endpoint returning Hardware storage/filesystem configuration. Used by the rootio action. |
-| `/nocloud/{meta-data,user-data,vendor-data,network-config}` | GET | ✅ | ✅ | cloud-init NoCloud datasource (`ds=nocloud;s=http://<tootles>/nocloud/`): the Hardware's `spec.instance` `metadata`, `userdata`, `vendordata` and `networkConfig`. Without `metadata`, meta-data holds the `instance-id`, `local-hostname` and `public-keys` the EC2 routes serve; when those have no `instance-id` it is the Hardware's name, and when they have no hostname it is the `ipam` hostname of the interface with the request's address, else of the first interface (MAC order) with one, else the Hardware's name if that is a valid hostname. Without `networkConfig`, network-config is built from the static addresses of `networkInterfaces` (see below); a Hardware with neither, or with `networkConfig: ""`, gets 404 for network-config. |
+| `/nocloud/{meta-data,user-data,vendor-data,network-config}` | GET | ✅ | ✅ | cloud-init NoCloud datasource (`ds=nocloud;s=http://<tootles>/nocloud/`): the Hardware's `spec.instance` `metaData`, `userData`, `vendorData` and `networkConfig`. Without `metadata`, meta-data holds the `instance-id`, `local-hostname` and `public-keys` the EC2 routes serve; when those have no `instance-id` it is the Hardware's name, and when they have no hostname it is the `ipam` hostname of the interface with the request's address, else of the first interface (MAC order) with one, else the Hardware's name if that is a valid hostname. Without `networkConfig`, network-config is built from the static addresses of `networkInterfaces` (see below); a Hardware with neither, or with `networkConfig: ""`, gets 404 for network-config. |
 | `/nocloud/<lookupID>/...` | GET | ✅ | ✅ | The NoCloud files of the Hardware whose `spec.instance.lookupID` is `<lookupID>`, whatever the source IP (enabled via `--tootles-instance-endpoint`). |
 
 The NoCloud network-config built from `networkInterfaces` is a network configuration version 2,
@@ -198,7 +198,7 @@ routes, a static route, nameservers and a search domain.
 
 EC2 data is shaped after v1alpha1 Hardware. Hardware created through v1alpha1 serves it exactly
 as before. Hardware created as v1alpha2 serves `instance-id` (`spec.instance.lookupID`),
-`public-keys` (`spec.instance.sshKeys`), `user-data` (`spec.instance.userdata`), and the
+`public-keys` (`spec.instance.sshKeys`), `user-data` (`spec.instance.userData`), and the
 hostname, `local-ipv4` and `public-ipv6` of the network interface with the requesting address;
 v1alpha2 has no equivalent of `public-ipv4`, `plan`, `facility`, `tags`, `iqn` or
 `operating-system`.

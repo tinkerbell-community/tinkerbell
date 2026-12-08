@@ -12,19 +12,15 @@ import (
 	"github.com/jacobweinstock/registrar"
 )
 
-// TLSVerification is whether Rufio verifies the TLS certificates BMCs present. bmclib skips
-// verification unless asked, so without it Rufio talks to any BMC that answers on the address.
+// TLSVerification is whether Rufio verifies the TLS certificates of BMCs whose connection does not
+// say (tls.verificationDisabled, or a CA bundle). bmclib skips verification unless asked, so without
+// it Rufio talks to any BMC that answers on the address.
 type TLSVerification struct {
-	// Enabled verifies the certificate of every BMC whose connection does not set insecureTLS.
+	// Enabled verifies the certificate of every BMC whose connection does not say.
 	Enabled bool
 	// RootCAs are the certificate authorities BMC certificates must chain to; nil means the
 	// system pool.
 	RootCAs *x509.CertPool
-}
-
-// verify reports whether the connection opts belongs to is verified.
-func (t TLSVerification) verify(opts *BMCOptions) bool {
-	return t.Enabled && (opts == nil || !opts.insecureTLS)
 }
 
 // unverifiedProtocols are the bmclib protocols TLS verification does not cover: IPMI has no TLS,
@@ -33,7 +29,7 @@ func (t TLSVerification) verify(opts *BMCOptions) bool {
 var unverifiedProtocols = map[string]bool{"ipmi": true, "AMT": true}
 
 // verifiedDrivers keeps, of drivers, those whose certificates verification covers, and those the
-// connection names in its preferredOrder: naming a provider is choosing it. amtPinned says the
+// connection names in its providerSelection: naming a provider is choosing it. amtPinned says the
 // connection pins the AMT certificate and reaches it over https, which authenticates the device,
 // so AMT is kept too (a pin over plain http authenticates nothing). Without this, a BMC
 // whose certificate fails verification would silently be reached over IPMI or AMT instead.
@@ -85,7 +81,7 @@ func LoadBMCRootCAs(file string) (*x509.CertPool, error) {
 }
 
 // tlsWarner says, once per BMC host and process, that a BMC's certificate is not verified
-// although its connection does not set insecureTLS.
+// although its connection does not say that is intended (tls.verificationDisabled: true).
 type tlsWarner struct {
 	seen sync.Map
 }
@@ -95,6 +91,6 @@ func (w *tlsWarner) warn(log logr.Logger, host string) {
 		return
 	}
 
-	log.Info("if this BMC is reached over TLS, its certificate is not verified although its connection does not set insecureTLS; "+
-		"start Rufio with --rufio-verify-bmc-tls to verify it, or set insecureTLS: true to say this is intended", "host", host)
+	log.Info("if this BMC is reached over TLS, its certificate is not verified although its connection does not say that is intended; "+
+		"start Rufio with --rufio-verify-bmc-tls to verify it, or set tls.verificationDisabled: true to say this is intended", "host", host)
 }

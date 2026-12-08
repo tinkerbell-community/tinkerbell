@@ -130,16 +130,6 @@ func dropConversionAnnotations(obj client.Object) {
 	obj.SetAnnotations(ann)
 }
 
-// readV1Workflow reads the Workflow key as a v1alpha1 client does.
-func readV1Workflow(t *testing.T, c client.Client, key types.NamespacedName) (*v1alpha1.Workflow, error) {
-	t.Helper()
-	wf := &v1alpha2.Workflow{}
-	if err := c.Get(context.Background(), key, wf); err != nil {
-		return nil, err
-	}
-	return v1Workflow(t, wf), nil
-}
-
 // readV1Hardware reads the Hardware key as a v1alpha1 client does.
 func readV1Hardware(t *testing.T, c client.Client, key types.NamespacedName) *v1alpha1.Hardware {
 	t.Helper()

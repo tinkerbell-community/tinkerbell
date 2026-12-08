@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
-	"strconv"
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"gopkg.in/yaml.v3"
@@ -131,8 +130,8 @@ type staticLink struct {
 //   - a route for each of the family's classlessStaticRoutes;
 //   - the nameservers and domainSearchList of both families as its nameservers.
 //
-// The ethernet is named eth<N>, N being the interface's index in MAC order. Its VLAN is that of
-// ipam.ipv4.vlanID or, when that is not set, ipam.ipv6.vlanID, the one Smee boots the interface on.
+// The ethernet is named eth<N>, N being the interface's index in MAC order. Its VLAN is ipam.vlanID, the
+// one Smee boots the interface on.
 // With a VLAN, the addresses, routes and nameservers go to a VLAN named eth<N>.<VLAN ID> on the
 // ethernet. netplan resolves the VLAN's link through the ethernet's name, whatever the kernel
 // calls the interface. Talos uses the link name as is, so the VLAN's parent exists there when
@@ -212,7 +211,7 @@ func newStaticLink(name, mac string, ipam *v1alpha2.IPAM) (*staticLink, error) {
 		dns          []quoted
 		search       []quoted
 	)
-	for family, cfg := range []*v1alpha2.IP{ipam.IPv4, ipam.IPv6} {
+	for family, cfg := range []*v1alpha2.IPConfig{ipam.IPv4, ipam.IPv6} {
 		if cfg == nil || cfg.Address == "" {
 			continue
 		}
@@ -221,9 +220,9 @@ func newStaticLink(name, mac string, ipam *v1alpha2.IPAM) (*staticLink, error) {
 		if err != nil {
 			return nil, fmt.Errorf("ipam.%s.address: %w", field, err)
 		}
-		bits, err := strconv.Atoi(cfg.Prefix)
-		if err != nil || bits < 0 || bits > addr.BitLen() {
-			return nil, fmt.Errorf("ipam.%s.prefix %q is not a prefix length for %s", field, cfg.Prefix, addr)
+		bits := int(cfg.Prefix)
+		if bits < 1 || bits > addr.BitLen() {
+			return nil, fmt.Errorf("ipam.%s.prefix %d is not a prefix length for %s", field, cfg.Prefix, addr)
 		}
 		link.addresses = append(link.addresses, addr)
 		link.device.Addresses = append(link.device.Addresses, quoted(netip.PrefixFrom(addr, bits).String()))
@@ -276,24 +275,16 @@ func newStaticLink(name, mac string, ipam *v1alpha2.IPAM) (*staticLink, error) {
 	return link, nil
 }
 
-// interfaceVLAN returns the VLAN of an interface: that of ipam.ipv4.vlanID or, when it is not set,
-// of ipam.ipv6.vlanID, as Smee uses it. It returns 0 for none: no vlanID, or VLAN 0, which is
-// untagged.
+// interfaceVLAN returns the VLAN of an interface, ipam.vlanID, the one Smee boots it on. It returns
+// 0 for none: no vlanID, or VLAN 0, which is untagged.
 func interfaceVLAN(ipam *v1alpha2.IPAM) (int, error) {
-	field, value := "", ""
-	for family, cfg := range []*v1alpha2.IP{ipam.IPv4, ipam.IPv6} {
-		if cfg != nil && cfg.VLANID != nil && *cfg.VLANID != "" {
-			field, value = [2]string{"ipv4", "ipv6"}[family], *cfg.VLANID
-			break
-		}
-	}
-	if value == "" {
+	if ipam.VLANID == nil {
 		return 0, nil
 	}
-	id, err := strconv.Atoi(value)
+	id := int(*ipam.VLANID)
 	// 4095 is reserved; Linux refuses it.
-	if err != nil || id < 0 || id > 4094 {
-		return 0, fmt.Errorf("ipam.%s.vlanID %q is not a VLAN ID the interface can be on", field, value)
+	if id < 0 || id > 4094 {
+		return 0, fmt.Errorf("ipam.vlanID %d is not a VLAN ID the interface can be on", id)
 	}
 	return id, nil
 }

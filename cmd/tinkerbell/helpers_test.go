@@ -85,3 +85,23 @@ func TestMetadataEndpoint(t *testing.T) {
 		})
 	}
 }
+
+// Outside a pod (the embedded image in Docker, or a run from a workstation) there is no pod namespace, and
+// the migration still needs a namespace for its backups.
+func TestMigrationBackupNamespace(t *testing.T) {
+	tests := map[string]struct {
+		flagValue, podNS, want string
+	}{
+		"in a pod":           {podNS: "tinkerbell-system", want: "tinkerbell-system"},
+		"flag wins in a pod": {flagValue: "backups", podNS: "tinkerbell-system", want: "backups"},
+		"outside a pod":      {want: "default"},
+		"flag outside a pod": {flagValue: "backups", want: "backups"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := migrationBackupNamespace(tt.flagValue, tt.podNS); got != tt.want {
+				t.Errorf("migrationBackupNamespace(%q, %q) = %q, want %q", tt.flagValue, tt.podNS, got, tt.want)
+			}
+		})
+	}
+}

@@ -1,6 +1,6 @@
 # v1alpha2 Templating
 
-When a Workflow is created, Tinkerbell renders the Hardware, Workflow, and Tasks involved. Each of these objects can be templated, and each has access to a fixed set of data sources. This document describes the available data sources, how to refer to them, the order in which objects are rendered, and the constraints on their usage.
+When a Workflow Task is rendered, Tinkerbell renders the Hardware, Workflow, and Task involved. A Task is rendered when the Workflow is created, or, with `renderPolicy: OnCheckIn`, when the Task's Agent checks in (see [Rendering order](#rendering-order)). Each of these objects can be templated, and each has access to a fixed set of data sources. This document describes the available data sources, how to refer to them, the order in which objects are rendered, and the constraints on their usage.
 
 ## Background
 
@@ -45,7 +45,7 @@ flowchart TD
 ### Reference scope
 
 - **`.references` is object-local, always.** `Hardware`, `Task`, and `Workflow` can each only read their *own* `spec.references`. No object can read another object's references.
-- **Cross-object data flows only through rendered spec fields.** For a Task to use Workflow reference data, the `Workflow` renders its own reference into one of its spec fields (for example `globals.env` or `templateMap`), and the Task reads that already-rendered field via `.workflow.spec.*`.
+- **Cross-object data flows only through rendered spec fields.** For a Task to use Workflow reference data, the `Workflow` renders its own reference into one of its spec fields (for example `env` or `vars`), and the Task reads that already-rendered field via `.workflow.spec.*`.
 
 For example, a Workflow renders its own reference into a spec field:
 
@@ -55,13 +55,11 @@ spec:
   references:
     mysecret:
       name: "secret01"
-      namespace: "tinkerbell"
       resource: "secrets"
       version: "v1"
-  globals:
-    env:
-      # A Workflow may template its OWN reference into a spec field.
-      SECRET_DATA: "{{ .references.mysecret.data | b64dec }}"
+  vars:
+    # A Workflow may template its OWN reference into a spec field.
+    secretData: "{{ .references.mysecret.data | b64dec }}"
 ```
 
 The Task then reads the already-rendered value from the Workflow's spec — never from `.workflow.references`:
@@ -75,14 +73,14 @@ spec:
       command: "/bin/sh"
       args:
         - "-c"
-        - "echo {{ .workflow.spec.globals.env.SECRET_DATA }} > /tmp/data.txt"
+        - "echo {{ .workflow.spec.vars.secretData }} > /tmp/data.txt"
 ```
 
 ## How template data is addressed
 
 At render time each object is evaluated against its JSON representation, so every path segment is a **key lookup using the JSON field name**, not the Go struct field name:
 
-- Paths use the lowercase/camelCase JSON names, e.g. `.hardware.spec.arch`, not `.Hardware.Spec.Arch`.
+- Paths use the lowercase/camelCase JSON names, e.g. `.hardware.spec.platform.arch`, not `.Hardware.Spec.Platform.Arch`.
 - Lookups are **case-sensitive**. `.task.spec.env.one` matches the key `one`; it will not match `One` or `ONE`.
 - Dot access only works for keys that are valid template identifiers (letters, digits, `_`, not starting with a digit). For any other key — MAC addresses, keys containing `.` or `-`, etc. — use the `index` function:
 
@@ -133,7 +131,7 @@ A `Workflow` orchestrates one or more `Tasks` and binds them to `Hardware`. The 
 | --- | --- |
 | `.workflow` | The Workflow object itself (self-reference). |
 | `.references` | User-defined references declared on the Workflow. |
-| `.hardware` | The `Hardware` object bound to a task via `spec.tasks[].hardware.hardwareRef`. |
+| `.hardware` | The `Hardware` object bound to a task via `spec.tasks[].target.hardwareRef`. |
 
 ### `.workflow`
 
@@ -141,7 +139,7 @@ A `Workflow` orchestrates one or more `Tasks` and binds them to `Hardware`. The 
 
 ```gotemplate
 # Reference another field in this same Workflow object
-{{ .workflow.spec.globals.templateMap.globalKey }}
+{{ .workflow.spec.vars.globalKey }}
 ```
 
 ### `.references`
@@ -154,12 +152,10 @@ References work the same way they do in v1alpha1. Entries name external objects 
 
 ### `.hardware`
 
-When a task sets `spec.tasks[].hardware.hardwareRef`, `.hardware` provides access to that entire `Hardware` object. The `Hardware` object is rendered before the `Workflow` (see [Rendering order](#rendering-order)), so its values are already fully rendered.
-
-The Workflow is rendered for each of its tasks, with that task's Hardware. For a task without a `hardwareRef` (for example one run by an administrative Agent), it is rendered with the Hardware of the first task that has one, so every task sees the same rendering. A Workflow can only use Hardware in its own namespace.
+When a task sets `spec.tasks[].target.hardwareRef`, `.hardware` provides access to that entire `Hardware` object. The `Hardware` object is rendered before the `Workflow` (see [Rendering order](#rendering-order)), so its values are already fully rendered.
 
 ```gotemplate
-{{ .hardware.spec.arch }}
+{{ .hardware.spec.platform.arch }}
 ```
 
 ## Task templating
@@ -172,21 +168,21 @@ A `Task` is a reusable definition of `Actions`. When a `Workflow` runs a `Task`,
 | `.references` | User-defined references declared on the Task (`spec.references`). |
 | `.task` | The Task object itself (self-reference). |
 | `.workflow` | The Workflow object that is running this Task. |
-| `.metadata_url` | The base URL of the Tootles metadata service, when the Tink controller knows it. |
+| `.metadata_url` | Fork: the base URL of the Tootles metadata service, when the Tink controller knows it. See [FORK_EXTENSIONS.md](FORK_EXTENSIONS.md). |
 
 ### `.hardware`
 
-If the `Workflow` that uses the `Task` sets `spec.tasks[].hardware.hardwareRef`, then `.hardware` provides access to that entire `Hardware` object.
+If the `Workflow` runs the `Task` on a Hardware (`spec.tasks[].target.hardwareRef`), then `.hardware` provides access to that entire `Hardware` object. A Task that runs on a Workflow-scoped Agent (`spec.tasks[].target.agentID`) has no `.hardware`.
 
 - The referenced `Hardware` object is rendered first (see [Rendering order](#rendering-order)) — any templating in the `Hardware` object is resolved **before** the `Task` is rendered. As a result, `.hardware` values seen by the Task are already fully rendered.
 - **Caveat:** references are object-local. The `Hardware` object's own references (`.hardware.spec.references`) are **not** available to the Task. A Task can only read its own `spec.references` (see [Reference scope](#reference-scope)).
 
 ```gotemplate
 # Access hardware attributes
-{{ .hardware.spec.arch }}
+{{ .hardware.spec.platform.arch }}
 
 # Conditional on a hardware attribute
-{{ eq .hardware.spec.arch "amd64" }}
+{{ eq .hardware.spec.platform.arch "x86_64" }}
 
 # Access a map-keyed network interface field
 {{ (index .hardware.spec.networkInterfaces "52:54:00:41:05:c6").ipam.ipv4.gateway }}
@@ -194,14 +190,13 @@ If the `Workflow` that uses the `Task` sets `spec.tasks[].hardware.hardwareRef`,
 
 ### `.references`
 
-References work the same way they do in v1alpha1. Each entry under `spec.references` names an external object to fetch; the fetched object is then available under `.references.<name>`.
+References work much as they do in v1alpha1, except that a reference always resolves in the namespace of the object that declares it. Each entry under `spec.references` names an external object to fetch; the fetched object is then available under `.references.<name>`.
 
 ```yaml
 spec:
   references:
     clusterConfig:
       name: "cluster-settings"
-      namespace: "tinkerbell"
       resource: "configmaps"
       version: "v1"
 ```
@@ -211,7 +206,7 @@ spec:
 {{ .references.clusterConfig.data.registryURL }}
 ```
 
-Each reference is identified by `name`, `namespace`, `resource` (the lowercase, pluralized kind), and `version` (and optionally `group`). Access and rendering of a reference require the appropriate policies to be in place.
+Each reference is identified by `name`, `resource` (the lowercase, pluralized kind), and `version` (and optionally `group`). There is no `namespace` field. Access and rendering of a reference require the appropriate policies to be in place.
 
 ### `.task`
 
@@ -232,30 +227,72 @@ spec:
 
 ### `.workflow`
 
-`.workflow` gives the `Task` access to fields on the `Workflow` that references it (the taskRef field in the Workflow Spec), at render time. This is how per-run values (globals, template maps, per-task extras) can be referenced by a Task.
+`.workflow` gives the `Task` access to fields on the `Workflow` that references it (the taskRef field in the Workflow Spec), at render time. This is how per-run values (the Workflow's `env`, `vars`, and `volumes`, and those of its Workflow Tasks) can be referenced by a Task.
 
 Any value in the Workflow's spec can be accessed via `.workflow.spec`. The Workflow's `references` are **not** accessible to the Task; to pass reference-derived data, the Workflow must render its own reference into a spec field that the Task then reads (see [Reference scope](#reference-scope)).
 
 ```gotemplate
-# Read a value from the Workflow's global templateMap, defaulting to "1"
-{{ default "1" .workflow.spec.globals.templateMap.globalKey }}
+# Read a value from the Workflow's vars, defaulting to "1"
+{{ default "1" .workflow.spec.vars.globalKey }}
 ```
 
 Because `.workflow` values are user-supplied and may be absent, prefer null-safe lookups for deep paths (see [Safe lookups and defaults](#safe-lookups-and-defaults)).
 
 The `Workflow` is rendered before the `Task` (see [Rendering order](#rendering-order)), so the `.workflow` values a Task sees are already fully rendered.
 
+#### Task `vars` overlay the Workflow's `vars`
+
+Fork: a Workflow runs each of its Tasks as a Workflow Task (`spec.tasks[]`), which can set its own `vars`, `env` and `volumes`. While Task *i* of a Workflow renders, `.workflow.spec.vars` is the Workflow's `vars` overlaid by the `vars` of Workflow Task *i*: a key that the Workflow Task sets wins, and the others come from the Workflow. This is the same rule as for `env`, and it is how a Task template reads the values that its Workflow Task gives it. Only `vars` are overlaid; `.workflow.spec.tasks[*].vars` keeps each Workflow Task's own values, and no other Workflow Task's overlay is visible.
+
+```yaml
+# Workflow
+spec:
+  vars:
+    channel: stable
+    disk: /dev/sda
+  tasks:
+    - name: install
+      taskRef:
+        name: install
+      target:
+        hardwareRef:
+          name: node-01
+      vars:
+        disk: /dev/nvme0n1
+```
+
+```gotemplate
+# In Task "install": prints "stable /dev/nvme0n1"
+{{ .workflow.spec.vars.channel }} {{ .workflow.spec.vars.disk }}
+```
+
+#### Paths that changed
+
+A Task or Workflow written for the fork's earlier `v1alpha2` shape names paths that moved with upstream's types. The migration rewrites stored Task, Workflow and Policy text; text you apply again has to use the new paths:
+
+| Earlier | Now |
+| --- | --- |
+| `.workflow.spec.globals.templateMap.x` | `.workflow.spec.vars.x` |
+| `.workflow.spec.globals.env.x`, `.workflow.spec.globals.volumes` | `.workflow.spec.env.x`, `.workflow.spec.volumes` |
+| `.workflow.spec.tasks[n].extra.x` | `.workflow.spec.tasks[n].x` |
+| `.hardware.spec.arch` | `.hardware.spec.platform.arch` |
+| `.hardware.spec.agentID` | `.hardware.spec.agent.id` |
+| `.hardware.spec.bmc.bootMode` | `.hardware.spec.platform.firmware` |
+| `.hardware.spec.bmc.connection.x` | `.hardware.spec.bmc.x` |
+| `.hardware.spec.instance.userdata`, `vendordata`, `metadata` | `.hardware.spec.instance.userData`, `vendorData`, `metaData` |
+| `.hardware.spec.instance.vars.x`, `.hardware.spec.instance.osie.x` | `.hardware.spec.vars.x`, `.hardware.spec.osie.x` |
+| `...ipam.ipv4.hostname`, `...ipam.ipv4.vlanID` | `...ipam.hostname`, `...ipam.vlanID` |
+| `...netboot.rpi.serialNum` | `...netboot.rpi.serialNumber` |
+
+See [MIGRATION.md](MIGRATION.md#fields-that-moved).
+
 ### `.metadata_url`
 
-`.metadata_url` is the base URL of the Tootles metadata service (`--tink-controller-metadata-url`, or derived from the public IP and the HTTP port when Tootles is enabled). It is absent, and using it is an error, when the controller does not know it.
+Fork: this datum is not in upstream. `.metadata_url` is the base URL of the Tootles metadata service (`--tink-controller-metadata-url`, or derived from the public IP and the HTTP port when Tootles is enabled). It is absent, and using it is an error, when the controller does not know it.
 
 ```gotemplate
 {{ .metadata_url }}/2009-04-04/user-data
 ```
-
-### What a rendered Task runs
-
-A rendered Task's environment is the Task's `env`, overridden by the Workflow's `globals.env`, overridden by the task's `extra.env`; its volumes are the Task's, then the globals', then the extra's. Each Action's own `env` and `volumes` apply on top when the Action is served. A task without an `agentID` runs on its Hardware's Agent (`spec.agentID`). A Task translated from a v1alpha1 Template keeps the template task's name.
 
 ### The `if` conditional on Actions
 
@@ -268,14 +305,12 @@ Each Action has an optional `if` field that determines whether the Action runs. 
 
 ```yaml
 actions:
-  - name: "only on amd64"
-    if: '{{ eq .hardware.spec.arch "amd64" }}'
+  - name: "only on x86_64"
+    if: '{{ eq .hardware.spec.platform.arch "x86_64" }}'
     image: "alpine"
 ```
 
 Templating runs before the value is interpreted, so it is the **template output** — not the raw field — that must resolve to `true`/`false`/`""`.
-
-Actions that do not run are left out of the rendered Task. A task whose Actions are all left out is complete as soon as it is rendered, and a Workflow whose tasks all are succeeds without running anything.
 
 ## Rendering order
 
@@ -284,6 +319,8 @@ Objects are rendered in a fixed order so that any object referencing an earlier 
 1. **`Hardware`** is rendered first. Its `.hardware` (self) and `.references` are resolved at this point.
 2. **`Workflow`** is rendered next. It can reference `.workflow` (self), `.references`, and the already-rendered `.hardware`.
 3. **`Task`** is rendered last. It can reference `.task` (self), `.references`, the already-rendered `.hardware`, and the already-rendered `.workflow`.
+
+This order applies each time a Task is rendered. A Task with `renderPolicy: OnCreate`, the default, is rendered when the Workflow is created. A Task with `renderPolicy: OnCheckIn` is rendered when its Agent checks in, so the `Hardware` and `Workflow` it reads, including their references, are rendered again at that point and reflect their values then.
 
 Two consequences of this ordering:
 
@@ -297,19 +334,19 @@ Two Sprig helpers are commonly used to supply fallbacks; they differ in how they
 - **`default`** substitutes its default whenever the value is empty/falsy (`nil`, `""`, `0`, `false`), but it only guards the **final** value. Traversing a dot path through a missing intermediate key raises a template error.
 
   ```gotemplate
-  {{ default "1" .workflow.spec.globals.templateMap.globalKey }}
+  {{ default "1" .workflow.spec.vars.globalKey }}
   ```
 
 - **`dig`** walks each key safely and returns its default if **any** key along the path is missing — but it only defaults on *absent* keys, not on present-but-empty values.
 
   ```gotemplate
-  {{ dig "spec" "globals" "templateMap" "envTwo" "2" .workflow }}
+  {{ dig "spec" "vars" "envTwo" "2" .workflow }}
   ```
 
 To get both null-safe traversal **and** empty-value fallback, give `dig` an empty default and wrap it in `default`:
 
 ```gotemplate
-{{ default "2" (dig "spec" "globals" "templateMap" "envTwo" "" .workflow) }}
+{{ default "2" (dig "spec" "vars" "envTwo" "" .workflow) }}
 ```
 
 ## Constraints: value templating only
@@ -324,7 +361,7 @@ To express a conditional, keep the branching **inside** a single field's value r
 ```yaml
 # Works: the conditional resolves to a string value within one field.
 env:
-  IMAGE: '{{ if regexMatch "a(arch|rm)" (lower .hardware.spec.arch) }}alpine:latest{{ else }}quay.io/tinkerbell/actions/kexec:latest{{ end }}'
+  IMAGE: '{{ if regexMatch "a(arch|rm)" (lower .hardware.spec.platform.arch) }}alpine:latest{{ else }}quay.io/tinkerbell/actions/kexec:latest{{ end }}'
 ```
 
 ```yaml

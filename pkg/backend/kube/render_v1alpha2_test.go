@@ -10,7 +10,6 @@ import (
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
-	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/inventory"
 	"github.com/tinkerbell/tinkerbell/pkg/template/render"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -28,19 +27,20 @@ func TestRenderHardwareV1Alpha2(t *testing.T) {
 			Annotations: map[string]string{"kubectl.kubernetes.io/last-applied-configuration": tmpl},
 		},
 		Spec: v1alpha2.HardwareSpec{
-			AgentID:    tmpl,
+			Agent:      &v1alpha2.Agent{ID: tmpl},
 			References: map[string]v1alpha2.Reference{"net": {Name: tmpl}},
 			NetworkInterfaces: v1alpha2.NetworkInterfaces{testMAC: {IPAM: &v1alpha2.IPAM{
-				IPv4: &v1alpha2.IP{Address: tmpl, Gateway: "{{ .references.net.gateway }}", Hostname: ptr("{{ .hardware.metadata.name }}")},
-				IPv6: &v1alpha2.IP{Address: tmpl},
+				Hostname: ptr("{{ .hardware.metadata.name }}"),
+				IPv4:     &v1alpha2.IPConfig{Address: tmpl, Gateway: "{{ .references.net.gateway }}"},
+				IPv6:     &v1alpha2.IPConfig{Address: tmpl},
 			}}},
 			Instance: &v1alpha2.Instance{
 				LookupID: tmpl,
-				Metadata: ptr("{{ .hardware.metadata.name }}." + tmpl),
-				Userdata: ptr(`fqdn: {{ .hardware.spec.instance.metadata }} {{ (index .hardware.spec.networkInterfaces "` + testMAC + `").ipam.ipv4.gateway }}`),
+				MetaData: ptr("{{ .hardware.metadata.name }}." + tmpl),
+				UserData: ptr(`fqdn: {{ .hardware.spec.instance.metaData }} {{ (index .hardware.spec.networkInterfaces "` + testMAC + `").ipam.ipv4.gateway }}`),
 			},
 		},
-		Status: v1alpha2.HardwareStatus{Attributes: &inventory.HardwareAttributes{InBand: &inventory.Attributes{CollectionMethod: tmpl}}},
+		Status: v1alpha2.HardwareStatus{Attributes: &v1alpha2.HardwareAttributes{InBand: &v1alpha2.Attributes{CollectionMethod: tmpl}}},
 	}
 	orig := hw.DeepCopy()
 	refs := map[string]any{"net": map[string]any{"domain": "example.org", "gateway": "10.0.0.1"}}
@@ -54,9 +54,9 @@ func TestRenderHardwareV1Alpha2(t *testing.T) {
 	}
 	want := orig.DeepCopy()
 	want.Spec.NetworkInterfaces[testMAC].IPAM.IPv4.Gateway = "10.0.0.1"
-	want.Spec.NetworkInterfaces[testMAC].IPAM.IPv4.Hostname = ptr("machine1")
-	want.Spec.Instance.Metadata = ptr("machine1.example.org")
-	want.Spec.Instance.Userdata = ptr("fqdn: machine1.example.org 10.0.0.1")
+	want.Spec.NetworkInterfaces[testMAC].IPAM.Hostname = ptr("machine1")
+	want.Spec.Instance.MetaData = ptr("machine1.example.org")
+	want.Spec.Instance.UserData = ptr("fqdn: machine1.example.org 10.0.0.1")
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("rendered (-want +got):\n%s", diff)
 	}
@@ -67,7 +67,7 @@ func TestRenderHardwareV1Alpha2(t *testing.T) {
 
 func TestRenderHardwareV1Alpha2NothingToRender(t *testing.T) {
 	hw := &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{
-		Instance:   &v1alpha2.Instance{Userdata: ptr("#cloud-config")},
+		Instance:   &v1alpha2.Instance{UserData: ptr("#cloud-config")},
 		References: map[string]v1alpha2.Reference{"net": {Name: "net1"}},
 	}}
 	got, asV1Alpha1, err := renderHardwareV1Alpha2(hw, nil)
@@ -77,25 +77,25 @@ func TestRenderHardwareV1Alpha2NothingToRender(t *testing.T) {
 }
 
 func TestRenderHardwareV1Alpha2Error(t *testing.T) {
-	hw := &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{Instance: &v1alpha2.Instance{Userdata: ptr("{{ .references.missing.x }}")}}}
+	hw := &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{Instance: &v1alpha2.Instance{UserData: ptr("{{ .references.missing.x }}")}}}
 	_, _, err := renderHardwareV1Alpha2(hw, map[string]any{})
 	var fe *render.FieldError
-	if !errors.As(err, &fe) || fe.Path != "spec.instance.userdata" {
-		t.Fatalf("err = %v, want *render.FieldError at spec.instance.userdata", err)
+	if !errors.As(err, &fe) || fe.Path != "spec.instance.userData" {
+		t.Fatalf("err = %v, want *render.FieldError at spec.instance.userData", err)
 	}
 }
 
 func TestRenderHardwareV1Alpha2SkipAnnotation(t *testing.T) {
 	const jinja = "## template: jinja\n#cloud-config\nhostname: {{ ds.meta_data.hostname }}\n"
 	hw := &v1alpha2.Hardware{
-		ObjectMeta: metav1.ObjectMeta{Name: "machine1", Annotations: map[string]string{templateSkipAnnotation: `["spec.instance.userdata"]`}},
-		Spec:       v1alpha2.HardwareSpec{Instance: &v1alpha2.Instance{Userdata: ptr(jinja), Vendordata: ptr("{{ .hardware.metadata.name }}")}},
+		ObjectMeta: metav1.ObjectMeta{Name: "machine1", Annotations: map[string]string{templateSkipAnnotation: `["spec.instance.userData"]`}},
+		Spec:       v1alpha2.HardwareSpec{Instance: &v1alpha2.Instance{UserData: ptr(jinja), VendorData: ptr("{{ .hardware.metadata.name }}")}},
 	}
 	got, _, err := renderHardwareV1Alpha2(hw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *got.Spec.Instance.Userdata != jinja || *got.Spec.Instance.Vendordata != "machine1" {
+	if *got.Spec.Instance.UserData != jinja || *got.Spec.Instance.VendorData != "machine1" {
 		t.Fatalf("instance = %+v, want userdata skipped and vendordata rendered", got.Spec.Instance)
 	}
 	hw.Annotations[templateSkipAnnotation] = `["spec.userData"]`
@@ -112,15 +112,15 @@ func TestRenderHardwareV1Alpha2OnlySkippedFields(t *testing.T) {
 	hw := &v1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Name: "{{ invalid }}"},
 		Spec: v1alpha2.HardwareSpec{
-			AgentID:    "{{ invalid }}",
+			Agent:      &v1alpha2.Agent{ID: "{{ invalid }}"},
 			References: map[string]v1alpha2.Reference{"net.name": {Name: "{{ invalid }}"}},
 			Instance:   &v1alpha2.Instance{LookupID: "{{ invalid }}"},
 			NetworkInterfaces: v1alpha2.NetworkInterfaces{testMAC: {IPAM: &v1alpha2.IPAM{
-				IPv4: &v1alpha2.IP{Address: "{{ invalid }}"},
-				IPv6: &v1alpha2.IP{Address: "{{ invalid }}"},
+				IPv4: &v1alpha2.IPConfig{Address: "{{ invalid }}"},
+				IPv6: &v1alpha2.IPConfig{Address: "{{ invalid }}"},
 			}}},
 		},
-		Status: v1alpha2.HardwareStatus{Conditions: nil, Attributes: &inventory.HardwareAttributes{InBand: &inventory.Attributes{CollectionMethod: "{{ invalid }}"}}},
+		Status: v1alpha2.HardwareStatus{Conditions: nil, Attributes: &v1alpha2.HardwareAttributes{InBand: &v1alpha2.Attributes{CollectionMethod: "{{ invalid }}"}}},
 	}
 	if got, _, err := renderHardwareV1Alpha2(hw, nil); err != nil || got != hw {
 		t.Fatalf("render = %v, %v; want unchanged hardware", got, err)
@@ -151,8 +151,8 @@ func TestRenderHardwareV1Alpha2ProtectedMutation(t *testing.T) {
 					Instance:   &v1alpha2.Instance{LookupID: "machine1"},
 					References: map[string]v1alpha2.Reference{"net": {Name: "network"}},
 					NetworkInterfaces: v1alpha2.NetworkInterfaces{testMAC: {IPAM: &v1alpha2.IPAM{
-						IPv4: &v1alpha2.IP{Address: "10.0.0.1"},
-						IPv6: &v1alpha2.IP{Address: "2001:db8::1"},
+						IPv4: &v1alpha2.IPConfig{Address: "10.0.0.1"},
+						IPv6: &v1alpha2.IPConfig{Address: "2001:db8::1"},
 					}}},
 					// Outside the objects the templates change, so that they do not read themselves.
 					StorageDevices: []v1alpha2.StorageDevice{{Name: test.template}},
@@ -175,12 +175,12 @@ func TestValidateProtectedHardwareV1Alpha2(t *testing.T) {
 		TypeMeta:   metav1.TypeMeta{APIVersion: "tinkerbell.org/v1alpha2", Kind: "Hardware"},
 		ObjectMeta: metav1.ObjectMeta{Name: "machine1"},
 		Spec: v1alpha2.HardwareSpec{
-			AgentID:    "agent1",
-			Instance:   &v1alpha2.Instance{LookupID: "lookup1", Userdata: ptr("literal")},
+			Agent:      &v1alpha2.Agent{ID: "agent1"},
+			Instance:   &v1alpha2.Instance{LookupID: "lookup1", UserData: ptr("literal")},
 			References: map[string]v1alpha2.Reference{"net": {Name: "network"}},
 			NetworkInterfaces: v1alpha2.NetworkInterfaces{testMAC: {IPAM: &v1alpha2.IPAM{
-				IPv4: &v1alpha2.IP{Address: "10.0.0.1"},
-				IPv6: &v1alpha2.IP{Address: "2001:db8::1"},
+				IPv4: &v1alpha2.IPConfig{Address: "10.0.0.1"},
+				IPv6: &v1alpha2.IPConfig{Address: "2001:db8::1"},
 			}}},
 		},
 	}
@@ -195,14 +195,14 @@ func TestValidateProtectedHardwareV1Alpha2(t *testing.T) {
 		remove bool
 		want   string
 	}{
-		{name: "agentID changed", path: []string{"spec", "agentID"}, value: "other", want: "spec.agentID"},
+		{name: "agent ID changed", path: []string{"spec", "agent", "id"}, value: "other", want: "spec.agent.id"},
 		{name: "lookupID removed", path: []string{"spec", "instance", "lookupID"}, remove: true, want: "spec.instance.lookupID"},
 		{name: "instance replaced", path: []string{"spec", "instance"}, value: "other", want: "spec.instance.lookupID"},
 		{name: "interfaces removed", path: []string{"spec", "networkInterfaces"}, remove: true, want: `spec.networkInterfaces["` + testMAC + `"]`},
 		{name: "interfaces replaced", path: []string{"spec", "networkInterfaces"}, value: "other", want: "spec.networkInterfaces"},
 		{name: "IPAM replaced", path: []string{"spec", "networkInterfaces", testMAC, "ipam"}, value: "other", want: `spec.networkInterfaces["` + testMAC + `"].ipam.ipv4.address`},
 		{name: "interface emptied", path: []string{"spec", "networkInterfaces", testMAC}, value: map[string]any{}, want: `spec.networkInterfaces["` + testMAC + `"].ipam.ipv4.address`},
-		{name: "unprotected field", path: []string{"spec", "instance", "userdata"}, value: "rendered"},
+		{name: "unprotected field", path: []string{"spec", "instance", "userData"}, value: "rendered"},
 		{name: "unprotected interface field", path: []string{"spec", "networkInterfaces", testMAC, "ipam", "ipv4", "gateway"}, value: "rendered"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -227,9 +227,9 @@ func TestValidateProtectedHardwareV1Alpha2(t *testing.T) {
 
 func TestRenderHardwareV1Alpha2UnprotectedInterfaceField(t *testing.T) {
 	hw := &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{
-		Instance: &v1alpha2.Instance{Userdata: ptr(`{{ $_ := set (index .hardware.spec.networkInterfaces "` + testMAC + `").ipam.ipv4 "gateway" "10.0.0.254" }}`)},
+		Instance: &v1alpha2.Instance{UserData: ptr(`{{ $_ := set (index .hardware.spec.networkInterfaces "` + testMAC + `").ipam.ipv4 "gateway" "10.0.0.254" }}`)},
 		NetworkInterfaces: v1alpha2.NetworkInterfaces{testMAC: {IPAM: &v1alpha2.IPAM{
-			IPv4: &v1alpha2.IP{Address: "10.0.0.1"},
+			IPv4: &v1alpha2.IPConfig{Address: "10.0.0.1"},
 		}}},
 	}}
 	got, _, err := renderHardwareV1Alpha2(hw, nil)
@@ -251,13 +251,13 @@ func TestSkipRenderV1Alpha2(t *testing.T) {
 		{path: "metadata.name", want: true},
 		{path: "status.attributes.inBand.collectionMethod", want: true},
 		{path: "spec.references.net.name", want: true},
-		{path: "spec.agentID", want: true},
+		{path: "spec.agent.id", want: true},
 		{path: "spec.instance.lookupID", want: true},
 		{path: "spec.instance.lookupIDOther"},
-		{path: "spec.instance.userdata"},
+		{path: "spec.instance.userData"},
 		{path: quoted + ".ipam.ipv4.address", want: true},
 		{path: quoted + ".ipam.ipv6.address", want: true},
-		{path: quoted + ".ipam.ipv4.hostname"},
+		{path: quoted + ".ipam.hostname"},
 		{path: quoted + ".ipam.ipv4.addressOther"},
 		{path: quoted},
 		{path: "spec.networkInterfaces.eth0.ipam.ipv4.address", want: true},
@@ -408,8 +408,8 @@ func TestRenderHardwareCreatedAsV1Alpha1(t *testing.T) {
 	if diff := cmp.Diff(direct.Spec, asV1Alpha1.Spec); diff != "" {
 		t.Errorf("v1alpha1 rendering differs from rendering v1alpha1 directly (-want +got):\n%s", diff)
 	}
-	if *got.Spec.Instance.Userdata != "host1.example.org" {
-		t.Fatalf("userdata = %q, want the v1alpha1 template rendered", *got.Spec.Instance.Userdata)
+	if *got.Spec.Instance.UserData != "host1.example.org" {
+		t.Fatalf("userdata = %q, want the v1alpha1 template rendered", *got.Spec.Instance.UserData)
 	}
 	if diff := cmp.Diff(direct.Spec, servedAsV1Alpha1(t, got).Spec); diff != "" {
 		t.Errorf("v1alpha2 rendering read as v1alpha1 (-want +got):\n%s", diff)
@@ -427,15 +427,15 @@ func TestRenderHardwareCreatedAsV1Alpha1(t *testing.T) {
 func TestRenderHardwareVersionDecision(t *testing.T) {
 	refs := map[string]any{"net": map[string]any{"domain": "example.org"}}
 	v1Template := `{{ (index .hardware.spec.interfaces 0).dhcp.hostname }}`
-	v2Template := `{{ (index .hardware.spec.networkInterfaces "` + testMAC + `").ipam.ipv4.hostname }}`
+	v2Template := `{{ (index .hardware.spec.networkInterfaces "` + testMAC + `").ipam.hostname }}`
 
 	native := createdAsV1Alpha1(t, v1alpha1Machine())
 	delete(native.Annotations, conversion.AnnotationV1Alpha1)
-	native.Spec.Instance.Userdata = ptr(v2Template)
-	if got, _, err := renderHardwareV1Alpha2(native, refs); err != nil || *got.Spec.Instance.Userdata != "host1" {
+	native.Spec.Instance.UserData = ptr(v2Template)
+	if got, _, err := renderHardwareV1Alpha2(native, refs); err != nil || *got.Spec.Instance.UserData != "host1" {
 		t.Fatalf("native render = %v, %v; want the v1alpha2 template rendered", got, err)
 	}
-	native.Spec.Instance.Userdata = ptr(v1Template)
+	native.Spec.Instance.UserData = ptr(v1Template)
 	if _, _, err := renderHardwareV1Alpha2(native, refs); err == nil {
 		t.Fatal("Hardware created as v1alpha2 must not render v1alpha1 templates")
 	}
@@ -460,13 +460,13 @@ func TestRenderHardwareVersionDecision(t *testing.T) {
 // only v1alpha2 has survive a v1alpha1 rendering, unrendered.
 func TestRenderHardwareCreatedAsV1Alpha1KeepsV1Alpha2Fields(t *testing.T) {
 	stored := createdAsV1Alpha1(t, v1alpha1Machine())
-	stored.Spec.Instance.Vars = map[string]string{"name": "{{ .hardware.metadata.name }}"}
+	stored.Spec.Vars = map[string]string{"name": "{{ .hardware.metadata.name }}"}
 	got, _, err := renderHardwareV1Alpha2(stored, map[string]any{"net": map[string]any{"domain": "example.org"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Spec.Instance.Vars["name"] != "{{ .hardware.metadata.name }}" || *got.Spec.Instance.Userdata != "host1.example.org" {
-		t.Fatalf("instance = %+v, want v1alpha2-only vars kept as written and userdata rendered", got.Spec.Instance)
+	if got.Spec.Vars["name"] != "{{ .hardware.metadata.name }}" || *got.Spec.Instance.UserData != "host1.example.org" {
+		t.Fatalf("vars = %+v, instance = %+v, want v1alpha2-only vars kept as written and userdata rendered", got.Spec.Vars, got.Spec.Instance)
 	}
 }
 

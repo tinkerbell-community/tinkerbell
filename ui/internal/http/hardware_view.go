@@ -1,7 +1,6 @@
 package webhttp
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -107,6 +106,7 @@ func GetHardwareInterfaces(hw tinkv1alpha2.Hardware) []templates.HardwareInterfa
 		iface := templates.HardwareInterface{MAC: string(mac)}
 		iface.IPv4Address, iface.IPv6Address = ipamAddresses(ni)
 		if ni.IPAM != nil {
+			iface.IPAM = ipamRows(ni.IPAM)
 			iface.IPv4 = ipRows(ni.IPAM.IPv4)
 			iface.IPv6 = ipRows(ni.IPAM.IPv6)
 		}
@@ -133,13 +133,24 @@ func GetHardwareStatus(hw tinkv1alpha2.Hardware) string {
 	return "Online"
 }
 
-func ipRows(ip *tinkv1alpha2.IP) []templates.InfoRow {
+// ipamRows describes the ipam settings of an interface that belong to neither address family.
+func ipamRows(ipam *tinkv1alpha2.IPAM) []templates.InfoRow {
+	if ipam == nil {
+		return nil
+	}
+	return []templates.InfoRow{
+		{Name: "Hostname", Value: deref(ipam.Hostname)},
+		{Name: "VLAN ID", Value: vlan(ipam.VLANID)},
+	}
+}
+
+func ipRows(ip *tinkv1alpha2.IPConfig) []templates.InfoRow {
 	if ip == nil {
 		return nil
 	}
 	address := ip.Address
-	if address != "" && ip.Prefix != "" {
-		address += "/" + ip.Prefix
+	if address != "" && ip.Prefix != 0 {
+		address += "/" + strconv.Itoa(int(ip.Prefix))
 	}
 	routes := make([]string, 0, len(ip.ClasslessStaticRoutes))
 	for _, r := range ip.ClasslessStaticRoutes {
@@ -148,14 +159,22 @@ func ipRows(ip *tinkv1alpha2.IP) []templates.InfoRow {
 	return []templates.InfoRow{
 		{Name: "Address", Value: address},
 		{Name: "Gateway", Value: ip.Gateway},
-		{Name: "Hostname", Value: deref(ip.Hostname)},
-		{Name: "VLAN ID", Value: deref(ip.VLANID)},
 		{Name: "Nameservers", Value: joinStrings(ip.Nameservers)},
 		{Name: "NTP Servers", Value: joinStrings(ip.NTPServers)},
 		{Name: "Search Domains", Value: strings.Join(ip.DomainSearchList, ", ")},
 		{Name: "Static Routes", Value: strings.Join(routes, ", ")},
 	}
 }
+
+func vlan(id *int32) string {
+	if id == nil {
+		return ""
+	}
+	return strconv.Itoa(int(*id))
+}
+
+// isTrue reports whether an optional flag is set and true.
+func isTrue(b *bool) bool { return b != nil && *b }
 
 func dhcpRows(d *tinkv1alpha2.DHCP) []templates.InfoRow {
 	if d == nil {
@@ -164,16 +183,16 @@ func dhcpRows(d *tinkv1alpha2.DHCP) []templates.InfoRow {
 	var rows []templates.InfoRow
 	if v4 := d.IPv4; v4 != nil {
 		rows = append(rows,
-			templates.InfoRow{Name: "DHCPv4", Value: enabled(!v4.Disabled)},
+			templates.InfoRow{Name: "DHCPv4", Value: enabled(!isTrue(v4.Disabled))},
 			templates.InfoRow{Name: "Lease Time", Value: seconds(v4.LeaseTimeSeconds)},
 		)
 	}
 	if v6 := d.IPv6; v6 != nil {
 		rows = append(rows,
-			templates.InfoRow{Name: "DHCPv6", Value: enabled(!v6.Disabled)},
-			templates.InfoRow{Name: "Valid Lifetime", Value: seconds(v6.ValidLifetime)},
-			templates.InfoRow{Name: "Preferred Lifetime", Value: seconds(v6.PreferredLifetime)},
-			templates.InfoRow{Name: "Information Refresh", Value: seconds(v6.InformationRefreshTime)},
+			templates.InfoRow{Name: "DHCPv6", Value: enabled(!isTrue(v6.Disabled))},
+			templates.InfoRow{Name: "Valid Lifetime", Value: seconds(v6.ValidLifetimeSeconds)},
+			templates.InfoRow{Name: "Preferred Lifetime", Value: seconds(v6.PreferredLifetimeSeconds)},
+			templates.InfoRow{Name: "Information Refresh", Value: seconds(v6.InformationRefreshTimeSeconds)},
 		)
 	}
 	return rows
@@ -185,7 +204,7 @@ func netbootRows(n *tinkv1alpha2.Netboot) []templates.InfoRow {
 	if n == nil {
 		return []templates.InfoRow{{Name: "Netboot", Value: valueEnabled}}
 	}
-	rows := []templates.InfoRow{{Name: "Netboot", Value: enabled(!n.Disabled)}}
+	rows := []templates.InfoRow{{Name: "Netboot", Value: enabled(!isTrue(n.Disabled))}}
 	if v4 := n.IPv4; v4 != nil {
 		rows = append(rows,
 			templates.InfoRow{Name: "TFTP Server", Value: v4.TFTPServerName},
@@ -210,7 +229,7 @@ func netbootRows(n *tinkv1alpha2.Netboot) []templates.InfoRow {
 	}
 	if r := n.RPI; r != nil {
 		rows = append(rows,
-			templates.InfoRow{Name: "Raspberry Pi Serial", Value: r.SerialNum},
+			templates.InfoRow{Name: "Raspberry Pi Serial", Value: r.SerialNumber},
 			templates.InfoRow{Name: "Raspberry Pi Firmware", Value: r.FirmwarePath},
 			templates.InfoRow{Name: "Raspberry Pi config.txt", Value: customized(r.ConfigTxt != "")},
 		)
@@ -224,12 +243,23 @@ func hardwareSpecRows(s tinkv1alpha2.HardwareSpec) []templates.InfoRow {
 	for _, d := range s.StorageDevices {
 		devices = append(devices, d.Name)
 	}
-	return []templates.InfoRow{
-		{Name: "Architecture", Value: s.Arch},
-		{Name: "Agent ID", Value: s.AgentID},
-		{Name: "Auto Enrollment", Value: enabled(s.Auto.EnrollmentEnabled)},
-		{Name: "Storage Devices", Value: strings.Join(devices, ", ")},
+	var arch, firmware, agentID string
+	if p := s.Platform; p != nil {
+		arch, firmware = p.Arch, string(p.Firmware)
 	}
+	if a := s.Agent; a != nil {
+		agentID = a.ID
+	}
+	rows := []templates.InfoRow{
+		{Name: "Architecture", Value: arch},
+		{Name: "Firmware", Value: firmware},
+		{Name: "Agent ID", Value: agentID},
+		{Name: "Auto Enrollment", Value: enabled(s.Workflows != nil && isTrue(s.Workflows.EnrollmentEnabled))},
+	}
+	if s.Workflows != nil && isTrue(s.Workflows.Disabled) {
+		rows = append(rows, templates.InfoRow{Name: "Workflows", Value: valueOff})
+	}
+	return append(rows, templates.InfoRow{Name: "Storage Devices", Value: strings.Join(devices, ", ")})
 }
 
 // referenceRows describes references, one row per reference name.
@@ -244,25 +274,16 @@ func referenceRows(refs map[string]tinkv1alpha2.Reference) []templates.InfoRow {
 		if r.Version != "" {
 			resource += "/" + r.Version
 		}
-		target := r.Name
-		if r.Namespace != "" {
-			target = r.Namespace + "/" + r.Name
-		}
-		rows = append(rows, templates.InfoRow{Name: name, Value: resource + " " + target})
+		rows = append(rows, templates.InfoRow{Name: name, Value: resource + " " + r.Name})
 	}
 	return rows
 }
 
-// instanceRows describes spec.instance, and returns its cloud-init documents.
-func instanceRows(inst *tinkv1alpha2.Instance) ([]templates.InfoRow, []templates.NamedText) {
-	if inst == nil {
-		return nil, nil
-	}
-	rows := []templates.InfoRow{
-		{Name: "Lookup ID", Value: inst.LookupID},
-		{Name: "SSH Keys", Value: count(len(inst.SSHKeys), "key")},
-	}
-	if o := inst.OSIE; o != nil {
+// instanceRows describes spec.instance and spec.osie, and returns the
+// instance's cloud-init documents.
+func instanceRows(hw *tinkv1alpha2.Hardware) ([]templates.InfoRow, []templates.NamedText) {
+	var rows []templates.InfoRow
+	if o := hw.Spec.OSIE; o != nil {
 		files := make([]string, 0, len(o.Files))
 		for _, f := range o.Files {
 			files = append(files, f.Path)
@@ -275,18 +296,26 @@ func instanceRows(inst *tinkv1alpha2.Instance) ([]templates.InfoRow, []templates
 			templates.InfoRow{Name: "OSIE Files", Value: strings.Join(files, ", ")},
 		)
 	}
-	for _, k := range slices.Sorted(maps.Keys(inst.Vars)) {
-		rows = append(rows, templates.InfoRow{Name: "Var " + k, Value: inst.Vars[k]})
+	for _, k := range slices.Sorted(maps.Keys(hw.Spec.Vars)) {
+		rows = append(rows, templates.InfoRow{Name: "Var " + k, Value: hw.Spec.Vars[k]})
 	}
+	inst := hw.Spec.Instance
+	if inst == nil {
+		return rows, nil
+	}
+	rows = append([]templates.InfoRow{
+		{Name: "Lookup ID", Value: inst.LookupID},
+		{Name: "SSH Keys", Value: count(len(inst.SSHKeys), "key")},
+	}, rows...)
 
 	var docs []templates.NamedText
 	for _, d := range []struct {
 		name string
 		text *string
 	}{
-		{"User Data", inst.Userdata},
-		{"Vendor Data", inst.Vendordata},
-		{"Meta-Data", inst.Metadata},
+		{"User Data", inst.UserData},
+		{"Vendor Data", inst.VendorData},
+		{"Meta-Data", inst.MetaData},
 		{"Network Config", inst.NetworkConfig},
 	} {
 		if d.text != nil && *d.text != "" {
@@ -303,22 +332,53 @@ func bmcRows(hw *tinkv1alpha2.Hardware, baseURL string) ([]templates.InfoRow, st
 	var rows []templates.InfoRow
 	var options string
 	if b := hw.Spec.BMC; b != nil {
-		rows = append(rows, templates.InfoRow{Name: "Boot Mode", Value: string(b.BootMode)})
-		if c := b.Connection; c != nil {
-			rows = append(rows,
-				templates.InfoRow{Name: "Host", Value: c.Host},
-				templates.InfoRow{Name: "Port", Value: nonZero(c.Port)},
-				templates.InfoRow{Name: "Credentials", Value: namespacedName(c.CredentialsRef.Namespace, c.CredentialsRef.Name)},
-				templates.InfoRow{Name: "Insecure TLS", Value: yesNo(c.InsecureTLS)},
-			)
-			options = providerOptionsYAML(c.ProviderOptions)
+		rows = append(rows,
+			templates.InfoRow{Name: "Host", Value: b.Host},
+			templates.InfoRow{Name: "Credentials", Value: credentialsDescription(b.CredentialsSecretRef)},
+			templates.InfoRow{Name: "Provider Selection", Value: providerSelection(b.ProviderSelection)},
+			templates.InfoRow{Name: "TLS", Value: tlsDescription(b.TLS)},
+			templates.InfoRow{Name: "Jobs", Value: enabled(b.Jobs == nil || !isTrue(b.Jobs.Disabled))},
+			templates.InfoRow{Name: "Virtual Media Boot Device", Value: string(b.VirtualMediaDevice)},
+		)
+		if sc := b.SerialConsole; sc != nil {
+			rows = append(rows, templates.InfoRow{Name: "Serial Console Keys", Value: count(len(sc.AuthorizedKeys), "key")})
 		}
+		options = providerOptionsYAML(b.ProviderOptions)
 	}
 	if ref := conversion.HardwareBMCRef(hw); ref != nil && ref.Name != "" {
 		machine := hw.Namespace + "/" + ref.Name
 		rows = append(rows, templates.InfoRow{Name: "BMC Machine (deprecated)", Value: machine, Link: baseURL + "/bmc/machines/" + machine})
 	}
 	return rows, options
+}
+
+// credentialsDescription names the Secret that holds a BMC's credentials.
+func credentialsDescription(ref *bmcv1alpha2.CredentialsSecretReference) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Name
+}
+
+// providerSelection describes which providers a connection tries: "Only: redfish, ipmitool".
+func providerSelection(s *bmcv1alpha2.ProviderSelection) string {
+	if s == nil {
+		return ""
+	}
+	return string(s.Policy) + ": " + joinStrings(s.Providers)
+}
+
+// tlsDescription says how a connection verifies the BMC's certificate.
+func tlsDescription(t *bmcv1alpha2.TLS) string {
+	switch {
+	case t == nil || (t.VerificationDisabled == nil && t.CABundleConfigMapRef == nil):
+		return "Follows --rufio-verify-bmc-tls"
+	case t.CABundleConfigMapRef != nil:
+		return "Verified against ConfigMap " + t.CABundleConfigMapRef.Name + " (" + t.CABundleConfigMapRef.Key + ")"
+	case *t.VerificationDisabled:
+		return "Verification disabled"
+	}
+	return "Verified"
 }
 
 func providerOptionsYAML(o *bmcv1alpha2.ProviderOptions) string {
@@ -332,7 +392,7 @@ func providerOptionsYAML(o *bmcv1alpha2.ProviderOptions) string {
 	return string(b)
 }
 
-// bmcConditions converts BMC-style conditions, as found on Hardware and Jobs.
+// bmcConditions converts the conditions of a Job.
 func bmcConditions(conds []bmcv1alpha2.Condition) []templates.Condition {
 	out := make([]templates.Condition, 0, len(conds))
 	for _, c := range conds {
@@ -341,6 +401,21 @@ func bmcConditions(conds []bmcv1alpha2.Condition) []templates.Condition {
 			Status:  string(c.Status),
 			Message: c.Message,
 			Time:    formatTime(&c.LastUpdateTime),
+		})
+	}
+	return out
+}
+
+// metaConditions converts metav1 conditions, as found on Hardware and Workflows.
+func metaConditions(conds []metav1.Condition) []templates.Condition {
+	out := make([]templates.Condition, 0, len(conds))
+	for _, c := range conds {
+		out = append(out, templates.Condition{
+			Type:    c.Type,
+			Status:  string(c.Status),
+			Reason:  c.Reason,
+			Message: c.Message,
+			Time:    formatTime(&c.LastTransitionTime),
 		})
 	}
 	return out
@@ -358,9 +433,9 @@ func hardwareDetail(hw *tinkv1alpha2.Hardware, baseURL string) templates.Hardwar
 		Annotations: hw.Annotations,
 		Spec:        hardwareSpecRows(hw.Spec),
 		References:  referenceRows(hw.Spec.References),
-		Conditions:  bmcConditions(hw.Status.Conditions),
+		Conditions:  metaConditions(hw.Status.Conditions),
 	}
-	d.Instance, d.InstanceData = instanceRows(hw.Spec.Instance)
+	d.Instance, d.InstanceData = instanceRows(hw)
 	d.BMC, d.BMCProviderOptions = bmcRows(hw, baseURL)
 	if a := hw.Status.Attributes; a != nil {
 		d.AgentAttributes = templates.AgentAttributesFromInBand(a.InBand)
@@ -414,13 +489,6 @@ func customized(b bool) string {
 	return ""
 }
 
-func nonZero[T ~int | ~int32 | ~int64](v T) string {
-	if v == 0 {
-		return ""
-	}
-	return fmt.Sprint(v)
-}
-
 func count(n int, noun string) string {
 	switch n {
 	case 0:
@@ -429,16 +497,6 @@ func count(n int, noun string) string {
 		return "1 " + noun
 	}
 	return strconv.Itoa(n) + " " + noun + "s"
-}
-
-func namespacedName(namespace, name string) string {
-	switch {
-	case name == "":
-		return ""
-	case namespace == "":
-		return name
-	}
-	return namespace + "/" + name
 }
 
 func formatTime(t *metav1.Time) string {

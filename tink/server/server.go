@@ -42,6 +42,9 @@ type Config struct {
 	Logger logr.Logger
 	Auto   AutoCapabilities
 	TLS    TLS
+	// RequireStorageSchema holds the server back (Unavailable) until the CRDs carry the storage-schema
+	// annotation. Set it only when this process runs the CRD migrations, which set the annotation.
+	RequireStorageSchema bool
 }
 
 type AutoCapabilities struct {
@@ -123,9 +126,10 @@ func NewConfig(opts ...Option) *Config {
 
 func (c *Config) Start(ctx context.Context, log logr.Logger) error {
 	s := &grpcinternal.Handler{
-		Backend: c.Backend,
-		Logger:  log,
-		NowFunc: time.Now,
+		Backend:              c.Backend,
+		Logger:               log,
+		NowFunc:              time.Now,
+		RequireStorageSchema: c.RequireStorageSchema,
 		AutoCapabilities: grpcinternal.AutoCapabilities{
 			Enrollment: grpcinternal.AutoEnrollment{
 				Enabled:               c.Auto.Enrollment.Enabled,

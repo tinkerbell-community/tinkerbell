@@ -288,7 +288,7 @@ func (t Tinkerbell) templateBlockers(ctx context.Context) ([]string, error) {
 		wf := &workflows.Items[i]
 		tpl := wf.Annotations[conversion.AnnotationTemplate]
 		if tpl == "" || !exists[key(wf.Namespace, tpl)] || !compat(wf) || wf.DeletionTimestamp != nil ||
-			wf.Status.Metadata.Workflow.State != 0 || len(wf.Status.RenderedTasks) > 0 {
+			wf.Status.StartTime != nil {
 			continue
 		}
 		out = append(out, fmt.Sprintf("Workflow %s/%s has not started and runs Template %s in v1alpha1 compatibility mode", wf.Namespace, wf.Name, tpl))
@@ -303,7 +303,7 @@ func compat(wf *v1alpha2.Workflow) bool {
 		return false
 	}
 	for _, t := range wf.Spec.Tasks {
-		if t.TaskRef.Name != "" {
+		if t.TaskRef != nil && t.TaskRef.Name != "" {
 			return false
 		}
 	}
@@ -346,7 +346,7 @@ func (t Tinkerbell) machineBlockers(ctx context.Context) ([]string, error) {
 	translated := map[string]bool{}
 	for i := range hardware.Items {
 		hw := &hardware.Items[i]
-		hasConnection := hw.Spec.BMC != nil && hw.Spec.BMC.Connection != nil
+		hasConnection := hw.Spec.BMC != nil && hw.Spec.BMC.Host != ""
 		if m := hw.Annotations[conversion.AnnotationMachine]; m != "" && hasConnection {
 			translated[m] = true
 		}

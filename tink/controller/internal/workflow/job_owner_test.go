@@ -25,17 +25,13 @@ func TestCreateJobOwnerReference(t *testing.T) {
 			BMCRef: &v1.TypedLocalObjectReference{Name: "test-bmc", Kind: "machine.bmc.tinkerbell.org"},
 		},
 	})
-	wf := &v1alpha2.Workflow{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-workflow", Namespace: "default", UID: "workflow-uid"},
-		Status: v1alpha2.WorkflowStatus{
-			BootOptions: v1alpha2.BootOptionsStatus{Jobs: map[string]v1alpha2.JobStatus{}},
-		},
-	}
+	wf := workflowWithJobs(nil)
+	wf.UID = "workflow-uid"
 	cc := fake.NewClientBuilder().WithScheme(runtimescheme).WithObjects(hw).Build()
 	s := &state{client: cc, workflow: wf}
 
 	ops := operationsOf(t, []bmc.Action{{PowerAction: toPtr(bmc.PowerOn)}})
-	if _, _, err := s.createJob(context.Background(), v1alpha2.SimpleReference{Name: "test-hardware"}, ops, jobNameNetboot); err != nil {
+	if _, err := s.createJob(context.Background(), v1alpha2.SimpleReference{Name: "test-hardware"}, ops, jobNameNetboot); err != nil {
 		t.Fatalf("createJob() error = %v", err)
 	}
 

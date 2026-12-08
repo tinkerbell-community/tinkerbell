@@ -23,10 +23,10 @@ import (
 const tracerName = "github.com/tinkerbell/tinkerbell"
 
 // defaultLeaseTime is the DHCPv4 lease time, in seconds, of an interface that
-// sets none: the v1alpha2 CRD default of dhcp.ipv4.leaseTimeSeconds. The API
-// server fills that default in, but Hardware read from elsewhere (the file
-// backend) may not have it.
-const defaultLeaseTime uint32 = 86400
+// sets none: 7 days, what upstream documents for an unset
+// dhcp.ipv4.leaseTimeSeconds. The CRD has no default for it, so every
+// Hardware, whichever backend it comes from, gets it here.
+const defaultLeaseTime uint32 = 604800
 
 // ConvertByMac returns the data of the network interface of hw whose MAC
 // address is mac.
@@ -65,7 +65,7 @@ func ConvertByIP(ctx context.Context, ip net.IP, hw *v1alpha2.Hardware) (Hardwar
 		// In MAC order, so that an address set on several interfaces always
 		// finds the same one.
 		for _, key := range slices.Sorted(maps.Keys(hw.Spec.NetworkInterfaces)) {
-			if ni := hw.Spec.NetworkInterfaces[key]; interfaceHasIP(ni, want.Unmap()) {
+			if ni := hw.Spec.NetworkInterfaces[key]; interfaceHasIP(ni, want.Unmap()) || compatHasIP(hw, key, want) {
 				return convert(span, hw, key, ni)
 			}
 		}
@@ -80,7 +80,7 @@ func interfaceHasIP(ni v1alpha2.NetworkInterface, ip netip.Addr) bool {
 	if ni.IPAM == nil {
 		return false
 	}
-	for _, c := range []*v1alpha2.IP{ni.IPAM.IPv4, ni.IPAM.IPv6} {
+	for _, c := range []*v1alpha2.IPConfig{ni.IPAM.IPv4, ni.IPAM.IPv6} {
 		if c == nil {
 			continue
 		}
@@ -89,6 +89,17 @@ func interfaceHasIP(ni v1alpha2.NetworkInterface, ip netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// compatHasIP reports whether the v1alpha1 form of the interface of hw with
+// MAC address mac has the IPv6 address ip, which its v1alpha2 form cannot hold.
+func compatHasIP(hw *v1alpha2.Hardware, mac v1alpha2.MAC, ip netip.Addr) bool {
+	if !ip.Is6() || ip.Is4In6() {
+		return false
+	}
+	compat, _ := v1alpha1CompatFor(hw, mac)
+
+	return compat.ipv6 == ip
 }
 
 // convert returns the data of ni, the network interface of hw with MAC address mac.
@@ -108,24 +119,31 @@ func convert(span trace.Span, hw *v1alpha2.Hardware, mac v1alpha2.MAC, ni v1alph
 		span.RecordError(err)
 	}
 
-	d4, err := dhcpv4Data(hwAddr, hw.Spec.Arch, ni, compat)
+	arch := ""
+	if hw.Spec.Platform != nil {
+		arch = hw.Spec.Platform.Arch
+	}
+	d4, err := dhcpv4Data(hwAddr, arch, ni, compat)
 	if err != nil {
 		return fail(fmt.Errorf("failed to convert hardware to DHCP data: %w", err))
 	}
-	d6, err := dhcpv6Data(hwAddr, hw.Spec.Arch, ni, compat)
+	d6, err := dhcpv6Data(hwAddr, arch, ni, compat)
 	if err != nil {
 		return fail(fmt.Errorf("failed to convert hardware to DHCPv6 data: %w", err))
 	}
-	var osie *v1alpha2.OSIE
-	if hw.Spec.Instance != nil {
-		osie = hw.Spec.Instance.OSIE
+	osie := hw.Spec.OSIE
+	if !d6.IPAddress.IsValid() && compat.ipv6.IsValid() {
+		d6.IPAddress = compat.ipv6
 	}
 	n, err := netbootData(ni.Netboot, osie, compat)
 	if err != nil {
 		return fail(fmt.Errorf("failed to convert hardware to netboot data: %w", err))
 	}
 
-	result := Hardware{AgentID: hw.Spec.AgentID, DHCP: d4, DHCPv6: d6, Netboot: n}
+	result := Hardware{DHCP: d4, DHCPv6: d6, Netboot: n}
+	if hw.Spec.Agent != nil {
+		result.AgentID = hw.Spec.Agent.ID
+	}
 	if osie != nil && osie.ISOURL != "" {
 		si, err := url.Parse(osie.ISOURL)
 		if err != nil {
@@ -148,9 +166,12 @@ func dhcpv4Data(mac net.HardwareAddr, arch string, ni v1alpha2.NetworkInterface,
 		if err := setIP(d, ni.IPAM.IPv4, true); err != nil {
 			return nil, err
 		}
+		// The VLAN is the interface's, whichever addresses it has: DHCPv4 data
+		// always carries it.
+		setInterfaceData(d, ni.IPAM)
 	}
 	if ni.DHCP != nil && ni.DHCP.IPv4 != nil {
-		d.Disabled = ni.DHCP.IPv4.Disabled
+		d.Disabled = isTrue(ni.DHCP.IPv4.Disabled)
 		if l, ok := seconds(ni.DHCP.IPv4.LeaseTimeSeconds); ok {
 			d.LeaseTime = l
 		}
@@ -161,6 +182,9 @@ func dhcpv4Data(mac net.HardwareAddr, arch string, ni v1alpha2.NetworkInterface,
 	if ni.Netboot != nil && ni.Netboot.IPv4 != nil {
 		d.TFTPServerName = ni.Netboot.IPv4.TFTPServerName
 		d.BootFileName = ni.Netboot.IPv4.BootFileName
+	}
+	if d.TFTPServerName == "" && d.BootFileName == "" {
+		d.TFTPServerName, d.BootFileName = compat.tftpServerName, compat.bootFileName
 	}
 
 	return d, nil
@@ -180,16 +204,24 @@ func dhcpv6Data(mac net.HardwareAddr, arch string, ni v1alpha2.NetworkInterface,
 			if err := setIP(d, ni.IPAM.IPv6, false); err != nil {
 				return nil, err
 			}
+			setInterfaceData(d, ni.IPAM)
+			// The search domains are not of one family: those of the IPv4
+			// configuration apply when the IPv6 one lists none. v1alpha1
+			// held them once per interface, and the conversion keeps them
+			// with the IPv4 configuration.
+			if len(d.DomainSearch) == 0 && ni.IPAM.IPv4 != nil {
+				setDomains(d, ni.IPAM.IPv4)
+			}
 		case ni.IPAM.IPv4 != nil:
 			setServers(d, ni.IPAM.IPv4)
 		}
 	}
 	lifetimeSet := false
 	if ni.DHCP != nil && ni.DHCP.IPv6 != nil {
-		d.Disabled = ni.DHCP.IPv6.Disabled
-		d.LeaseTime, lifetimeSet = seconds(ni.DHCP.IPv6.ValidLifetime)
-		d.PreferredLifetime, _ = seconds(ni.DHCP.IPv6.PreferredLifetime)
-		d.InformationRefreshTime, _ = seconds(ni.DHCP.IPv6.InformationRefreshTime)
+		d.Disabled = isTrue(ni.DHCP.IPv6.Disabled)
+		d.LeaseTime, lifetimeSet = seconds(ni.DHCP.IPv6.ValidLifetimeSeconds)
+		d.PreferredLifetime, _ = seconds(ni.DHCP.IPv6.PreferredLifetimeSeconds)
+		d.InformationRefreshTime, _ = seconds(ni.DHCP.IPv6.InformationRefreshTimeSeconds)
 	}
 	if !lifetimeSet && compat.leaseTime != nil {
 		d.LeaseTime = *compat.leaseTime
@@ -200,7 +232,7 @@ func dhcpv6Data(mac net.HardwareAddr, arch string, ni v1alpha2.NetworkInterface,
 
 // setIP sets the IP configuration c, an ipam.ipv4 (v4) or ipam.ipv6, in d.
 // Fields that are set are checked for correctness of their types.
-func setIP(d *DHCP, c *v1alpha2.IP, v4 bool) error {
+func setIP(d *DHCP, c *v1alpha2.IPConfig, v4 bool) error {
 	if c == nil {
 		return nil
 	}
@@ -228,12 +260,6 @@ func setIP(d *DHCP, c *v1alpha2.IP, v4 bool) error {
 	}
 
 	setServers(d, c)
-	if c.Hostname != nil {
-		d.Hostname = *c.Hostname
-	}
-	if c.VLANID != nil {
-		d.VLANID = *c.VLANID
-	}
 
 	// broadcast address, computed from IP and netmask
 	if d.IPAddress.Is4() && d.SubnetMask != nil {
@@ -268,7 +294,7 @@ func setIP(d *DHCP, c *v1alpha2.IP, v4 bool) error {
 
 // setServers sets the name servers, NTP servers and search domains of c in d.
 // Servers given by host name are skipped: DHCP serves addresses.
-func setServers(d *DHCP, c *v1alpha2.IP) {
+func setServers(d *DHCP, c *v1alpha2.IPConfig) {
 	for _, s := range c.Nameservers {
 		if ip := net.ParseIP(string(s)); ip != nil {
 			d.NameServers = append(d.NameServers, ip)
@@ -279,6 +305,11 @@ func setServers(d *DHCP, c *v1alpha2.IP) {
 			d.NTPServers = append(d.NTPServers, ip)
 		}
 	}
+	setDomains(d, c)
+}
+
+// setDomains sets the search domains of c in d.
+func setDomains(d *DHCP, c *v1alpha2.IPConfig) {
 	// The first search domain is the domain name, DHCPv4 option 15.
 	if len(c.DomainSearchList) > 0 {
 		d.DomainName = c.DomainSearchList[0]
@@ -286,17 +317,34 @@ func setServers(d *DHCP, c *v1alpha2.IP) {
 	}
 }
 
-// prefixMask returns the IPv4 netmask of a prefix length.
-func prefixMask(prefix string) (net.IPMask, error) {
-	if prefix == "" {
+// setInterfaceData sets in d the hostname and the VLAN ID of the interface, which
+// ipam holds for both of its address families.
+func setInterfaceData(d *DHCP, ipam *v1alpha2.IPAM) {
+	if ipam.Hostname != nil {
+		d.Hostname = *ipam.Hostname
+	}
+	if ipam.VLANID != nil {
+		d.VLANID = strconv.Itoa(int(*ipam.VLANID))
+	}
+}
+
+// isTrue reports whether b is set and true: the unset value of the API's
+// disabled flags is false.
+func isTrue(b *bool) bool {
+	return b != nil && *b
+}
+
+// prefixMask returns the IPv4 netmask of a prefix length. A prefix of 0 is an
+// unset one: the API requires a prefix with an address.
+func prefixMask(prefix int32) (net.IPMask, error) {
+	if prefix == 0 {
 		return nil, errors.New("no prefix")
 	}
-	n, err := strconv.Atoi(prefix)
-	if err != nil || n < 0 || n > 32 {
-		return nil, fmt.Errorf("invalid IPv4 prefix %q", prefix)
+	if prefix < 0 || prefix > 32 {
+		return nil, fmt.Errorf("invalid IPv4 prefix %d", prefix)
 	}
 
-	return net.CIDRMask(n, 32), nil
+	return net.CIDRMask(int(prefix), 32), nil
 }
 
 // seconds returns *s as a DHCP time, which is 32 bits. It reports false when s
@@ -317,7 +365,7 @@ func seconds(s *int64) (uint32, bool) {
 // configuration nb, of Hardware with OSIE configuration osie.
 func netbootData(nb *v1alpha2.Netboot, osie *v1alpha2.OSIE, compat v1alpha1Compat) (*Netboot, error) {
 	// A missing netboot block allows netbooting.
-	n := &Netboot{AllowNetboot: nb == nil || !nb.Disabled, Facility: compat.facility}
+	n := &Netboot{AllowNetboot: nb == nil || !isTrue(nb.Disabled), Facility: compat.facility}
 
 	if nb != nil {
 		if err := setIPXE(n, nb.IPXE); err != nil {
@@ -327,7 +375,7 @@ func netbootData(nb *v1alpha2.Netboot, osie *v1alpha2.OSIE, compat v1alpha1Compa
 			n.PXELINUX.Config = nb.PXELINUX.Config
 		}
 		if r := nb.RPI; r != nil {
-			n.RPI = RPI{SerialNum: r.SerialNum, FirmwarePath: r.FirmwarePath, ConfigTxt: r.ConfigTxt}
+			n.RPI = RPI{SerialNum: r.SerialNumber, FirmwarePath: r.FirmwarePath, ConfigTxt: r.ConfigTxt}
 		}
 		if nb.IPv6 != nil {
 			n.BootFileURL = nb.IPv6.BootFileURL

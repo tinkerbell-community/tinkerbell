@@ -55,9 +55,10 @@ func (r *HardwareReconciler) takeRebootRequest(ctx context.Context, hw *v1alpha2
 	delete(hw.Annotations, RebootAnnotation)
 
 	_, valid := rebootOperations(value)
-	hasBMC := hw.Spec.BMC != nil && hw.Spec.BMC.Connection != nil
+	hasBMC := hasBMCConnection(hw)
+	disabled := jobsDisabled(hw)
 
-	if valid && hasBMC {
+	if valid && hasBMC && !disabled {
 		mode := strings.ToLower(strings.TrimSpace(value))
 		if mode == "" {
 			mode = "hard"
@@ -77,6 +78,9 @@ func (r *HardwareReconciler) takeRebootRequest(ctx context.Context, hw *v1alpha2
 	case !hasBMC:
 		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "RebootWithoutBMC", "Reboot",
 			"the Hardware has no BMC connection to reboot it with; nothing was done")
+	case disabled:
+		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "RebootJobsDisabled", "Reboot",
+			"spec.bmc.jobs.disabled is true, so Rufio creates no bmc Job for the Hardware; nothing was done")
 	}
 
 	return nil
@@ -86,6 +90,18 @@ func (r *HardwareReconciler) takeRebootRequest(ctx context.Context, hw *v1alpha2
 // earlier attempt, and removes the marker.
 func (r *HardwareReconciler) createRebootJob(ctx context.Context, logger logr.Logger, hw *v1alpha2.Hardware, pending string) error {
 	mode, name, _ := strings.Cut(pending, ":")
+	if jobsDisabled(hw) {
+		// Disabled after the request was taken: the marker goes, the Job is not created.
+		base := hw.DeepCopy()
+		delete(hw.Annotations, rebootJobAnnotation)
+		if err := r.client.Patch(ctx, hw, client.MergeFrom(base)); err != nil {
+			return fmt.Errorf("dropping the reboot of Hardware %s/%s: %w", hw.Namespace, hw.Name, err)
+		}
+		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "RebootJobsDisabled", "Reboot",
+			"spec.bmc.jobs.disabled is true, so Rufio creates no bmc Job for the Hardware; nothing was done")
+
+		return nil
+	}
 	operations, _ := rebootOperations(mode)
 
 	job := &bmc.Job{
@@ -101,7 +117,7 @@ func (r *HardwareReconciler) createRebootJob(ctx context.Context, logger logr.Lo
 			}},
 		},
 		Spec: bmc.JobSpec{
-			HardwareRef: &bmc.SimpleReference{Name: hw.Name, Namespace: hw.Namespace},
+			HardwareRef: &bmc.SimpleReference{Name: hw.Name},
 			Operations:  operations,
 		},
 	}
@@ -136,20 +152,27 @@ func (r *HardwareReconciler) rebootJobName(hw *v1alpha2.Hardware) string {
 	return fmt.Sprintf("%s-reboot-%s", prefix, strconv.FormatInt(r.nowFunc().UnixNano(), 36))
 }
 
+// jobsDisabled reports whether hw says no bmc Job is run on its BMC: spec.bmc.jobs.disabled, which
+// upstream documents as "whether Job.bmc execution on the BMC is disabled". Rufio creates no
+// reboot Job for such a Hardware, and the Job controller fails every other Job for it.
+func jobsDisabled(hw *v1alpha2.Hardware) bool {
+	return hw.Spec.BMC != nil && hw.Spec.BMC.Jobs != nil && hw.Spec.BMC.Jobs.Disabled != nil && *hw.Spec.BMC.Jobs.Disabled
+}
+
 // rebootOperations returns the BMC operations of a reboot request's value, and whether the value
 // is one.
-func rebootOperations(value string) ([]bmc.Operations, bool) {
-	off := bmc.PowerActionHardOff
+func rebootOperations(value string) ([]bmc.Operation, bool) {
+	off := bmc.PowerOperationOff
 
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "hard":
 	case "soft":
-		off = bmc.PowerActionSoftOff
+		off = bmc.PowerOperationGracefulShutdown
 	default:
 		return nil, false
 	}
 
-	on := bmc.PowerActionOn
+	on := bmc.PowerOperationOn
 
-	return []bmc.Operations{{PowerAction: &off}, {PowerAction: &on}}, true
+	return []bmc.Operation{{Power: &off}, {Power: &on}}, true
 }

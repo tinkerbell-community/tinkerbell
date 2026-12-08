@@ -95,7 +95,7 @@ func (r *TaskReconciler) doReconcile(ctx context.Context, task *bmc.Task, taskPa
 		return ctrl.Result{}, fmt.Errorf("task %s/%s connection: %w", task.Namespace, task.Name, err)
 	}
 	// Requeue if error fetching secret
-	username, password, opts, err := bmcCredentials(ctx, r.client, conn)
+	creds, err := resolveCredentials(ctx, r.client, task.Namespace, conn)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("resolving connection secret for task %s/%s: %w", task.Namespace, task.Name, err)
 	}
@@ -131,7 +131,7 @@ func (r *TaskReconciler) doReconcile(ctx context.Context, task *bmc.Task, taskPa
 	}
 
 	// Initializing BMC Client
-	bmcClient, err := r.bmcClientFactory(ctx, logger, task.Spec.Connection.Host, username, password, opts)
+	bmcClient, err := r.bmcClientFactory(ctx, logger, conn, creds)
 	if err != nil {
 		if started {
 			logger.V(1).Info("BMC connection failed while checking the status of a started task, will retry", "error", err.Error(), "requeueAfter", powerActionRequeueAfter)
@@ -232,23 +232,33 @@ func (r *TaskReconciler) runTask(ctx context.Context, logger logr.Logger, task b
 
 // actionOperation returns the Job operation that performs a v1alpha1 action, other
 // than the deprecated oneTimeBootDeviceAction. An action sets one field; should it
-// set several, the first one in this order is the one a Task has always run.
-func actionOperation(a bmc.Action) bmcv2.Operations {
+// set several, the first one in this order is the one a Task has always run. A boot device
+// that is not efiBoot is booted with BIOS, as a Task always did: a Task has no Hardware
+// whose firmware could say otherwise. A power action "status" has no operation.
+func actionOperation(a bmc.Action) bmcv2.Operation {
+	first := func(a bmc.Action) bmcv2.Operation {
+		if ops := conversion.ActionsToV1Alpha2Operations([]bmc.Action{a}); len(ops) > 0 {
+			return ops[0]
+		}
+		return bmcv2.Operation{}
+	}
 	switch {
 	case a.PowerAction != nil:
-		pa := bmcv2.PowerAction(*a.PowerAction)
-		return bmcv2.Operations{PowerAction: &pa}
+		return first(bmc.Action{PowerAction: a.PowerAction})
 	case a.BootDevice != nil:
-		return bmcv2.Operations{BootDevice: &bmcv2.BootDeviceConfig{Name: bmcv2.BootDevice(a.BootDevice.Device), Persistent: a.BootDevice.Persistent, EFIBoot: a.BootDevice.EFIBoot}}
+		op := first(bmc.Action{BootDevice: a.BootDevice})
+		if op.BootDevice != nil && !a.BootDevice.EFIBoot {
+			op.BootDevice.Mode = bmcv2.BootDeviceModeBIOS
+		}
+		return op
 	case a.VirtualMediaAction != nil:
-		return bmcv2.Operations{VirtualMediaAction: &bmcv2.VirtualMediaAction{MediaURL: a.VirtualMediaAction.MediaURL, Kind: bmcv2.VirtualMediaKind(a.VirtualMediaAction.Kind)}}
+		return first(bmc.Action{VirtualMediaAction: a.VirtualMediaAction})
 	case a.NetworkBootConfig != nil:
-		cfg := bmcv2.NetworkBootConfig(*a.NetworkBootConfig)
-		return bmcv2.Operations{NetworkBootConfig: &cfg}
+		return first(bmc.Action{NetworkBootConfig: a.NetworkBootConfig})
 	case a.SecureBoot != nil:
-		return bmcv2.Operations{SecureBoot: conversion.SecureBootToV1Alpha2(a.SecureBoot)}
+		return bmcv2.Operation{SecureBoot: conversion.SecureBootToV1Alpha2(a.SecureBoot)}
 	default:
-		return bmcv2.Operations{}
+		return bmcv2.Operation{}
 	}
 }
 

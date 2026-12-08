@@ -2,6 +2,7 @@ package translate
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -387,9 +389,18 @@ func TestStoredPolicySpec(t *testing.T) {
 	if d := cmp.Diff(stored, policy.Spec); d != "" {
 		t.Errorf("the created Policy is not in stored form (-stored +created):\n%s", d)
 	}
-	got := string(policy.Spec.Rules.WorkflowAutoCreation[0].Rules[0].NetworkInterfaces.Mac[0].Raw)
-	if got != `{"wildcard":"52:54:*"}` {
-		t.Errorf("pattern = %s, want it compacted", got)
+	// The rule set's networkInterfaces.mac is the pattern's networkInterfaces.ports.mac, and the rest is
+	// kept as written.
+	var got any
+	if err := json.Unmarshal(apiextensionsv1.JSON(policy.Spec.WorkflowAutoCreation.Rules[0].AttributesPattern).Raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"cpu":               map[string]any{"totalCores": []any{map[string]any{"numeric": []any{">=", float64(8)}}}},
+		"networkInterfaces": map[string]any{"ports": map[string]any{"mac": []any{map[string]any{"wildcard": "52:54:*"}, map[string]any{"prefix": "aa"}}}},
+	}
+	if d := cmp.Diff(want, got); d != "" {
+		t.Errorf("pattern (-want +got):\n%s", d)
 	}
 	rv := policy.ResourceVersion
 	if _, err := r.Reconcile(context.Background(), req); err != nil {

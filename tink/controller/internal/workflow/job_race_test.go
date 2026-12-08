@@ -98,12 +98,8 @@ func newRaceState(t *testing.T, rec *jobRecorder, objs ...client.Object) (*state
 			BMCRef: &v1.TypedLocalObjectReference{Name: "test-bmc", Kind: "machine.bmc.tinkerbell.org"},
 		},
 	})
-	wf := &v1alpha2.Workflow{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-workflow", Namespace: "default", UID: "workflow-uid"},
-		Status: v1alpha2.WorkflowStatus{
-			BootOptions: v1alpha2.BootOptionsStatus{Jobs: map[string]v1alpha2.JobStatus{}},
-		},
-	}
+	wf := workflowWithJobs(nil)
+	wf.UID = "workflow-uid"
 	raw := fake.NewClientBuilder().WithScheme(runtimescheme).WithStatusSubresource(&bmc.Job{}, &v1alpha2.Workflow{}).WithObjects(append(objs, hw, wf.DeepCopy())...).Build()
 	c := interceptor.NewClient(raw, rec.funcs())
 	return &state{client: c, workflow: wf}, raw
@@ -134,15 +130,15 @@ func runUntilTracking(t *testing.T, s *state) {
 	name := jobNameNetboot
 	ops := operationsOf(t, []bmcv1alpha1.Action{{PowerAction: toPtr(bmcv1alpha1.PowerHardOff)}})
 	for range 10 {
-		j, found := s.workflow.Status.BootOptions.Jobs[name.String()]
-		if found && j.ExistingJobDeleted && j.UID != "" {
+		j := s.job(name)
+		if j.ExistingJobDeleted && j.UID != "" {
 			return
 		}
 		if _, err := s.handleJob(context.Background(), raceHardware, ops, name); err != nil {
 			t.Fatalf("handleJob: %v", err)
 		}
 	}
-	t.Fatalf("handleJob never reached tracking: status %+v", s.workflow.Status.BootOptions.Jobs[name.String()])
+	t.Fatalf("handleJob never reached tracking: status %+v", s.job(name))
 }
 
 // A Job of the same name that another Workflow created after the clean up
@@ -151,14 +147,14 @@ func runUntilTracking(t *testing.T, s *state) {
 func TestCreateJobDoesNotAdoptOtherWorkflowsJob(t *testing.T) {
 	rec := &jobRecorder{}
 	s, _ := newRaceState(t, rec, leftoverJob())
-	s.workflow.Status.BootOptions.Jobs[jobNameNetboot.String()] = v1alpha2.JobStatus{ExistingJobDeleted: true}
+	s.setJob(jobNameNetboot, v1alpha2.JobStatus{ExistingJobDeleted: true})
 
 	ops := operationsOf(t, []bmcv1alpha1.Action{{PowerAction: toPtr(bmcv1alpha1.PowerHardOff)}})
 	if _, err := s.handleJob(context.Background(), raceHardware, ops, jobNameNetboot); err != nil {
 		t.Fatalf("handleJob: %v", err)
 	}
 
-	if got := s.workflow.Status.BootOptions.Jobs[jobNameNetboot.String()].UID; got != "" {
+	if got := s.job(jobNameNetboot).UID; got != "" {
 		t.Errorf("adopted Job UID %q, want none", got)
 	}
 	if len(s.workflow.Status.Conditions) != 0 {
@@ -178,7 +174,7 @@ func TestHandleJobDoesNotAdoptDeletedJob(t *testing.T) {
 
 	runUntilTracking(t, s)
 
-	tracked := s.workflow.Status.BootOptions.Jobs[jobNameNetboot.String()].UID
+	tracked := s.job(jobNameNetboot).UID
 	live := &bmc.Job{}
 	if err := raw.Get(context.Background(), client.ObjectKey{Name: jobNameNetboot.String(), Namespace: "default"}, live); err != nil {
 		t.Fatalf("tracked Job %q does not exist: %v (events %v)", tracked, err, rec.events)
@@ -200,7 +196,7 @@ func TestCreateJobCacheLagsBehindCreate(t *testing.T) {
 	if fmt.Sprint(rec.events) != fmt.Sprint(want) {
 		t.Errorf("Job events = %v, want %v", rec.events, want)
 	}
-	if got := s.workflow.Status.BootOptions.Jobs[jobNameNetboot.String()].UID; got != "job-1" {
+	if got := s.job(jobNameNetboot).UID; got != "job-1" {
 		t.Errorf("tracked Job UID = %q, want %q", got, "job-1")
 	}
 }
@@ -215,10 +211,10 @@ func TestCreateJobDeletesTasksOfOtherWorkflowsJob(t *testing.T) {
 	}}
 	rec := &jobRecorder{}
 	s, raw := newRaceState(t, rec, leftoverJob(), task)
-	s.workflow.Status.BootOptions.Jobs[jobNameNetboot.String()] = v1alpha2.JobStatus{ExistingJobDeleted: true}
+	s.setJob(jobNameNetboot, v1alpha2.JobStatus{ExistingJobDeleted: true})
 
 	ops := operationsOf(t, []bmcv1alpha1.Action{{PowerAction: toPtr(bmcv1alpha1.PowerHardOff)}})
-	if _, _, err := s.createJob(context.Background(), raceHardware, ops, jobNameNetboot); err != nil {
+	if _, err := s.createJob(context.Background(), raceHardware, ops, jobNameNetboot); err != nil {
 		t.Fatalf("createJob: %v", err)
 	}
 
@@ -235,7 +231,7 @@ func TestHandleJobWaitsForDeletingJob(t *testing.T) {
 	deleting.DeletionTimestamp = &metav1.Time{Time: metav1.Now().Time}
 	rec := &jobRecorder{}
 	s, _ := newRaceState(t, rec, deleting)
-	s.workflow.Status.BootOptions.Jobs[jobNameNetboot.String()] = v1alpha2.JobStatus{ExistingJobDeleted: true}
+	s.setJob(jobNameNetboot, v1alpha2.JobStatus{ExistingJobDeleted: true})
 
 	ops := operationsOf(t, []bmcv1alpha1.Action{{PowerAction: toPtr(bmcv1alpha1.PowerHardOff)}})
 	r, err := s.handleJob(context.Background(), raceHardware, ops, jobNameNetboot)
@@ -245,7 +241,7 @@ func TestHandleJobWaitsForDeletingJob(t *testing.T) {
 	if !r.Requeue {
 		t.Errorf("result %+v does not requeue", r)
 	}
-	if got := s.workflow.Status.BootOptions.Jobs[jobNameNetboot.String()].UID; got != "" {
+	if got := s.job(jobNameNetboot).UID; got != "" {
 		t.Errorf("adopted Job UID %q, want none", got)
 	}
 	if len(s.workflow.Status.Conditions) != 0 {
@@ -253,12 +249,12 @@ func TestHandleJobWaitsForDeletingJob(t *testing.T) {
 	}
 }
 
-// An error reading the Job fails the Workflow: creating the Job anyway would
+// An error reading the Job is returned, and fails the Workflow: creating the Job anyway would
 // hit "already exists" if it is there, which requeues and hides the error.
 func TestHandleJobFailsWhenJobCannotBeRead(t *testing.T) {
 	rec := &jobRecorder{getErr: apierrors.NewForbidden(bmc.GroupVersion.WithResource("jobs").GroupResource(), jobNameNetboot.String(), fmt.Errorf("denied"))}
 	s, _ := newRaceState(t, rec, leftoverJob())
-	s.workflow.Status.BootOptions.Jobs[jobNameNetboot.String()] = v1alpha2.JobStatus{ExistingJobDeleted: true}
+	s.setJob(jobNameNetboot, v1alpha2.JobStatus{ExistingJobDeleted: true})
 
 	ops := operationsOf(t, []bmcv1alpha1.Action{{PowerAction: toPtr(bmcv1alpha1.PowerHardOff)}})
 	if _, err := s.handleJob(context.Background(), raceHardware, ops, jobNameNetboot); err == nil {
@@ -267,7 +263,6 @@ func TestHandleJobFailsWhenJobCannotBeRead(t *testing.T) {
 	if len(rec.events) != 0 {
 		t.Errorf("Job events = %v, want none", rec.events)
 	}
-	if !s.workflow.Status.HasCondition(v1alpha2.BootJobSetupFailed, metav1.ConditionTrue) {
-		t.Errorf("conditions = %+v, want %s", s.workflow.Status.Conditions, v1alpha2.BootJobSetupFailed)
-	}
+	// The error is the Workflow's failure: the reconciler fails the task that booted with it
+	// (TestBootFailureFailsTheTask).
 }

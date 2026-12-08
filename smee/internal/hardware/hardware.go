@@ -40,7 +40,7 @@ type Info struct {
 // OSIE or OS Installation Environment is the data about where the OSIE parts are located.
 //
 // The kernel and initrd are located by KernelURL and InitrdURL, the Hardware's
-// instance.osie, or, for Hardware created through v1alpha1, by BaseURL, Kernel
+// spec.osie, or, for Hardware created through v1alpha1, by BaseURL, Kernel
 // and Initrd as v1alpha1 held them. Only one of the two forms is set.
 type OSIE struct {
 	// KernelURL is the URL of the kernel: absolute, or a reference relative to

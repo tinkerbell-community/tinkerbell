@@ -64,7 +64,7 @@ func TestCRDModePatternMatchesParseMode(t *testing.T) {
 	if err := yaml.Unmarshal(crd.TinkerbellDefaults["hardware.tinkerbell.org"], &c); err != nil {
 		t.Fatal(err)
 	}
-	// The files are spec.instance.osie.files in v1alpha2, and were
+	// The files are spec.osie.files in v1alpha2, and were
 	// spec.metadata.osieFiles in v1alpha1, which is converted to them.
 	for _, v := range c.Spec.Versions {
 		spec := v.Schema.OpenAPIV3Schema.Properties["spec"]
@@ -73,7 +73,7 @@ func TestCRDModePatternMatchesParseMode(t *testing.T) {
 		case "v1alpha1":
 			mode = spec.Properties["metadata"].Properties["osieFiles"].Items.Schema.Properties["mode"]
 		case "v1alpha2":
-			mode = spec.Properties["instance"].Properties["osie"].Properties["files"].Items.Schema.Properties["mode"]
+			mode = spec.Properties["osie"].Properties["files"].Items.Schema.Properties["mode"]
 		default:
 			t.Fatalf("unexpected Hardware version %s", v.Name)
 		}

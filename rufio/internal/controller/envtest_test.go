@@ -21,6 +21,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/pkg/conversionwebhook"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -57,7 +58,8 @@ type fakeBMCs struct {
 }
 
 func (f *fakeBMCs) clientFunc() controller.ClientFunc {
-	return func(ctx context.Context, log logr.Logger, host, username, password string, opts *controller.BMCOptions) (*bmclib.Client, error) {
+	return func(ctx context.Context, log logr.Logger, conn *bmcv2.Connection, creds controller.Credentials) (*bmclib.Client, error) {
+		host := conn.Host
 		caller := "?"
 		if s, ok := log.GetSink().(controllerSink); ok {
 			caller = s.controller
@@ -69,7 +71,7 @@ func (f *fakeBMCs) clientFunc() controller.ClientFunc {
 		if !ok {
 			return nil, fmt.Errorf("no BMC at %s", host)
 		}
-		return newTestClient(p)(ctx, log, host, username, password, opts)
+		return newTestClient(p)(ctx, log, conn, creds)
 	}
 }
 
@@ -199,8 +201,8 @@ func TestRufioAgainstAPIServer(t *testing.T) {
 	// A v1alpha2 Hardware with a BMC connection of its own.
 	hw2 := &v1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "hw2"},
-		Spec: v1alpha2.HardwareSpec{BMC: &v1alpha2.BMC{Connection: &bmcv2.Connection{
-			Host: "10.0.0.2", CredentialsRef: bmcv2.SimpleReference{Namespace: "default", Name: "bmc-auth"},
+		Spec: v1alpha2.HardwareSpec{BMC: &v1alpha2.HardwareBMC{Connection: bmcv2.Connection{
+			Host: "10.0.0.2", CredentialsSecretRef: &bmcv2.CredentialsSecretReference{Name: "bmc-auth"},
 		}}},
 	}
 	for _, o := range []client.Object{secret, machine, hw1, hw2} {
@@ -217,11 +219,11 @@ func TestRufioAgainstAPIServer(t *testing.T) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(hw1), got); err != nil {
 			return false, err.Error()
 		}
-		ok := got.Spec.BMC != nil && got.Spec.BMC.Connection != nil && got.Spec.BMC.Connection.Host == "10.0.0.1" &&
+		ok := got.Spec.BMC != nil && got.Spec.BMC.Host == "10.0.0.1" &&
 			got.Annotations[conversion.AnnotationMachine] == "default/m1" &&
-			bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCContactable, bmcv2.ConditionStatusTrue) &&
-			bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCPowerState, bmcv2.ConditionStatusOn)
-		return ok, fmt.Sprintf("bmc %+v, annotations %v, conditions %v", got.Spec.BMC, got.Annotations, conditionSummary(got.Status.Conditions))
+			meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha2.HardwareConditionContactable) &&
+			meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha2.HardwareConditionPoweredOn)
+		return ok, fmt.Sprintf("bmc %+v, annotations %v, conditions %v", got.Spec.BMC, got.Annotations, conditionTriples(got.Status.Conditions))
 	})
 	// v1alpha1 clients still read the Hardware they created.
 	got1 := &tinkerbell.Hardware{}
@@ -238,8 +240,8 @@ func TestRufioAgainstAPIServer(t *testing.T) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(hw2), got); err != nil {
 			return false, err.Error()
 		}
-		return bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCContactable, bmcv2.ConditionStatusTrue) &&
-			bmcv2.HasConditionStatus(got.Status.Conditions, bmcv2.ConditionTypeBMCPowerState, bmcv2.ConditionStatusOff), fmt.Sprint(conditionSummary(got.Status.Conditions))
+		return meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha2.HardwareConditionContactable) &&
+			meta.IsStatusConditionFalse(got.Status.Conditions, v1alpha2.HardwareConditionPoweredOn), fmt.Sprint(conditionTriples(got.Status.Conditions))
 	})
 
 	// A Job created through v1alpha1 runs against its Machine and reads back,
@@ -285,8 +287,8 @@ func TestRufioAgainstAPIServer(t *testing.T) {
 	job2 := &bmcv2.Job{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "job2"},
 		Spec: bmcv2.JobSpec{
-			HardwareRef: &bmcv2.SimpleReference{Namespace: "default", Name: "hw2"},
-			Operations:  []bmcv2.Operations{powerOp(bmcv2.PowerActionOn)},
+			HardwareRef: &bmcv2.SimpleReference{Name: "hw2"},
+			Operations:  []bmcv2.Operation{powerOp(bmcv2.PowerOperationOn)},
 		},
 	}
 	if err := c.Create(ctx, job2); err != nil {

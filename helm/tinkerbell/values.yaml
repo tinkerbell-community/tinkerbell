@@ -39,6 +39,10 @@ deployment:
       backendKubeQPS: 100
       bindAddress: "" # sets TINKERBELL_BIND_ADDRESS_V4, the --bind-address-v4 flag
       disableHttpToHttpsRedirect: false # set true to stop auto-redirecting plain HTTP requests to HTTPS when TLS is enabled
+      # Needs Secret create, get and update to keep the backups of the move of stored
+      # objects; the chart grants them in the release namespace only (Role
+      # <release>-tinkerbell-migration-backup), never cluster-wide, and Tinkerbell
+      # writes every backup there, whatever the namespace of the object.
       enableCRDMigrations: true
       # Remove the CRDs of the kinds that only exist in v1alpha1 (Template,
       # WorkflowRuleSet, bmc Machine and Task) once their objects have moved to
@@ -46,6 +50,14 @@ deployment:
       # those kinds must move to v1alpha2 first; see "Removing the v1alpha1-only
       # CRDs" in docs/technical/v1alpha2/MIGRATION.md.
       enableDeprecatedCRDRemoval: false
+      # Let the move of stored objects to upstream's v1alpha2 shape drop what has
+      # no place in it (a credentials Secret in another namespace, an interface
+      # without a valid MAC, ...), noting the dropped paths in the annotation
+      # tinkerbell.org/migration-dropped. Needs enableCRDMigrations. Without it
+      # the migration fails and lists the objects, and the pod stays not ready.
+      # It does not override a backup that does not fit in a Secret. See
+      # "Moving from v1alpha1 to v1alpha2" in docs/technical/v1alpha2/MIGRATION.md.
+      migrationAllowLossy: false
       # The API server calls this webhook to serve v1alpha1 Hardware, Workflows and
       # Jobs, which are stored as v1alpha2. Tinkerbell creates the certificate Secret
       # and points the CRDs at the Service (see conversionWebhook below).
@@ -290,7 +302,9 @@ deployment:
       initialDelaySeconds: 0
       periodSeconds: 5
       timeoutSeconds: 5
-      failureThreshold: 30
+      # 30 minutes. The startup includes the CRD migration of an upgrade, which runs before /healthcheck
+      # is served, at about five API requests per stored object (docs/technical/v1alpha2/MIGRATION.md).
+      failureThreshold: 360
       successThreshold: 1
   tolerations: []
   topologySpreadConstraints: []

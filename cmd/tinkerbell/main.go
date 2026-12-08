@@ -9,7 +9,7 @@ import (
 )
 
 //go:generate sh -c "cd ../../api && $(cd ../cmd/tinkerbell && go tool -n controller-gen) crd webhook paths=./... output:crd:artifacts:config=../crd/bases"
-//go:generate go run ../../script/crdtrim ../../crd/bases/tinkerbell.org_tasks.yaml:v1alpha1
+//go:generate go run ../../script/crdtrim ../../crd/bases/tinkerbell.org_tasks.yaml:v1alpha1 ../../crd/bases/tinkerbell.org_hardware.yaml:v1alpha1:descriptions
 //go:generate sh -c "cd ../../api && $(cd ../cmd/tinkerbell && go tool -n controller-gen) paths=./... object:headerFile=../script/boilerplate.go.txt"
 //go:generate go tool buf generate ../.. --config ../../buf.yaml --template ../../buf.gen.yaml --output ../../
 func main() {

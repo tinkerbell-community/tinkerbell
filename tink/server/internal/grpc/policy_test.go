@@ -2,7 +2,6 @@ package grpc
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -14,44 +13,55 @@ import (
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"github.com/tinkerbell/tinkerbell/pkg/proto"
 	"github.com/tinkerbell/tinkerbell/pkg/template/funcmap"
+	"github.com/tinkerbell/tinkerbell/tink/internal/engine"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// pattern decodes a Quamina pattern of Agent attributes.
-func pattern(t *testing.T, s string) v1alpha2.AgentAttributes {
-	t.Helper()
-	var a v1alpha2.AgentAttributes
-	if err := json.Unmarshal([]byte(s), &a); err != nil {
-		t.Fatal(err)
-	}
-	return a
-}
+// Quamina patterns of a Policy rule address upstream's Attributes record, which the server builds from
+// what the Agent reports (inBandAttributesFromAgent). WorkflowRuleSets keep the legacy pkg/data shape.
+const (
+	serialPattern = `{"chassis":{"serialNumber":["12345"]}}`
+	prefixPattern = `{"chassis":{"serialNumber":[{"prefix":"123"}]}}`
+	anyMACPattern = `{"networkInterfaces":{"ports":{"mac":[{"wildcard":"*"}]}}}`
+)
 
-func serialPolicy(t *testing.T, name, namespace string, patterns ...string) v1alpha2.Policy {
-	t.Helper()
-	rule := v1alpha2.WorkflowRule{
+// policyRule is a workflowAutoCreation rule whose Workflow has two tasks, the first named after the rule.
+func policyRule(name string, priority int32, pattern string) v1alpha2.WorkflowRule {
+	return v1alpha2.WorkflowRule{
+		Name:              name,
+		Priority:          priority,
+		AttributesPattern: v1alpha2.AttributesPattern(apiextensionsv1.JSON{Raw: []byte(pattern)}),
 		Config: v1alpha2.WorkflowConfig{
 			AddAttributes:  true,
-			Disabled:       toPtr(false),
-			Globals:        &v1alpha2.Extra{TemplateMap: map[string]string{"site": "lab"}},
+			TaskInputs:     v1alpha2.TaskInputs{Vars: map[string]string{"site": "lab"}},
 			References:     map[string]v1alpha2.Reference{"cfg": {Name: "cfg", Resource: "configmaps", Version: "v1"}},
 			TimeoutSeconds: toPtr(int64(1800)),
 			Tasks: []v1alpha2.WorkflowTaskConfig{
-				{TaskRef: v1alpha2.SimpleReference{Name: "inventory"}, TimeoutSeconds: toPtr(int64(300)), Extra: &v1alpha2.Extra{Env: map[string]string{"A": "b"}}},
-				{TaskRef: v1alpha2.SimpleReference{Name: "provision", Namespace: namespace}},
+				{Name: "inventory", TaskRef: v1alpha2.SimpleReference{Name: name}, TimeoutSeconds: toPtr(int64(300)), TaskInputs: v1alpha2.TaskInputs{Env: map[string]string{"A": "b"}}},
+				{Name: "provision", TaskRef: v1alpha2.SimpleReference{Name: "provision"}},
 			},
 		},
 	}
-	for _, p := range patterns {
-		rule.Rules = append(rule.Rules, pattern(t, p))
-	}
+}
+
+func policyOf(name, namespace string, rules ...v1alpha2.WorkflowRule) v1alpha2.Policy {
 	return v1alpha2.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID("uid-" + name)},
-		Spec:       v1alpha2.PolicySpec{Rules: v1alpha2.Rules{WorkflowAutoCreation: []v1alpha2.WorkflowRule{rule}}},
+		Spec:       v1alpha2.PolicySpec{WorkflowAutoCreation: &v1alpha2.WorkflowAutoCreationRules{Rules: rules}},
 	}
+}
+
+// serialPolicy is a Policy with one rule at priority 0 for each pattern.
+func serialPolicy(name, namespace string, patterns ...string) v1alpha2.Policy {
+	var rules []v1alpha2.WorkflowRule
+	for i, p := range patterns {
+		rules = append(rules, policyRule(name+"-"+string(rune('a'+i)), 0, p))
+	}
+	return policyOf(name, namespace, rules...)
 }
 
 type enrollmentSources struct {
@@ -85,31 +95,33 @@ func (e *enrollmentSources) handler() *Handler {
 
 var serialAttributes = &proto.AgentAttributes{Chassis: &proto.Chassis{Serial: toPtr("12345")}}
 
-func enrollmentHardware(namespace string, enabled bool) *v1alpha2.Hardware {
+func enrollmentHardware(enabled bool) *v1alpha2.Hardware {
 	return &v1alpha2.Hardware{
-		ObjectMeta: metav1.ObjectMeta{Name: "hw", Namespace: namespace},
-		Spec:       v1alpha2.HardwareSpec{AgentID: "agent-1", Auto: v1alpha2.AutoCapabilities{EnrollmentEnabled: enabled}},
+		ObjectMeta: metav1.ObjectMeta{Name: "hw", Namespace: "tink"},
+		Spec: v1alpha2.HardwareSpec{
+			Agent:     &v1alpha2.Agent{ID: "agent-1"},
+			Workflows: &v1alpha2.HardwareWorkflows{EnrollmentEnabled: toPtr(enabled)},
+		},
 	}
 }
 
 func TestEnrollPolicy(t *testing.T) {
-	src := &enrollmentSources{policies: []v1alpha2.Policy{serialPolicy(t, "enroll", "tink", `{"chassis":{"serial":["12345"]}}`)}}
-	err := src.handler().enroll(context.Background(), "agent-1", convert(serialAttributes), enrollmentHardware("tink", true))
+	src := &enrollmentSources{policies: []v1alpha2.Policy{serialPolicy("enroll", "tink", serialPattern)}}
+	err := src.handler().enroll(context.Background(), "agent-1", convert(serialAttributes), enrollmentHardware(true))
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("err = %v, want NotFound until the Workflow renders", err)
 	}
 	if src.created == nil {
 		t.Fatal("no Workflow created")
 	}
-	hwRef := &v1alpha2.WorkflowHardware{HardwareRef: &v1alpha2.SimpleReference{Name: "hw", Namespace: "tink"}}
+	hw := v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: "hw"}}
 	want := v1alpha2.WorkflowSpec{
-		Disabled:       toPtr(false),
-		Globals:        &v1alpha2.Extra{TemplateMap: map[string]string{"site": "lab"}},
 		References:     map[string]v1alpha2.Reference{"cfg": {Name: "cfg", Resource: "configmaps", Version: "v1"}},
 		TimeoutSeconds: toPtr(int64(1800)),
+		TaskInputs:     v1alpha2.TaskInputs{Vars: map[string]string{"site": "lab"}},
 		Tasks: []v1alpha2.WorkflowTask{
-			{AgentID: "agent-1", TaskRef: v1alpha2.SimpleReference{Name: "inventory"}, TimeoutSeconds: toPtr(int64(300)), Extra: &v1alpha2.Extra{Env: map[string]string{"A": "b"}}, Hardware: hwRef},
-			{AgentID: "agent-1", TaskRef: v1alpha2.SimpleReference{Name: "provision", Namespace: "tink"}, Hardware: hwRef},
+			{Name: "inventory", Target: hw, TaskRef: &v1alpha2.SimpleReference{Name: "enroll-a"}, TimeoutSeconds: toPtr(int64(300)), TaskInputs: v1alpha2.TaskInputs{Env: map[string]string{"A": "b"}}},
+			{Name: "provision", Target: hw, TaskRef: &v1alpha2.SimpleReference{Name: "provision"}},
 		},
 	}
 	if d := cmp.Diff(want, src.created.Spec); d != "" {
@@ -119,11 +131,72 @@ func TestEnrollPolicy(t *testing.T) {
 	if m.Name != "enrollment-agent-1" || m.Namespace != "tink" || m.Labels["tinkerbell.org/auto-enrollment"] != "true" || m.Annotations[constant.AttributesAnnotation] == "" {
 		t.Errorf("metadata = %+v", m)
 	}
+	if _, ok := m.Annotations[engine.AnnotationDisabled]; ok {
+		t.Error("a rule that does not disable its Workflow sets no disabled annotation")
+	}
 	if d := cmp.Diff([]metav1.OwnerReference{{APIVersion: "tinkerbell.org/v1alpha2", Kind: "Policy", Name: "enroll", UID: "uid-enroll"}}, m.OwnerReferences); d != "" {
 		t.Errorf("owner (-want +got):\n%s", d)
 	}
 	if _, ok := m.Annotations[conversion.AnnotationTemplate]; ok {
 		t.Error("a Policy's Workflow is native")
+	}
+}
+
+// TestEnrollHardwarelessAgent verifies the Workflow of an Agent that has no Hardware runs on an Agent of its
+// own: spec.agents holds the Agent, with enrollment authentication (D8), and its tasks target it.
+func TestEnrollHardwarelessAgent(t *testing.T) {
+	disabled := policyRule("serial", 0, serialPattern)
+	disabled.Config.Disabled = toPtr(true)
+	tests := map[string]struct {
+		policy      v1alpha2.Policy
+		hardware    *v1alpha2.Hardware
+		wantAgents  []v1alpha2.WorkflowAgent
+		wantTargets v1alpha2.WorkflowTaskTarget
+		wantHeld    bool
+	}{
+		"no Hardware": {
+			policy: serialPolicy("p", "tink", serialPattern),
+			wantAgents: []v1alpha2.WorkflowAgent{{
+				ID:             "agent-1",
+				Authentication: v1alpha2.WorkflowAgentAuthentication{Enrollment: &v1alpha2.WorkflowAgentEnrollment{}},
+			}},
+			wantTargets: v1alpha2.WorkflowTaskTarget{AgentID: "agent-1"},
+		},
+		"Hardware": {
+			policy:      serialPolicy("p", "tink", serialPattern),
+			hardware:    enrollmentHardware(true),
+			wantTargets: v1alpha2.WorkflowTaskTarget{HardwareRef: &v1alpha2.SimpleReference{Name: "hw"}},
+		},
+		"disabled rule holds the Workflow with the annotation": {
+			policy: policyOf("p", "tink", disabled),
+			wantAgents: []v1alpha2.WorkflowAgent{{
+				ID:             "agent-1",
+				Authentication: v1alpha2.WorkflowAgentAuthentication{Enrollment: &v1alpha2.WorkflowAgentEnrollment{}},
+			}},
+			wantTargets: v1alpha2.WorkflowTaskTarget{AgentID: "agent-1"},
+			wantHeld:    true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			src := &enrollmentSources{policies: []v1alpha2.Policy{tt.policy}}
+			err := src.handler().enroll(context.Background(), "agent-1", convert(serialAttributes), tt.hardware)
+			if status.Code(err) != codes.NotFound || src.created == nil {
+				t.Fatalf("err = %v, created = %v; want a Workflow and NotFound", err, src.created)
+			}
+			if d := cmp.Diff(tt.wantAgents, src.created.Spec.Agents); d != "" {
+				t.Errorf("spec.agents (-want +got):\n%s", d)
+			}
+			for _, task := range src.created.Spec.Tasks {
+				if d := cmp.Diff(tt.wantTargets, task.Target); d != "" {
+					t.Errorf("task %s target (-want +got):\n%s", task.Name, d)
+				}
+			}
+			reason, held := src.created.Annotations[engine.AnnotationDisabled]
+			if held != tt.wantHeld || (held && reason == "") {
+				t.Errorf("disabled annotation = %q (set %v), want set %v with a reason", reason, held, tt.wantHeld)
+			}
+		})
 	}
 }
 
@@ -171,11 +244,11 @@ tasks:
 	if ref := metav1.GetControllerOf(src.created); ref != nil || src.created.OwnerReferences[0].Kind != "Policy" {
 		t.Errorf("owners = %+v, want the Policy", src.created.OwnerReferences)
 	}
-	want := []v1alpha2.WorkflowTask{{AgentID: "agent-1", TaskRef: v1alpha2.SimpleReference{Name: "enroll-inventory", Namespace: "tink"}}}
-	if d := cmp.Diff(want, src.created.Spec.Tasks); d != "" {
-		t.Errorf("tasks (-want +got):\n%s", d)
+	if len(src.created.Spec.Tasks) != 1 || src.created.Spec.Tasks[0].TaskRef == nil || src.created.Spec.Tasks[0].TaskRef.Name != "enroll-inventory" ||
+		src.created.Spec.Tasks[0].Target.AgentID != "agent-1" {
+		t.Errorf("tasks = %+v, want enroll-inventory on agent-1", src.created.Spec.Tasks)
 	}
-	if src.created.Spec.Globals.TemplateMap["site"] != "lab" || *src.created.Spec.TimeoutSeconds != 1800 {
+	if src.created.Spec.Vars["site"] != "lab" || *src.created.Spec.TimeoutSeconds != 1800 {
 		t.Errorf("spec = %+v", src.created.Spec)
 	}
 
@@ -205,36 +278,29 @@ func TestEnrollBestMatch(t *testing.T) {
 		hardware   *v1alpha2.Hardware
 		wantPolicy string // the Policy the Workflow comes from; "" for the rule set, "-" for none
 	}{
-		"Policy matching more patterns wins": {
-			policies:   []v1alpha2.Policy{serialPolicy(t, "p", "tink", exact, prefix)},
-			ruleSets:   []tinkerbell.WorkflowRuleSet{ruleSet(exact)},
+		"Policy rule of a higher priority wins": {
+			policies:   []v1alpha2.Policy{policyOf("p", "tink", policyRule("r", 2, serialPattern))},
+			ruleSets:   []tinkerbell.WorkflowRuleSet{ruleSet(exact, prefix)},
 			wantPolicy: "p",
 		},
-		"rule set matching more patterns wins": {
-			policies: []v1alpha2.Policy{serialPolicy(t, "p", "tink", exact)},
-			ruleSets: []tinkerbell.WorkflowRuleSet{ruleSet(exact, prefix)},
+		"patterns matched count only among rule sets, so the first name wins at the same priority": {
+			policies:   []v1alpha2.Policy{serialPolicy("p", "tink", serialPattern)},
+			ruleSets:   []tinkerbell.WorkflowRuleSet{ruleSet(exact, prefix)},
+			wantPolicy: "p",
 		},
 		"Policy that does not match": {
-			policies: []v1alpha2.Policy{serialPolicy(t, "p", "tink", `{"chassis":{"serial":["999"]}}`)},
+			policies: []v1alpha2.Policy{serialPolicy("p", "tink", `{"chassis":{"serialNumber":["999"]}}`)},
 			ruleSets: []tinkerbell.WorkflowRuleSet{ruleSet(exact)},
 		},
 		"Policy outside the Hardware's namespace": {
-			policies:   []v1alpha2.Policy{serialPolicy(t, "p", "other", exact)},
-			hardware:   enrollmentHardware("tink", true),
-			wantPolicy: "-",
-		},
-		"Policy rule naming another namespace": {
-			policies: func() []v1alpha2.Policy {
-				p := serialPolicy(t, "p", "tink", exact)
-				p.Spec.Rules.WorkflowAutoCreation[0].Config.Namespace = "other"
-				return []v1alpha2.Policy{p}
-			}(),
+			policies:   []v1alpha2.Policy{serialPolicy("p", "other", serialPattern)},
+			hardware:   enrollmentHardware(true),
 			wantPolicy: "-",
 		},
 		"Policy rule without tasks": {
 			policies: func() []v1alpha2.Policy {
-				p := serialPolicy(t, "p", "tink", exact)
-				p.Spec.Rules.WorkflowAutoCreation[0].Config.Tasks = nil
+				p := serialPolicy("p", "tink", serialPattern)
+				p.Spec.WorkflowAutoCreation.Rules[0].Config.Tasks = nil
 				return []v1alpha2.Policy{p}
 			}(),
 			wantPolicy: "-",
@@ -267,50 +333,125 @@ func TestEnrollBestMatch(t *testing.T) {
 	}
 }
 
+// TestEnrollmentPriority verifies decision D12: the highest priority wins, whatever the number of patterns
+// matched. WorkflowRuleSets have priority 0 and, among themselves, more matched patterns win.
+func TestEnrollmentPriority(t *testing.T) {
+	ruleSet := func(name string, patterns ...string) tinkerbell.WorkflowRuleSet {
+		return tinkerbell.WorkflowRuleSet{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tink", UID: types.UID("uid-" + name)},
+			Spec: tinkerbell.WorkflowRuleSetSpec{
+				Rules:    patterns,
+				Workflow: tinkerbell.WorkflowRuleSetWorkflow{Template: tinkerbell.TemplateConfig{Ref: "tpl", AgentValue: "device_1"}},
+			},
+		}
+	}
+	exact := `{"chassis":{"serial":["12345"]}}`
+	prefix := `{"chassis":{"serial":[{"prefix":"123"}]}}`
+	tests := map[string]struct {
+		policies []v1alpha2.Policy
+		ruleSets []tinkerbell.WorkflowRuleSet
+		want     string // "Policy/<name>/<rule>" or "WorkflowRuleSet/<name>"
+	}{
+		"a Policy rule with priority 10 beats a rule set with more matched patterns": {
+			policies: []v1alpha2.Policy{policyOf("zzz", "tink", policyRule("r", 10, serialPattern))},
+			ruleSets: []tinkerbell.WorkflowRuleSet{ruleSet("aaa", exact, prefix)},
+			want:     "Policy/zzz/r",
+		},
+		"two rule sets at priority 0 compare by matched patterns": {
+			ruleSets: []tinkerbell.WorkflowRuleSet{ruleSet("aaa", exact), ruleSet("zzz", exact, prefix)},
+			want:     "WorkflowRuleSet/zzz",
+		},
+		"the higher of two rules of a Policy wins over a first name": {
+			policies: []v1alpha2.Policy{policyOf("p", "tink", policyRule("a", 1, serialPattern), policyRule("z", 5, serialPattern))},
+			want:     "Policy/p/z",
+		},
+		"a Policy rule of a lower priority loses to a Policy of a later name": {
+			policies: []v1alpha2.Policy{policyOf("a", "tink", policyRule("r", 1, serialPattern)), policyOf("z", "tink", policyRule("r", 2, serialPattern))},
+			want:     "Policy/z/r",
+		},
+		"at the same priority the first namespace and name win, rule sets and Policies alike": {
+			policies: []v1alpha2.Policy{policyOf("zzz", "tink", policyRule("r", 0, serialPattern))},
+			ruleSets: []tinkerbell.WorkflowRuleSet{ruleSet("aaa", exact)},
+			want:     "WorkflowRuleSet/aaa",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The result must not depend on the order the backend lists them in.
+			for _, reversed := range []bool{false, true} {
+				policies := append([]v1alpha2.Policy(nil), tt.policies...)
+				ruleSets := append([]tinkerbell.WorkflowRuleSet(nil), tt.ruleSets...)
+				if reversed {
+					for i, j := 0, len(policies)-1; i < j; i, j = i+1, j-1 {
+						policies[i], policies[j] = policies[j], policies[i]
+					}
+					for i, j := 0, len(ruleSets)-1; i < j; i, j = i+1, j-1 {
+						ruleSets[i], ruleSets[j] = ruleSets[j], ruleSets[i]
+					}
+				}
+				src := &enrollmentSources{policies: policies, ruleSets: ruleSets}
+				_ = src.handler().enroll(context.Background(), "agent-1", convert(serialAttributes), nil)
+				if src.created == nil {
+					t.Fatal("no Workflow created")
+				}
+				o := src.created.OwnerReferences[0]
+				got := o.Kind + "/" + o.Name
+				if o.Kind == "Policy" {
+					got += "/" + src.created.Spec.Tasks[0].TaskRef.Name
+				}
+				if got != tt.want {
+					t.Fatalf("Workflow created from %s, want %s (reversed %v)", got, tt.want, reversed)
+				}
+			}
+		})
+	}
+}
+
 func TestEnrollPolicyDisabledHardware(t *testing.T) {
-	src := &enrollmentSources{policies: []v1alpha2.Policy{serialPolicy(t, "p", "tink", `{"chassis":{"serial":["12345"]}}`)}}
-	err := src.handler().enroll(context.Background(), "agent-1", convert(serialAttributes), enrollmentHardware("tink", false))
+	src := &enrollmentSources{policies: []v1alpha2.Policy{serialPolicy("p", "tink", serialPattern)}}
+	err := src.handler().enroll(context.Background(), "agent-1", convert(serialAttributes), enrollmentHardware(false))
 	if status.Code(err) != codes.FailedPrecondition || src.created != nil {
 		t.Fatalf("err = %v, created = %v; want enrollment refused", err, src.created)
 	}
 }
 
 // TestEnrollPolicyOrder verifies the Policy that enrolls an Agent does not depend on the order the
-// backend lists Policies in: of several matching the same number of patterns, the first by namespace and
-// name wins, and one matching more patterns wins over a first name.
+// backend lists Policies in: of several rules of the same priority, the first by namespace, Policy and
+// rule name wins, and one of a higher priority wins over a first name.
 func TestEnrollPolicyOrder(t *testing.T) {
-	serial := `{"chassis":{"serial":["12345"]}}`
-	anyMAC := `{"networkInterfaces":{"mac":[{"wildcard":"*"}]}}`
 	tests := map[string]struct {
-		policies  func(t *testing.T) []v1alpha2.Policy
+		policies  func() []v1alpha2.Policy
 		wantOwner string
 	}{
 		"tie goes to the first name": {
-			policies: func(t *testing.T) []v1alpha2.Policy {
-				t.Helper()
-				return []v1alpha2.Policy{serialPolicy(t, "zzz-default", "tink", anyMAC), serialPolicy(t, "server", "tink", serial)}
+			policies: func() []v1alpha2.Policy {
+				return []v1alpha2.Policy{policyOf("zzz-default", "tink", policyRule("any", 0, anyMACPattern)), policyOf("server", "tink", policyRule("serial", 0, serialPattern))}
 			},
-			wantOwner: "tink/server",
+			wantOwner: "tink/server/serial",
 		},
 		"tie goes to the first namespace": {
-			policies: func(t *testing.T) []v1alpha2.Policy {
-				t.Helper()
-				return []v1alpha2.Policy{serialPolicy(t, "a", "zone-b", serial), serialPolicy(t, "z", "zone-a", serial)}
+			policies: func() []v1alpha2.Policy {
+				return []v1alpha2.Policy{policyOf("a", "zone-b", policyRule("r", 0, serialPattern)), policyOf("z", "zone-a", policyRule("r", 0, serialPattern))}
 			},
-			wantOwner: "zone-a/z",
+			wantOwner: "zone-a/z/r",
 		},
-		"more matching patterns win over a first name": {
-			policies: func(t *testing.T) []v1alpha2.Policy {
-				t.Helper()
-				return []v1alpha2.Policy{serialPolicy(t, "zzz-default", "tink", anyMAC, serial), serialPolicy(t, "server", "tink", serial)}
+		"tie in one Policy goes to the first rule name": {
+			policies: func() []v1alpha2.Policy {
+				return []v1alpha2.Policy{policyOf("p", "tink", policyRule("b-rule", 0, serialPattern), policyRule("a-rule", 0, serialPattern)), policyOf("q", "tink", policyRule("c-rule", 0, serialPattern))}
 			},
-			wantOwner: "tink/zzz-default",
+			wantOwner: "tink/p/a-rule",
+		},
+		"a higher priority wins over a first name": {
+			policies: func() []v1alpha2.Policy {
+				return []v1alpha2.Policy{policyOf("zzz-default", "tink", policyRule("any", 5, anyMACPattern)), policyOf("server", "tink", policyRule("serial", 0, serialPattern))}
+			},
+			wantOwner: "tink/zzz-default/any",
 		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			// The result must not depend on the order the backend lists the Policies in.
-			for _, policies := range [][]v1alpha2.Policy{tt.policies(t), {tt.policies(t)[1], tt.policies(t)[0]}} {
+			for _, policies := range [][]v1alpha2.Policy{tt.policies(), {tt.policies()[1], tt.policies()[0]}} {
 				src := &enrollmentSources{policies: policies}
 				attr := convert(&proto.AgentAttributes{
 					Chassis: &proto.Chassis{Serial: toPtr("12345")},
@@ -320,9 +461,10 @@ func TestEnrollPolicyOrder(t *testing.T) {
 				if src.created == nil {
 					t.Fatal("no Workflow created")
 				}
-				if got := src.created.Namespace + "/" + src.created.OwnerReferences[0].Name; got != tt.wantOwner {
-					t.Fatalf("Workflow created from Policy %q, want %q (listed as %v/%v, %v/%v)", got, tt.wantOwner,
-						policies[0].Namespace, policies[0].Name, policies[1].Namespace, policies[1].Name)
+				// The first task's Task is named after the rule (policyRule).
+				got := src.created.Namespace + "/" + src.created.OwnerReferences[0].Name + "/" + src.created.Spec.Tasks[0].TaskRef.Name
+				if got != tt.wantOwner {
+					t.Fatalf("Workflow created from %q, want %q", got, tt.wantOwner)
 				}
 			}
 		})

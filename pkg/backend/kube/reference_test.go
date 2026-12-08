@@ -26,8 +26,8 @@ func TestResolveReferences(t *testing.T) {
 	hw := &v1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Name: "machine1", Namespace: "tink-system"},
 		Spec: v1alpha2.HardwareSpec{References: map[string]v1alpha2.Reference{
-			"cm":     {Name: "cm1", Namespace: "tink-system", Version: "v1", Resource: "configmaps"},
-			"secret": {Name: "s1", Namespace: "tink-system", Version: "v1", Resource: "secrets"},
+			"cm":     {Name: "cm1", Version: "v1", Resource: "configmaps"},
+			"secret": {Name: "s1", Version: "v1", Resource: "secrets"},
 		}},
 	}
 
@@ -88,45 +88,40 @@ func TestResolveReferences(t *testing.T) {
 	}
 }
 
+// TestResolveReferencesRejectsOutOfScopeNamespace: a reference is read in the
+// namespace of the object holding it, so one held by an object outside the
+// backend's namespaces is not read.
 func TestResolveReferencesRejectsOutOfScopeNamespace(t *testing.T) {
-	tests := map[string]string{
-		"different namespace": "shared",
-		"cluster-scoped":      "",
+	dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	b := &Backend{
+		Namespaces:                      []string{"tink-system", "tink-other"},
+		dynamicClient:                   dynamicClient,
+		HardwareReferenceAllowListRules: []string{`{"source":{"namespace":["shared"]}}`},
 	}
-	for name, referenceNamespace := range tests {
-		t.Run(name, func(t *testing.T) {
-			dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
-			b := &Backend{
-				Namespaces:                      []string{"tink-system", "tink-other"},
-				dynamicClient:                   dynamicClient,
-				HardwareReferenceAllowListRules: []string{`{"source":{"namespace":["tink-system"]}}`},
-			}
-			hw := &v1alpha2.Hardware{
-				ObjectMeta: metav1.ObjectMeta{Name: "machine1", Namespace: "tink-system"},
-				Spec: v1alpha2.HardwareSpec{References: map[string]v1alpha2.Reference{
-					"cm": {Name: "cm1", Namespace: referenceNamespace, Version: "v1", Resource: "configmaps"},
-				}},
-			}
+	hw := &v1alpha2.Hardware{
+		ObjectMeta: metav1.ObjectMeta{Name: "machine1", Namespace: "shared"},
+		Spec: v1alpha2.HardwareSpec{References: map[string]v1alpha2.Reference{
+			"cm": {Name: "cm1", Version: "v1", Resource: "configmaps"},
+		}},
+	}
 
-			got, err := resolveHardware(b, hw)
-			if err == nil {
-				t.Fatal("expected out-of-scope reference error")
-			}
-			if len(got) != 0 {
-				t.Fatalf("resolved out-of-scope references: %v", got)
-			}
-			if actions := dynamicClient.Actions(); len(actions) != 0 {
-				t.Fatalf("made API calls for out-of-scope reference: %v", actions)
-			}
-		})
+	got, err := resolveHardware(b, hw)
+	if err == nil {
+		t.Fatal("expected out-of-scope reference error")
+	}
+	if len(got) != 0 {
+		t.Fatalf("resolved out-of-scope references: %v", got)
+	}
+	if actions := dynamicClient.Actions(); len(actions) != 0 {
+		t.Fatalf("made API calls for out-of-scope reference: %v", actions)
 	}
 }
 
 func TestResolveReferencesRejectsIncompleteReferences(t *testing.T) {
 	tests := map[string]v1alpha2.Reference{
-		"name":     {Namespace: "tink-system", Version: "v1", Resource: "configmaps"},
-		"version":  {Namespace: "tink-system", Name: "cm1", Resource: "configmaps"},
-		"resource": {Namespace: "tink-system", Name: "cm1", Version: "v1"},
+		"name":     {Version: "v1", Resource: "configmaps"},
+		"version":  {Name: "cm1", Resource: "configmaps"},
+		"resource": {Name: "cm1", Version: "v1"},
 	}
 	for missingField, reference := range tests {
 		t.Run(missingField, func(t *testing.T) {
@@ -150,6 +145,10 @@ func TestResolveReferencesRejectsIncompleteReferences(t *testing.T) {
 	}
 }
 
+// TestResolveReferencesClusterScoped: upstream's Reference names no namespace,
+// so the referent is always read in the namespace of the object holding it and a
+// cluster-scoped resource cannot be referenced. The attempt is an error, not a
+// silent empty result. (Before, an empty reference namespace meant cluster scope.)
 func TestResolveReferencesClusterScoped(t *testing.T) {
 	node := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
@@ -168,11 +167,11 @@ func TestResolveReferencesClusterScoped(t *testing.T) {
 	}
 
 	got, err := resolveHardware(b, hw)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected an error for a cluster-scoped reference")
 	}
-	if _, ok := got["node"]; !ok {
-		t.Errorf("cluster-scoped reference not resolved: %v", got)
+	if _, ok := got["node"]; ok {
+		t.Errorf("cluster-scoped reference resolved: %v", got)
 	}
 }
 
@@ -186,7 +185,7 @@ func TestResolveReferencesAppliesPolicyToNormalizedResource(t *testing.T) {
 	hw := &v1alpha2.Hardware{
 		ObjectMeta: metav1.ObjectMeta{Name: "machine1", Namespace: "tink-system"},
 		Spec: v1alpha2.HardwareSpec{References: map[string]v1alpha2.Reference{
-			"secret": {Name: "s1", Group: "EXAMPLE.ORG", Namespace: "tink-system", Version: "v1", Resource: "SECRETS"},
+			"secret": {Name: "s1", Group: "EXAMPLE.ORG", Version: "v1", Resource: "SECRETS"},
 		}},
 	}
 
@@ -209,7 +208,7 @@ func TestResolveReferencesFor(t *testing.T) {
 		"data":       map[string]any{"domain": "example.org"},
 	}}
 	refs := map[string]v1alpha2.Reference{
-		"cm": {Name: "cm1", Namespace: "tink-system", Version: "v1", Resource: "ConfigMaps"},
+		"cm": {Name: "cm1", Version: "v1", Resource: "ConfigMaps"},
 	}
 	tests := map[string]struct {
 		source      types.NamespacedName
@@ -270,7 +269,7 @@ func TestResolveReferencesFor(t *testing.T) {
 func TestDocumentedRulesMatch(t *testing.T) {
 	ed := evaluationData{
 		Source:    source{Name: "example1", Namespace: "tink-system"},
-		Reference: v1alpha2.Reference{Namespace: "example", Name: "exampleLVM", Group: "example.org", Version: "v1alpha1", Resource: "lvms"},
+		Reference: eventReference{Namespace: "example", Name: "exampleLVM", Group: "example.org", Version: "v1alpha1", Resource: "lvms"},
 	}
 	for _, rule := range []string{
 		`{"source":{"namespace":["tink-system"]}}`,
@@ -296,7 +295,7 @@ func TestMatch(t *testing.T) {
 		"no match empty rules": {
 			rules: []string{},
 			data: evaluationData{
-				Reference: v1alpha2.Reference{
+				Reference: eventReference{
 					Namespace: "tink",
 					Name:      "example",
 					Group:     "tinkerbell.org",
@@ -308,13 +307,13 @@ func TestMatch(t *testing.T) {
 		},
 		"no match empty data struct": {
 			rules:         []string{`{"reference":{"name":[{"wildcard":"*"}]}}`},
-			data:          evaluationData{Reference: v1alpha2.Reference{}},
+			data:          evaluationData{Reference: eventReference{}},
 			expectedMatch: false,
 		},
 		"no match": {
 			rules: []string{`{"reference":{"resource":["workflows"]}},{"version":["example"]}`},
 			data: evaluationData{
-				Reference: v1alpha2.Reference{
+				Reference: eventReference{
 					Namespace: "tink",
 					Name:      "example",
 					Group:     "tinkerbell.org",
@@ -327,7 +326,7 @@ func TestMatch(t *testing.T) {
 		"match": {
 			rules: []string{`{"reference":{"name":["example"]}}`},
 			data: evaluationData{
-				Reference: v1alpha2.Reference{
+				Reference: eventReference{
 					Namespace: "tink",
 					Name:      "example",
 					Group:     "tinkerbell.org",
@@ -341,7 +340,7 @@ func TestMatch(t *testing.T) {
 		"deny all": {
 			rules: []string{`{"reference":{"name":[{"wildcard":"*"}]}}`},
 			data: evaluationData{
-				Reference: v1alpha2.Reference{
+				Reference: eventReference{
 					Namespace: "tink",
 					Name:      "example",
 					Group:     "tinkerbell.org",
@@ -355,7 +354,7 @@ func TestMatch(t *testing.T) {
 		"bad rule": {
 			rules: []string{"this is not the rule format"},
 			data: evaluationData{
-				Reference: v1alpha2.Reference{
+				Reference: eventReference{
 					Namespace: "tink",
 					Name:      "example",
 					Group:     "tinkerbell.org",
@@ -372,7 +371,7 @@ func TestMatch(t *testing.T) {
 				Source: source{
 					Namespace: "tink-system",
 				},
-				Reference: v1alpha2.Reference{
+				Reference: eventReference{
 					Namespace: "tink",
 					Name:      "example",
 					Group:     "tinkerbell.org",
@@ -389,7 +388,7 @@ func TestMatch(t *testing.T) {
 				Source: source{
 					Namespace: "tink-system",
 				},
-				Reference: v1alpha2.Reference{
+				Reference: eventReference{
 					Namespace: "tink",
 					Name:      "example",
 					Group:     "tinkerbell.org",
@@ -412,6 +411,74 @@ func TestMatch(t *testing.T) {
 			}
 			if rules != test.expectedRules {
 				t.Errorf("match() rules: got = %v, want %v", rules, test.expectedRules)
+			}
+		})
+	}
+}
+
+// TestReferenceResolvesInSourceNamespace: a reference has no namespace of its
+// own, it is read in the namespace of the object that holds it, and the flag
+// rules see that namespace as reference.namespace, so a rule such as
+// {"reference":{"namespace":["ns1"]}} still matches.
+func TestReferenceResolvesInSourceNamespace(t *testing.T) {
+	cm := func(namespace string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata":   map[string]any{"name": "cm1", "namespace": namespace},
+			"data":       map[string]any{"in": namespace},
+		}}
+	}
+	refs := map[string]v1alpha2.Reference{"cm": {Name: "cm1", Version: "v1", Resource: "configmaps"}}
+	tests := map[string]struct {
+		source  types.NamespacedName
+		allow   []string
+		deny    []string
+		want    string
+		wantErr bool
+	}{
+		"allow rule on reference.namespace matches the source namespace": {
+			source: types.NamespacedName{Namespace: "ns1", Name: "hw"},
+			allow:  []string{`{"reference":{"namespace":["ns1"]}}`},
+			want:   "ns1",
+		},
+		"the object is read in the source namespace": {
+			source: types.NamespacedName{Namespace: "ns2", Name: "hw"},
+			allow:  []string{`{"reference":{"namespace":["ns2"]}}`},
+			want:   "ns2",
+		},
+		"allow rule for another namespace does not match": {
+			source:  types.NamespacedName{Namespace: "ns2", Name: "hw"},
+			allow:   []string{`{"reference":{"namespace":["ns1"]}}`},
+			wantErr: true,
+		},
+		"deny rule on reference.namespace matches the source namespace": {
+			source:  types.NamespacedName{Namespace: "ns1", Name: "hw"},
+			allow:   []string{`{"source":{"name":["nobody"]}}`},
+			deny:    []string{`{"reference":{"namespace":["ns1"]}}`},
+			wantErr: true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			b := &Backend{
+				dynamicClient:                   dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), cm("ns1"), cm("ns2")),
+				HardwareReferenceAllowListRules: tt.allow,
+				HardwareReferenceDenyListRules:  tt.deny,
+			}
+			got, err := b.ResolveReferencesFor(context.Background(), tt.source, refs)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				if len(got) != 0 {
+					t.Fatalf("resolved %v, want nothing", got)
+				}
+				return
+			}
+			obj, _ := got["cm"].(map[string]any)
+			if obj == nil || obj["data"].(map[string]any)["in"] != tt.want {
+				t.Fatalf("resolved %v, want the ConfigMap of namespace %s", got, tt.want)
 			}
 		})
 	}

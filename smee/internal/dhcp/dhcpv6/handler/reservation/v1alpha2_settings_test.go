@@ -24,15 +24,15 @@ func TestHandleV1Alpha2Lifetimes(t *testing.T) {
 			preferred: 84 * time.Hour, valid: 168 * time.Hour, t1: 42 * time.Hour, t2: 4032 * time.Minute,
 		},
 		"preferred lifetime": {
-			dhcp:      &v1alpha2.DHCPv6{PreferredLifetime: ptrTo[int64](1800), ValidLifetime: ptrTo[int64](7200)},
+			dhcp:      &v1alpha2.DHCPv6{PreferredLifetimeSeconds: ptrTo[int64](1800), ValidLifetimeSeconds: ptrTo[int64](7200)},
 			preferred: 30 * time.Minute, valid: 2 * time.Hour, t1: 15 * time.Minute, t2: 24 * time.Minute,
 		},
 		"preferred lifetime over the valid lifetime": {
-			dhcp:      &v1alpha2.DHCPv6{PreferredLifetime: ptrTo[int64](7200), ValidLifetime: ptrTo[int64](3600)},
+			dhcp:      &v1alpha2.DHCPv6{PreferredLifetimeSeconds: ptrTo[int64](7200), ValidLifetimeSeconds: ptrTo[int64](3600)},
 			preferred: time.Hour, valid: time.Hour, t1: 30 * time.Minute, t2: 48 * time.Minute,
 		},
 		"preferred lifetime only": {
-			dhcp:      &v1alpha2.DHCPv6{PreferredLifetime: ptrTo[int64](3600)},
+			dhcp:      &v1alpha2.DHCPv6{PreferredLifetimeSeconds: ptrTo[int64](3600)},
 			preferred: time.Hour, valid: 168 * time.Hour, t1: 30 * time.Minute, t2: 48 * time.Minute,
 		},
 	}
@@ -74,7 +74,7 @@ func TestHandleV1Alpha2BootFile(t *testing.T) {
 			wantURL:      bootFile,
 		},
 		"netboot disabled": {
-			netboot: &v1alpha2.Netboot{Disabled: true, IPv6: &v1alpha2.Netbootv6{BootFileURL: bootFile}},
+			netboot: &v1alpha2.Netboot{Disabled: ptrTo(true), IPv6: &v1alpha2.Netbootv6{BootFileURL: bootFile}},
 			wantURL: "http://boot.example/ipxe/script/00:01:02:03:04:05/netboot-not-allowed",
 		},
 		"parameters without a boot file": {

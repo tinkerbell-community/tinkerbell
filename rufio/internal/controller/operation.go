@@ -9,7 +9,9 @@ import (
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
 	bmclibbmc "github.com/bmc-toolbox/bmclib/v2/bmc"
 	"github.com/go-logr/logr"
+	"github.com/tinkerbell/tinkerbell/api/conversion"
 	bmcv1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
+	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -26,22 +28,22 @@ const (
 )
 
 // operationTimeout returns how long op may run.
-func operationTimeout(op bmc.Operations) time.Duration {
-	if op.TimeoutSeconds > 0 {
-		return time.Duration(op.TimeoutSeconds) * time.Second
+func operationTimeout(op bmc.Operation) time.Duration {
+	if op.TimeoutSeconds != nil && *op.TimeoutSeconds > 0 {
+		return time.Duration(*op.TimeoutSeconds) * time.Second
 	}
 	return defaultOperationTimeout
 }
 
 // describeOperation names op for conditions and logs.
-func describeOperation(op bmc.Operations) string {
+func describeOperation(op bmc.Operation) string {
 	switch {
-	case op.PowerAction != nil:
-		return "powerAction " + op.PowerAction.String()
+	case op.Power != nil:
+		return "power " + op.Power.String()
 	case op.BootDevice != nil:
 		return "bootDevice " + op.BootDevice.Name.String()
-	case op.VirtualMediaAction != nil:
-		return "virtualMediaAction " + op.VirtualMediaAction.Kind.String()
+	case op.VirtualMedia != nil:
+		return "virtualMedia " + op.VirtualMedia.Kind.String() + " " + string(op.VirtualMedia.State)
 	case op.NetworkBootConfig != nil:
 		return "networkBootConfig"
 	case op.SecureBoot != nil:
@@ -51,8 +53,29 @@ func describeOperation(op bmc.Operations) string {
 	}
 }
 
+// bmclibPower is what bmclib calls the power operations.
+var bmclibPower = map[bmc.PowerOperation]string{
+	bmc.PowerOperationOn:               "on",
+	bmc.PowerOperationOff:              "off",
+	bmc.PowerOperationGracefulShutdown: "soft",
+	bmc.PowerOperationPowerCycle:       "cycle",
+	bmc.PowerOperationForceRestart:     "reset",
+}
+
+// bmclibBootDevices is what bmclib calls the boot devices.
+var bmclibBootDevices = map[bmc.BootDevice]string{
+	bmc.BootDevicePXE:      "pxe",
+	bmc.BootDeviceDisk:     "disk",
+	bmc.BootDeviceBIOS:     "bios",
+	bmc.BootDeviceCDROM:    "cdrom",
+	bmc.BootDeviceSafe:     "safe",
+	bmc.BootDeviceUSB:      "usb",
+	bmc.BootDeviceUSBCDROM: "usb_cdrom",
+	bmc.BootDeviceUEFIHTTP: "uefi_http",
+}
+
 // certificateImport returns the Secure Boot certificate import in op, or nil if it has none.
-func certificateImport(op bmc.Operations) *bmc.SecureBootCertificateImportAction {
+func certificateImport(op bmc.Operation) *bmc.SecureBootCertificateImport {
 	if op.SecureBoot == nil {
 		return nil
 	}
@@ -64,7 +87,7 @@ func certificateImport(op bmc.Operations) *bmc.SecureBootCertificateImportAction
 // ops[from:] imports, read from its ConfigMap in namespace, by the index of the operation in ops. It
 // fails before anything is sent to a BMC if a certificate cannot be read, so that a bad reference
 // is retried instead of failing a Job after earlier operations already changed the machine.
-func resolveCertificates(ctx context.Context, c client.Client, namespace string, ops []bmc.Operations, from int) (map[int]string, error) {
+func resolveCertificates(ctx context.Context, c client.Client, namespace string, ops []bmc.Operation, from int) (map[int]string, error) {
 	var certs map[int]string
 	for i := from; i < len(ops); i++ {
 		ci := certificateImport(ops[i])
@@ -84,14 +107,65 @@ func resolveCertificates(ctx context.Context, c client.Client, namespace string,
 	return certs, nil
 }
 
+// bootTarget is what an operation that leaves a choice open is run with: the Hardware it is for,
+// or nothing when there is none.
+type bootTarget struct {
+	// hardware is the Hardware the operations are for, or nil.
+	hardware *v1alpha2.Hardware
+}
+
+// firmwareMode is the firmware a boot device with no mode is booted with: the Hardware's, or UEFI.
+func (t bootTarget) firmwareMode() bmc.BootDeviceMode {
+	if t.hardware != nil && conversion.HardwareFirmwareMode(t.hardware) == v1alpha2.FirmwareInterfaceBIOS {
+		return bmc.BootDeviceModeBIOS
+	}
+
+	return bmc.BootDeviceModeUEFI
+}
+
+// resolveOperations returns ops with what they leave to the Hardware filled in, so that the
+// operation at an index is the same before and after, and a Job can resume at completedOperations.
+//   - A boot device with no mode gets the Hardware's firmware (UEFI without a Hardware).
+//   - A boot device CDROM that follows virtual media that was inserted, in a Job for a Hardware that says
+//     what its BMC presents virtual media as (spec.bmc.virtualMediaDevice), boots that device: it is
+//     the same virtual CD, as the BMC presents it.
+func resolveOperations(ops []bmc.Operation, t bootTarget) []bmc.Operation {
+	out := make([]bmc.Operation, len(ops))
+	copy(out, ops)
+
+	inserted := false
+	for i, op := range out {
+		if vm := op.VirtualMedia; vm != nil {
+			inserted = vm.State == bmc.VirtualMediaStateInserted
+		}
+		if op.BootDevice == nil {
+			continue
+		}
+		bd := *op.BootDevice
+		if bd.Mode == "" {
+			bd.Mode = t.firmwareMode()
+		}
+		if inserted && bd.Name == bmc.BootDeviceCDROM && t.hardware != nil && t.hardware.Spec.BMC != nil && t.hardware.Spec.BMC.VirtualMediaDevice != "" {
+			bd.Name = bmc.BootDevice(t.hardware.Spec.BMC.VirtualMediaDevice)
+		}
+		out[i].BootDevice = &bd
+	}
+
+	return out
+}
+
 // runOperation performs op on the BMC. These are the bmclib calls bmc Tasks have
 // always made for the equivalent v1alpha1 action. certificatePEM is the certificate a
 // Secure Boot certificateImport operation imports, already resolved by the caller.
-func runOperation(ctx context.Context, logger logr.Logger, op bmc.Operations, bmcClient *bmclib.Client, certificatePEM string) error {
-	if op.PowerAction != nil {
-		ok, err := bmcClient.SetPowerState(ctx, op.PowerAction.String())
+func runOperation(ctx context.Context, logger logr.Logger, op bmc.Operation, bmcClient *bmclib.Client, certificatePEM string) error {
+	if op.Power != nil {
+		state, ok := bmclibPower[*op.Power]
+		if !ok {
+			return fmt.Errorf("unknown power operation %q", *op.Power)
+		}
+		ok, err := bmcClient.SetPowerState(ctx, state)
 		if err != nil {
-			return fmt.Errorf("failed to perform PowerAction: %w", err)
+			return fmt.Errorf("failed to perform power operation: %w", err)
 		}
 		md := bmcClient.GetMetadata()
 		logger.Info("power state set successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "ok", ok)
@@ -100,7 +174,13 @@ func runOperation(ctx context.Context, logger logr.Logger, op bmc.Operations, bm
 	}
 
 	if op.BootDevice != nil {
-		ok, err := bmcClient.SetBootDevice(ctx, op.BootDevice.Name.String(), op.BootDevice.Persistent, op.BootDevice.EFIBoot)
+		device, ok := bmclibBootDevices[op.BootDevice.Name]
+		if !ok {
+			return fmt.Errorf("unknown boot device %q", op.BootDevice.Name)
+		}
+		persistent := op.BootDevice.Override == bmc.BootOverridePersistent
+		efi := op.BootDevice.Mode != bmc.BootDeviceModeBIOS
+		ok, err := bmcClient.SetBootDevice(ctx, device, persistent, efi)
 		if err != nil || !ok {
 			return fmt.Errorf("failed to set BootDevice, ok: %v, err: %w", ok, err)
 		}
@@ -110,8 +190,12 @@ func runOperation(ctx context.Context, logger logr.Logger, op bmc.Operations, bm
 		return nil
 	}
 
-	if op.VirtualMediaAction != nil {
-		ok, err := bmcClient.SetVirtualMedia(ctx, op.VirtualMediaAction.Kind.String(), op.VirtualMediaAction.MediaURL)
+	if op.VirtualMedia != nil {
+		url := ""
+		if op.VirtualMedia.State == bmc.VirtualMediaStateInserted {
+			url = op.VirtualMedia.URL
+		}
+		ok, err := bmcClient.SetVirtualMedia(ctx, op.VirtualMedia.Kind.String(), url)
 		if err != nil {
 			return fmt.Errorf("failed to perform SetVirtualMedia: %w", err)
 		}
@@ -135,34 +219,44 @@ func runOperation(ctx context.Context, logger logr.Logger, op bmc.Operations, bm
 }
 
 // runNetworkBootConfig applies the independent, individually-optional fields of a
-// NetworkBootConfig action: any combination of HTTPBootEnabled/PXEBootEnabled, HTTPBootURL, and
-// HTTPBootTLSMode may be set at once. HTTPBootTLSMode is applied before HTTPBootURL so that
+// NetworkBootConfig operation: any combination of http.enabled, pxe.enabled, http.url, and
+// http.tlsMode may be set at once. http.tlsMode is applied before http.url so that
 // relaxing TLS (e.g. Dell's default "OneWay" mode) takes effect before a plain-HTTP URL is set -
 // setting the URL first would have the BMC reject it under the still-active stricter mode.
-func runNetworkBootConfig(ctx context.Context, logger logr.Logger, cfg *bmc.NetworkBootConfig, bmcClient *bmclib.Client) error {
-	if cfg.HTTPBootEnabled != nil || cfg.PXEBootEnabled != nil {
-		ok, err := bmcClient.SetNetworkBootEnabled(ctx, cfg.HTTPBootEnabled, cfg.PXEBootEnabled)
+func runNetworkBootConfig(ctx context.Context, logger logr.Logger, cfg *bmc.NetworkBootConfigOperation, bmcClient *bmclib.Client) error {
+	var httpEnabled, pxeEnabled *bool
+	var httpURL *string
+	var tlsMode *bmc.HTTPBootTLSMode
+	if cfg.HTTP != nil {
+		httpEnabled, httpURL, tlsMode = cfg.HTTP.Enabled, cfg.HTTP.URL, cfg.HTTP.TLSMode
+	}
+	if cfg.PXE != nil {
+		pxeEnabled = cfg.PXE.Enabled
+	}
+
+	if httpEnabled != nil || pxeEnabled != nil {
+		ok, err := bmcClient.SetNetworkBootEnabled(ctx, httpEnabled, pxeEnabled)
 		if err != nil || !ok {
 			return fmt.Errorf("failed to set network boot enabled state, ok: %v, err: %w", ok, err)
 		}
 		md := bmcClient.GetMetadata()
 		logger.Info("network boot enabled state set successfully",
-			"httpBootEnabled", boolPtrValue(cfg.HTTPBootEnabled),
-			"pxeBootEnabled", boolPtrValue(cfg.PXEBootEnabled),
+			"httpBootEnabled", boolPtrValue(httpEnabled),
+			"pxeBootEnabled", boolPtrValue(pxeEnabled),
 			"providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider)
 	}
 
-	if cfg.HTTPBootTLSMode != nil {
-		ok, err := bmcClient.SetHTTPBootTLSMode(ctx, bmclibbmc.HTTPBootTLSMode(*cfg.HTTPBootTLSMode))
+	if tlsMode != nil {
+		ok, err := bmcClient.SetHTTPBootTLSMode(ctx, bmclibbmc.HTTPBootTLSMode(*tlsMode))
 		if err != nil || !ok {
 			return fmt.Errorf("failed to set HTTP boot TLS mode, ok: %v, err: %w", ok, err)
 		}
 		md := bmcClient.GetMetadata()
-		logger.Info("http boot tls mode set successfully", "httpBootTLSMode", *cfg.HTTPBootTLSMode, "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider)
+		logger.Info("http boot tls mode set successfully", "httpBootTLSMode", *tlsMode, "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider)
 	}
 
-	if cfg.HTTPBootURL != nil {
-		ok, err := bmcClient.SetHTTPBootURI(ctx, *cfg.HTTPBootURL)
+	if httpURL != nil {
+		ok, err := bmcClient.SetHTTPBootURI(ctx, *httpURL)
 		if err != nil || !ok {
 			return fmt.Errorf("failed to set HTTP boot URL, ok: %v, err: %w", ok, err)
 		}
@@ -173,17 +267,17 @@ func runNetworkBootConfig(ctx context.Context, logger logr.Logger, cfg *bmc.Netw
 	return nil
 }
 
-// secureBootOperation names the one operation a SecureBootAction performs.
-func secureBootOperation(sb *bmc.SecureBootAction) string {
+// secureBootOperation names the one change a SecureBootOperation makes.
+func secureBootOperation(sb *bmc.SecureBootOperation) string {
 	switch {
-	case sb.Enable != nil:
-		return "enable"
-	case sb.AllowCustomKeys != nil:
-		return "allowCustomKeys"
+	case sb.Enabled != nil:
+		return "enabled"
+	case sb.Policy != "":
+		return "policy"
+	case sb.ResetKeys != nil && sb.ResetKeys.Database != "":
+		return "resetKeys " + sb.ResetKeys.Database
 	case sb.ResetKeys != nil:
 		return "resetKeys"
-	case sb.DatabaseResetKeys != nil:
-		return "databaseResetKeys"
 	case sb.CertificateImport != nil:
 		return "certificateImport"
 	default:
@@ -191,34 +285,35 @@ func secureBootOperation(sb *bmc.SecureBootAction) string {
 	}
 }
 
-// runSecureBoot performs the single UEFI Secure Boot operation set in a SecureBootAction.
-func runSecureBoot(ctx context.Context, logger logr.Logger, sb *bmc.SecureBootAction, bmcClient *bmclib.Client, certificatePEM string) error {
+// runSecureBoot performs the single UEFI Secure Boot change set in a SecureBootOperation.
+func runSecureBoot(ctx context.Context, logger logr.Logger, sb *bmc.SecureBootOperation, bmcClient *bmclib.Client, certificatePEM string) error {
 	switch {
-	case sb.Enable != nil:
-		if err := bmcClient.SetSecureBoot(ctx, *sb.Enable); err != nil {
+	case sb.Enabled != nil:
+		if err := bmcClient.SetSecureBoot(ctx, *sb.Enabled); err != nil {
 			return fmt.Errorf("failed to perform SetSecureBoot: %w", err)
 		}
 		md := bmcClient.GetMetadata()
-		logger.Info("secure boot state set successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "enable", *sb.Enable)
-	case sb.AllowCustomKeys != nil:
-		rebootRequired, err := bmcClient.AllowCustomSecureBootKeys(ctx, *sb.AllowCustomKeys)
+		logger.Info("secure boot state set successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "enable", *sb.Enabled)
+	case sb.Policy != "":
+		custom := sb.Policy == bmc.SecureBootPolicyCustom
+		rebootRequired, err := bmcClient.AllowCustomSecureBootKeys(ctx, custom)
 		if err != nil {
 			return fmt.Errorf("failed to perform AllowCustomSecureBootKeys: %w", err)
 		}
 		md := bmcClient.GetMetadata()
-		logger.Info("custom secure boot keys acceptance set successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "allowCustomKeys", *sb.AllowCustomKeys, "rebootRequired", rebootRequired)
-	case sb.ResetKeys != nil:
+		logger.Info("custom secure boot keys acceptance set successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "allowCustomKeys", custom, "rebootRequired", rebootRequired)
+	case sb.ResetKeys != nil && sb.ResetKeys.Database == "":
 		if err := bmcClient.ResetSecureBootKeys(ctx, bmclibbmc.ResetSecureBootKeysType(sb.ResetKeys.ResetType)); err != nil {
 			return fmt.Errorf("failed to perform ResetSecureBootKeys: %w", err)
 		}
 		md := bmcClient.GetMetadata()
 		logger.Info("secure boot keys reset successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "resetType", sb.ResetKeys.ResetType)
-	case sb.DatabaseResetKeys != nil:
-		if err := bmcClient.ResetSecureBootDatabaseKeys(ctx, bmclibbmc.SecureBootDatabase(sb.DatabaseResetKeys.Database), bmclibbmc.ResetSecureBootDatabaseKeysType(sb.DatabaseResetKeys.ResetType)); err != nil {
+	case sb.ResetKeys != nil:
+		if err := bmcClient.ResetSecureBootDatabaseKeys(ctx, bmclibbmc.SecureBootDatabase(sb.ResetKeys.Database), bmclibbmc.ResetSecureBootDatabaseKeysType(sb.ResetKeys.ResetType)); err != nil {
 			return fmt.Errorf("failed to perform ResetSecureBootDatabaseKeys: %w", err)
 		}
 		md := bmcClient.GetMetadata()
-		logger.Info("secure boot database keys reset successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "database", sb.DatabaseResetKeys.Database, "resetType", sb.DatabaseResetKeys.ResetType)
+		logger.Info("secure boot database keys reset successfully", "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider, "database", sb.ResetKeys.Database, "resetType", sb.ResetKeys.ResetType)
 	case sb.CertificateImport != nil:
 		if err := bmcClient.ImportSecureBootCertificate(ctx, bmclibbmc.SecureBootDatabase(sb.CertificateImport.Database), certificatePEM); err != nil {
 			return fmt.Errorf("failed to perform ImportSecureBootCertificate: %w", err)
@@ -244,15 +339,15 @@ func boolPtrValue(b *bool) any {
 // operationDone reports whether op, already performed, has taken effect. Only
 // powering on and off can be checked: they are done once the BMC reports the
 // power state they asked for. Every other operation is done once performed.
-func operationDone(ctx context.Context, logger logr.Logger, op bmc.Operations, bmcClient *bmclib.Client) (bool, error) {
-	if op.PowerAction == nil {
+func operationDone(ctx context.Context, logger logr.Logger, op bmc.Operation, bmcClient *bmclib.Client) (bool, error) {
+	if op.Power == nil {
 		return true, nil
 	}
 	var want bmcv1.PowerState
-	switch *op.PowerAction {
-	case bmc.PowerActionOn:
+	switch *op.Power {
+	case bmc.PowerOperationOn:
 		want = bmcv1.On
-	case bmc.PowerActionHardOff, bmc.PowerActionSoftOff:
+	case bmc.PowerOperationOff, bmc.PowerOperationGracefulShutdown:
 		want = bmcv1.Off
 	default:
 		return true, nil

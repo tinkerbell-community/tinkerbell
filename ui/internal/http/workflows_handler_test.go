@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	tinkv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -106,12 +107,11 @@ func TestHandleWorkflowDetail_NotFound(t *testing.T) {
 }
 
 func TestHandleWorkflowList_DisabledWorkflowsAcrossNamespaces(t *testing.T) {
-	disabled := true
 	wfDefault := newTestWorkflow("wf-1", "template-1", tinkv1alpha1.WorkflowStateSuccess)
-	wfDefault.Spec.Disabled = &disabled
+	wfDefault.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 	wfOther := newTestWorkflow("wf-2", "template-2", tinkv1alpha1.WorkflowStateSuccess)
 	wfOther.Namespace = "other"
-	wfOther.Spec.Disabled = &disabled
+	wfOther.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 
 	kubeClient := newFakeKubeClient(
 		newTestNamespace("default"),
@@ -135,8 +135,7 @@ func TestHandleWorkflowList_DisabledWorkflowsAcrossNamespaces(t *testing.T) {
 
 func TestHandleWorkflowEnable_Row(t *testing.T) {
 	wf := newTestWorkflow("wf-1", "template-1", tinkv1alpha1.WorkflowStateSuccess)
-	disabled := true
-	wf.Spec.Disabled = &disabled
+	wf.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 	kubeClient := newFakeKubeClient(
 		newTestNamespace("default"),
 		wf,
@@ -166,8 +165,7 @@ func TestHandleWorkflowEnable_Row(t *testing.T) {
 
 func TestHandleWorkflowEnable_DetailFragment(t *testing.T) {
 	wf := newTestWorkflow("wf-1", "template-1", tinkv1alpha1.WorkflowStateSuccess)
-	disabled := true
-	wf.Spec.Disabled = &disabled
+	wf.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 	kubeClient := newFakeKubeClient(
 		newTestNamespace("default"),
 		wf,
@@ -193,8 +191,7 @@ func TestHandleWorkflowEnable_DetailFragment(t *testing.T) {
 
 func TestHandleWorkflowEnable_Forbidden(t *testing.T) {
 	wf := newTestWorkflow("wf-1", "template-1", tinkv1alpha1.WorkflowStateSuccess)
-	disabled := true
-	wf.Spec.Disabled = &disabled
+	wf.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 
 	scheme := newTestScheme()
 	fakeClient := fake.NewClientBuilder().
