@@ -188,6 +188,7 @@ deployment:
       httpScriptRetryDelay: 1
       httpScriptTrustedProxies: ""
       overrideArchMapping: "" # a comma separated list of <arch>=<binary> pairs. See the iPXE Architecture Mapping documentation for more details.
+      scriptBootstrapMacAddrFormat: "" # colon or dash: the MAC separator in the bootstrap archive URL of generated iPXE scripts. defaults to colon when empty.
       scriptTinkServerAddrPort: ""
       scriptTinkServerInsecureTls: false
       scriptTinkServerUseTls: false

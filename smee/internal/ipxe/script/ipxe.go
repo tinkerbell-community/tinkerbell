@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/smee/internal/bootstrap"
 	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp"
 	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
@@ -42,7 +43,8 @@ type Handler struct {
 	InitrdName            string // name of the initrd file
 	// BootstrapPath is the route per-host configuration archives are served
 	// under on this server, e.g. "/bootstrap/". Empty disables delivery.
-	BootstrapPath string
+	BootstrapPath          string
+	BootstrapMACAddrFormat constant.MACFormat
 }
 
 type addressFamily string
@@ -264,12 +266,12 @@ func getMAC(urlPath string) (net.HardwareAddr, error) {
 //
 // It is root-relative: iPXE resolves it against the script's own URL, so it
 // reaches this server however the client reached the script.
-func bootstrapURL(route string, mac net.HardwareAddr) string {
+func bootstrapURL(route string, mac net.HardwareAddr, format constant.MACFormat) string {
 	if route == "" {
 		return ""
 	}
 
-	return path.Join("/", route, mac.String(), bootstrap.ArchiveName)
+	return path.Join("/", route, dhcp.FormatMACAddr(mac, format), bootstrap.ArchiveName)
 }
 
 func (h *Handler) serveBootScript(ctx context.Context, w http.ResponseWriter, name string, hw hardware.Info, settings familySettings) {
@@ -382,7 +384,7 @@ func (h *Handler) buildHook(span trace.Span, hw hardware.Info, settings familySe
 	if hw.OSIE.Initrd != "" {
 		auto.InitrdName = hw.OSIE.Initrd
 	}
-	auto.BootstrapURL = bootstrapURL(h.BootstrapPath, mac)
+	auto.BootstrapURL = bootstrapURL(h.BootstrapPath, mac, h.BootstrapMACAddrFormat)
 	if span.SpanContext().IsSampled() {
 		auto.TraceID = span.SpanContext().TraceID().String()
 	}
