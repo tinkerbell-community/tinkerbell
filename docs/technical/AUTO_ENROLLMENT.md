@@ -206,6 +206,11 @@ The following is an example of the attributes data structure and data types of a
 
 ## Workflow Creation
 
+An Agent is not enrolled while a Workflow that has not finished, and is not disabled, references
+its Hardware or has a task for the Agent. The server logs `skipping auto enrollment` and returns
+without creating one. Workflows are run one at a time per Hardware (a started Workflow always holds its Hardware; unstarted ones queue by age), see the
+[v1alpha2 migration notes](v1alpha2/MIGRATION.md#workflow-engine-notes).
+
 When a matching WorkflowRuleSet is found, a Workflow is created with the following:
 
 1. The name is prefixed by `enrollment-`.

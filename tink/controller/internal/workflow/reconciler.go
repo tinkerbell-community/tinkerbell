@@ -10,6 +10,7 @@ import (
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	bmcv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"github.com/tinkerbell/tinkerbell/pkg/backend/kube"
 	"github.com/tinkerbell/tinkerbell/pkg/journal"
 	"github.com/tinkerbell/tinkerbell/tink/internal/engine"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -18,9 +19,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -98,10 +103,21 @@ func NewReconciler(client ctrlclient.Client, references backend, opts ...Option)
 }
 
 func (r *Reconciler) SetupWithManager(mgr manager.Manager, opts controller.Options) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha2.Workflow{}, kube.WorkflowHardwareIndex, kube.WorkflowHardwareKeys); err != nil {
+		return fmt.Errorf("indexing Workflows by Hardware: %w", err)
+	}
 	return ctrl.
 		NewControllerManagedBy(mgr).
 		WithOptions(opts).
 		For(&v1alpha2.Workflow{}).
+		// A Workflow that finished, or was disabled, releases the new Workflows of its Hardware.
+		Watches(&v1alpha2.Workflow{}, handler.EnqueueRequestsFromMapFunc(r.queuedPeers)).
+		// So does one that is deleted, whatever its state.
+		Watches(&v1alpha2.Workflow{}, handler.EnqueueRequestsFromMapFunc(r.waitingPeers), builder.WithPredicates(predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+		})).
 		// A Workflow is the controller owner of the bmc Jobs it creates: a change in a Job's status
 		// (Completed, Failed) reconciles the Workflow right away instead of on its next requeue.
 		Owns(&bmcv1alpha2.Job{}).
@@ -197,7 +213,21 @@ func (r *Reconciler) reconcileWorkflow(ctx context.Context, req reconcile.Reques
 		if rewritten, err := r.rewriteToTasks(ctx, stored); err != nil || rewritten {
 			return reconcile.Result{}, err
 		}
+		if wflow.Spec.Disabled == nil || !*wflow.Spec.Disabled {
+			// One Workflow at a time per Hardware: wait, untouched, for a started one or an older one.
+			blocker, err := r.blockingWorkflow(ctx, wflow)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if blocker != nil {
+				return r.queue(ctx, stored, wflow, blocker)
+			}
+		}
+		queued := wasQueued(wflow)
 		resp, err := r.processNewWorkflow(ctx, logger, wflow)
+		if queued {
+			r.unqueue(wflow)
+		}
 		// If the Workflow spec is disabled, just set the AgentID and return.
 		// The Agent ID is used as an index in the Tink Server backend, so it needs to be set even when the Workflow is disabled.
 		if wflow.Spec.Disabled != nil && *wflow.Spec.Disabled {

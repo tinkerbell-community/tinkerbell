@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
@@ -164,22 +165,7 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 	}
 	if len(wfs) == 0 {
 		if h.AutoCapabilities.Enrollment.Enabled {
-			// A Workflow that will run on this Agent but has not reached it yet is not a reason to enroll it.
-			if err := h.workflowAwaitsAgent(ctx, req.GetAgentId()); err != nil {
-				return nil, err
-			}
-			journal.Log(ctx, "auto enrollment triggered")
-			// If auto discovery is disabled, we do a Hardware object lookup.
-			// If auto discovery is enabled, we rely on the lookup and/or creation of a Hardware object from the Discover method.
-			// This means that only one Hardware lookup call is every made to the backend.
-			if !h.AutoCapabilities.Discovery.Enabled {
-				hwRef, hwErr = h.hardware(ctx, req.GetAgentId())
-			}
-			// Enrolling as if there were no Hardware would bypass its enrollmentEnabled and namespace.
-			if err := hardwareLookupError(ctx, log, req.GetAgentId(), hwErr); err != nil {
-				return nil, err
-			}
-			return nil, h.enroll(ctx, req.GetAgentId(), attrs, hwRef)
+			return nil, h.enrollIdle(ctx, log, req.GetAgentId(), attrs, hwRef, hwErr)
 		}
 		journal.Log(ctx, "no Workflow found")
 		return nil, status.Error(codes.NotFound, "no Workflows found")
@@ -187,6 +173,8 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 
 	journal.Log(ctx, "found Workflows", "workflows", len(wfs))
 	var wf v1alpha2.Workflow
+	// A Running Workflow is served ahead of Pending ones, and among equals the oldest, so the choice
+	// does not depend on list order.
 	// Scan every Workflow for this agent instead of returning on the first
 	// ineligible one. Terminal Workflows keep their current Agent and so remain
 	// in the agent-ID index indefinitely; returning early would let one of them
@@ -209,10 +197,13 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 			notRunning = true
 			continue
 		}
-		wf = w
-		found = true
+		if !found || serveBefore(&w, &wf) {
+			wf = w
+			found = true
+		}
+	}
+	if found {
 		journal.Log(ctx, "found Workflow", "workflow", wf.Name)
-		break
 	}
 	if !found {
 		switch {
@@ -337,6 +328,43 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 	return ar, nil
 }
 
+// serveBefore reports whether the Actions of a are served in preference to those of b, both
+// Pending or Running: a Running Workflow first, then the older, then the lower name.
+func serveBefore(a, b *v1alpha2.Workflow) bool {
+	if ar, br := a.Status.Metadata.Workflow.State == v1alpha2.StateRunning, b.Status.Metadata.Workflow.State == v1alpha2.StateRunning; ar != br {
+		return ar
+	}
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+	}
+	return a.Name < b.Name
+}
+
+// enrollIdle auto enrolls an Agent that has no Workflow, unless one that has not finished is on its way
+// to the Agent or holds its Hardware. hwRef and hwErr are the result of auto discovery, when it ran.
+func (h *Handler) enrollIdle(ctx context.Context, log logr.Logger, agentID string, attrs *data.AgentAttributes, hwRef *v1alpha2.Hardware, hwErr error) error {
+	// A Workflow that will run on this Agent but has not reached it yet is not a reason to enroll it.
+	if err := h.workflowAwaitsAgent(ctx, agentID); err != nil {
+		return err
+	}
+	journal.Log(ctx, "auto enrollment triggered")
+	// If auto discovery is disabled, we do a Hardware object lookup.
+	// If auto discovery is enabled, we rely on the lookup and/or creation of a Hardware object from the Discover method.
+	// This means that only one Hardware lookup call is every made to the backend.
+	if !h.AutoCapabilities.Discovery.Enabled {
+		hwRef, hwErr = h.hardware(ctx, agentID)
+	}
+	// Enrolling as if there were no Hardware would bypass its enrollmentEnabled and namespace.
+	if err := hardwareLookupError(ctx, log, agentID, hwErr); err != nil {
+		return err
+	}
+	// A Workflow that holds the Hardware, even one for another Agent, means it is not idle.
+	if err := h.workflowHoldsHardware(ctx, hwRef); err != nil {
+		return err
+	}
+	return h.enroll(ctx, agentID, attrs, hwRef)
+}
+
 // workflowAwaitsAgent returns a NotFound status when a Workflow that has not finished has a task assigned to
 // agentID that it is not running yet: it has not been rendered, or another task is current. Enrolling such
 // an Agent would give it a second Workflow.
@@ -352,6 +380,28 @@ func (h *Handler) workflowAwaitsAgent(ctx context.Context, agentID string) error
 		}
 		journal.Log(ctx, "Workflow has a later Task for the Agent", "workflow", w.Name, "namespace", w.Namespace)
 		return status.Errorf(codes.NotFound, "Workflow %s/%s has a Task for Agent %s that it is not running yet", w.Namespace, w.Name, agentID)
+	}
+	return nil
+}
+
+// workflowHoldsHardware returns a NotFound status when a Workflow that has not finished and is not
+// disabled references hw, so that auto enrollment does not queue a second Workflow behind it.
+func (h *Handler) workflowHoldsHardware(ctx context.Context, hw *v1alpha2.Hardware) error {
+	if hw == nil {
+		return nil
+	}
+	wfs, err := h.Backend.ListWorkflows(ctx, data.WorkflowFilter{ByHardware: types.NamespacedName{Namespace: hw.Namespace, Name: hw.Name}})
+	if err != nil {
+		journal.Log(ctx, "error getting Workflows by Hardware", "error", err)
+		return errors.Join(ErrBackendRead, status.Errorf(codes.Internal, "error getting workflows: %v", err))
+	}
+	for _, w := range wfs {
+		if w.Status.Metadata.Workflow.State.Terminal() || (w.Spec.Disabled != nil && *w.Spec.Disabled) {
+			continue
+		}
+		journal.Log(ctx, "skipping auto enrollment, Hardware has an active Workflow", "workflow", w.Name, "namespace", w.Namespace, "hardware", hw.Name)
+		h.Logger.Info("skipping auto enrollment, Hardware has an active Workflow", "workflow", w.Namespace+"/"+w.Name, "hardware", hw.Namespace+"/"+hw.Name)
+		return status.Errorf(codes.NotFound, "Workflow %s/%s is active on Hardware %s/%s", w.Namespace, w.Name, hw.Namespace, hw.Name)
 	}
 	return nil
 }

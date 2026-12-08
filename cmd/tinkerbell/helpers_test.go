@@ -24,7 +24,7 @@ func TestEnabledIndexes(t *testing.T) {
 			kube.IndexTypeMACAddr, kube.IndexTypeIPAddr, kube.IndexTypeLookupID,
 		}},
 		"tink server": {tinkServer: true, want: []kube.IndexType{
-			kube.IndexTypeWorkflowAgentID, kube.IndexTypeWorkflowTaskAgentID, kube.IndexTypeHardwareAgentID,
+			kube.IndexTypeWorkflowAgentID, kube.IndexTypeWorkflowTaskAgentID, kube.IndexTypeHardwareAgentID, kube.IndexTypeWorkflowHardware,
 		}},
 		"secondstar": {secondStar: true, want: []kube.IndexType{
 			kube.IndexTypeHardwareName, kube.IndexTypeMachineName,

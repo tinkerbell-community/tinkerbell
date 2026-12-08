@@ -9,6 +9,7 @@ import (
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	bmcv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"github.com/tinkerbell/tinkerbell/pkg/backend/kube"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -47,7 +48,7 @@ func GetFakeClientBuilder() *fake.ClientBuilder {
 		runtimescheme,
 	).WithRuntimeObjects(
 		&v1alpha2.Hardware{}, &v1alpha1.Template{}, &v1alpha2.Workflow{},
-	).WithStatusSubresource(&v1alpha2.Hardware{}, &v1alpha1.Template{}, &v1alpha2.Workflow{}, &v1alpha1.WorkflowRuleSet{}, &bmcv1alpha2.Job{}).
+	).WithIndex(&v1alpha2.Workflow{}, kube.WorkflowHardwareIndex, kube.WorkflowHardwareKeys).WithStatusSubresource(&v1alpha2.Hardware{}, &v1alpha1.Template{}, &v1alpha2.Workflow{}, &v1alpha1.WorkflowRuleSet{}, &bmcv1alpha2.Job{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, client client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				err := client.Get(ctx, key, obj, opts...)

@@ -20,6 +20,7 @@ const (
 	IndexTypeLookupID            IndexType = LookupIDIndex
 	IndexTypeWorkflowAgentID     IndexType = WorkflowAgentIDIndex
 	IndexTypeWorkflowTaskAgentID IndexType = WorkflowTaskAgentIDIndex
+	IndexTypeWorkflowHardware    IndexType = WorkflowHardwareIndex
 	IndexTypeMachineName         IndexType = "machine.metadata.name"
 
 	// NameIndex is an index used with a controller-runtime client to lookup objects by name.
@@ -48,6 +49,12 @@ const (
 	// Tasks is assigned to, so that the Workflows that will run on an Agent can
 	// be found before they start.
 	WorkflowTaskAgentIDIndex = ".spec.tasks.agentID"
+
+	// WorkflowHardwareIndex indexes Workflows by every Hardware their Tasks
+	// reference (spec.tasks[].hardware.hardwareRef), as "namespace/name", so
+	// that the Workflows holding a Hardware can be found. A Hardware is always
+	// in its Workflow's namespace.
+	WorkflowHardwareIndex = ".spec.tasks.hardware.hardwareRef"
 )
 
 // Indexes that are currently known. Each index registered on a kind makes the
@@ -88,6 +95,11 @@ var Indexes = map[IndexType]Index{
 		Obj:          &v1alpha2.Workflow{},
 		Field:        WorkflowTaskAgentIDIndex,
 		ExtractValue: WorkflowTaskAgentIDs,
+	},
+	IndexTypeWorkflowHardware: {
+		Obj:          &v1alpha2.Workflow{},
+		Field:        WorkflowHardwareIndex,
+		ExtractValue: WorkflowHardwareKeys,
 	},
 	// The deprecated bmc Machine only exists in v1alpha1. SecondStar reads the
 	// one a Hardware created through v1alpha1 names in its bmcRef, while the
@@ -204,6 +216,22 @@ func WorkflowTaskAgentIDs(obj client.Object) []string {
 		}
 	}
 	return sortedUnique(agents)
+}
+
+// WorkflowHardwareKeys returns the index keys, "namespace/name", of the Hardware
+// the Tasks of a v1alpha2 Workflow reference.
+func WorkflowHardwareKeys(obj client.Object) []string {
+	wf, ok := obj.(*v1alpha2.Workflow)
+	if !ok {
+		return nil
+	}
+	keys := []string{}
+	for _, task := range wf.Spec.Tasks {
+		if task.Hardware != nil && task.Hardware.HardwareRef != nil && task.Hardware.HardwareRef.Name != "" {
+			keys = append(keys, wf.Namespace+"/"+task.Hardware.HardwareRef.Name)
+		}
+	}
+	return sortedUnique(keys)
 }
 
 // normalizeMAC returns mac the way v1alpha2 keys network interfaces: in lower case.
