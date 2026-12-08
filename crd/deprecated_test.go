@@ -170,6 +170,21 @@ func TestRemoveDeprecated(t *testing.T) {
 		Connection: bmcv1.Connection{Host: "10.0.0.10", AuthSecretRef: corev1.SecretReference{Name: "bmc", Namespace: ns}},
 	}}
 	create(bmcTask)
+	// A bmc Task Rufio translated into a Job, which has not finished: it has moved.
+	movedTask := &bmcv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "power-on", Namespace: ns}, Spec: bmcv1.TaskSpec{
+		Task:       bmcv1.Action{PowerAction: ptrTo(bmcv1.PowerOn)},
+		Connection: bmcv1.Connection{Host: "10.0.0.10", AuthSecretRef: corev1.SecretReference{Name: "bmc", Namespace: ns}},
+	}}
+	create(movedTask)
+	taskJob, err := conversion.TaskToV1Alpha2Job(movedTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create(taskJob)
+	movedTask.Annotations = map[string]string{conversion.AnnotationTaskJob: taskJob.Name}
+	if err := c.Update(ctx, movedTask); err != nil {
+		t.Fatal(err)
+	}
 
 	tb, err := NewTinkerbell(WithRestConfig(cfg), webhook, WithDeprecatedCRDRemoval(), WithLogger(testr.New(t)))
 	if err != nil {
@@ -264,6 +279,12 @@ func TestRemoveDeprecated(t *testing.T) {
 	}
 	if _, ok := hw1.Annotations[conversion.AnnotationMachine]; ok || hw1.Spec.BMC == nil || hw1.Spec.BMC.Host != "10.0.0.10" {
 		t.Errorf("Hardware after the Machine CRD was removed: annotations %v, bmc %+v", hw1.Annotations, hw1.Spec.BMC)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(taskJob), taskJob); err != nil {
+		t.Fatalf("the Job of the removed bmc Task: %v", err)
+	}
+	if len(taskJob.OwnerReferences) != 0 {
+		t.Errorf("Job owner references = %v, want none", taskJob.OwnerReferences)
 	}
 
 	// The kinds that exist in v1alpha2 are still there.

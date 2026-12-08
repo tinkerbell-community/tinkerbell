@@ -515,6 +515,13 @@ func createCertificatePEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
+// createdByJob is the owner reference of a Task that a v1alpha1 Job created. Such a Task runs its
+// action itself, which is what the tests of this file exercise; a Task a person created runs as a
+// v1alpha2 Job (task_job_test.go).
+func createdByJob() []metav1.OwnerReference {
+	return []metav1.OwnerReference{{APIVersion: bmc.GroupVersion.String(), Kind: "Job", Name: "job", UID: "job-uid", Controller: toPtr(true)}}
+}
+
 func createTask(name string, action bmc.Action, secret *corev1.Secret) *bmc.Task {
 	return &bmc.Task{
 		TypeMeta: metav1.TypeMeta{
@@ -522,8 +529,9 @@ func createTask(name string, action bmc.Action, secret *corev1.Secret) *bmc.Task
 			Kind:       "Task",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
+			Name:            name,
+			Namespace:       "default",
+			OwnerReferences: createdByJob(),
 		},
 		Spec: bmc.TaskSpec{
 			Task: action,
@@ -551,8 +559,9 @@ func createTaskWithRPC(name string, action bmc.Action, secret *corev1.Secret) *b
 			Kind:       "Task",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
+			Name:            name,
+			Namespace:       "default",
+			OwnerReferences: createdByJob(),
 		},
 		Spec: bmc.TaskSpec{
 			Task: action,

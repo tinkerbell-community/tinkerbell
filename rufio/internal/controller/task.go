@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
@@ -24,6 +25,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/api/conversion"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	bmcv2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -31,6 +33,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 )
+
+// taskJobRequeueAfter is how long a Task waits for the cache to show a Job of its name that
+// already exists before it looks again.
+const taskJobRequeueAfter = 5 * time.Second
 
 // TaskReconciler reconciles a Task object.
 type TaskReconciler struct {
@@ -49,10 +55,18 @@ func NewTaskReconciler(c client.Client, bmcClientFactory ClientFunc) *TaskReconc
 //+kubebuilder:rbac:groups=bmc.tinkerbell.org,resources=tasks,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=bmc.tinkerbell.org,resources=tasks/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=bmc.tinkerbell.org,resources=tasks/finalizers,verbs=update
+//+kubebuilder:rbac:groups=bmc.tinkerbell.org,resources=jobs,verbs=get;list;watch;create
 
 // Reconcile runs a Task.
-// Establishes a connection to the BMC.
-// Runs the specified action in the Task.
+//
+// v1alpha2 has no bmc Task. A Task is translated into the v1alpha2 bmc Job that runs its action
+// (conversion.TaskToV1Alpha2Job), which the Task controls and which waits for the other Jobs of its
+// BMC; the Task is annotated with the Job's name (conversion.AnnotationTaskJob) and follows the
+// Job's status. A Task whose Job is deleted before it finishes fails.
+//
+// A Task runs its action itself, as before: when a v1alpha1 Job created it (the Job controller
+// continues from it), when it started before it was translated, when it does not translate, and
+// when a Job of its name that is not its own exists.
 func (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := ctrl.LoggerFrom(ctx).WithName("controllers/Task").WithValues("task", req.NamespacedName)
 	logger.Info("Reconciling Task")
@@ -86,7 +100,111 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	taskPatch := client.MergeFromWithOptions(task.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	logger = logger.WithValues("action", task.Spec.Task, "host", task.Spec.Connection.Host)
 
-	return r.doReconcile(ctx, task, taskPatch, logger)
+	job, taken, err := r.taskJob(ctx, task)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if job != nil {
+		return r.followJob(ctx, task, job, taskPatch)
+	}
+	if name := task.Annotations[conversion.AnnotationTaskJob]; name != "" {
+		task.SetCondition(bmc.TaskFailed, bmc.ConditionTrue, bmc.WithTaskConditionMessage(fmt.Sprintf("its bmc Job %s/%s was deleted before it finished", task.Namespace, name)))
+		return ctrl.Result{}, r.patchStatus(ctx, task, taskPatch)
+	}
+	if taken || runsItself(task) {
+		return r.doReconcile(ctx, task, taskPatch, logger)
+	}
+
+	job, err = conversion.TaskToV1Alpha2Job(task)
+	if conversion.IsNotConvertible(err) {
+		logger.Info("bmc Task runs its action itself: it does not translate into a v1alpha2 bmc Job", "reason", err.Error())
+		return r.doReconcile(ctx, task, taskPatch, logger)
+	}
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("translating Task %s/%s into a bmc Job: %w", task.Namespace, task.Name, err)
+	}
+	if err := r.client.Create(ctx, job); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			// The cache does not show it yet: taskJob decides once it does whose it is.
+			return ctrl.Result{RequeueAfter: taskJobRequeueAfter}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("creating the bmc Job of Task %s/%s: %w", task.Namespace, task.Name, err)
+	}
+	logger.Info("bmc Task translated into a v1alpha2 bmc Job, which runs its action", "job", job.Name)
+	return ctrl.Result{}, r.annotate(ctx, task, job.Name)
+}
+
+// taskJob returns the Job task was translated into: the Job of its name that it controls. taken
+// reports that a Job of its name exists that is not its own.
+func (r *TaskReconciler) taskJob(ctx context.Context, task *bmc.Task) (job *bmcv2.Job, taken bool, err error) {
+	job = &bmcv2.Job{}
+	if err := r.client.Get(ctx, client.ObjectKeyFromObject(task), job); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("getting the bmc Job of Task %s/%s: %w", task.Namespace, task.Name, err)
+	}
+	if ref := metav1.GetControllerOf(job); ref != nil && ref.UID == task.UID {
+		return job, false, nil
+	}
+	return nil, true, nil
+}
+
+// runsItself reports whether task runs its action itself rather than through a Job: a Task that a
+// v1alpha1 Job created, or one that started doing so.
+func runsItself(task *bmc.Task) bool {
+	if ref := metav1.GetControllerOf(task); ref != nil && ref.Kind == "Job" && strings.HasPrefix(ref.APIVersion, bmc.GroupVersion.Group+"/") {
+		return true
+	}
+	return task.Status.StartTime != nil
+}
+
+// annotate records on task the name of the Job it was translated into.
+func (r *TaskReconciler) annotate(ctx context.Context, task *bmc.Task, job string) error {
+	patch := client.MergeFrom(task.DeepCopy())
+	if task.Annotations == nil {
+		task.Annotations = map[string]string{}
+	}
+	task.Annotations[conversion.AnnotationTaskJob] = job
+	if err := client.IgnoreNotFound(r.client.Patch(ctx, task, patch)); err != nil {
+		return fmt.Errorf("annotating Task %s/%s with its bmc Job: %w", task.Namespace, task.Name, err)
+	}
+	return nil
+}
+
+// followJob sets the status of task from the status of the Job it was translated into: its start,
+// and its completion or failure.
+func (r *TaskReconciler) followJob(ctx context.Context, task *bmc.Task, job *bmcv2.Job, taskPatch client.Patch) (ctrl.Result, error) {
+	if task.Annotations[conversion.AnnotationTaskJob] != job.Name {
+		// The Job was created and the Task not annotated yet. The annotation triggers the next reconcile.
+		return ctrl.Result{}, r.annotate(ctx, task, job.Name)
+	}
+	before := task.Status.DeepCopy()
+	if job.Status.StartTime != nil {
+		task.Status.StartTime = job.Status.StartTime.DeepCopy()
+	}
+	switch {
+	case bmcv2.HasConditionStatus(job.Status.Conditions, bmcv2.ConditionTypeCompleted, bmcv2.ConditionStatusTrue):
+		end := job.Status.CompletionTime
+		if end == nil {
+			now := metav1.Now()
+			end = &now
+		}
+		task.Status.CompletionTime = end.DeepCopy()
+		task.SetCondition(bmc.TaskCompleted, bmc.ConditionTrue)
+	case bmcv2.HasConditionStatus(job.Status.Conditions, bmcv2.ConditionTypeFailed, bmcv2.ConditionStatusTrue):
+		var msg string
+		for _, c := range job.Status.Conditions {
+			if c.Type == bmcv2.ConditionTypeFailed {
+				msg = c.Message
+			}
+		}
+		task.SetCondition(bmc.TaskFailed, bmc.ConditionTrue, bmc.WithTaskConditionMessage(fmt.Sprintf("bmc Job %s/%s failed: %s", job.Namespace, job.Name, msg)))
+	}
+	if equality.Semantic.DeepEqual(*before, task.Status) {
+		return ctrl.Result{}, nil
+	}
+	return ctrl.Result{}, r.patchStatus(ctx, task, taskPatch)
 }
 
 func (r *TaskReconciler) doReconcile(ctx context.Context, task *bmc.Task, taskPatch client.Patch, logger logr.Logger) (ctrl.Result, error) {
@@ -291,5 +409,6 @@ func (r *TaskReconciler) SetupWithManager(mgr ctrl.Manager, opts ctrlcontroller.
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(opts).
 		For(&bmc.Task{}).
+		Owns(&bmcv2.Job{}).
 		Complete(r)
 }

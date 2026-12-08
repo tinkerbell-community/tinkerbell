@@ -566,7 +566,8 @@ func runV1Alpha1Path(t *testing.T, job *bmc.Job, provider *testProvider) bool {
 	r := controller.NewTaskReconciler(cl, newTestClient(provider))
 	for i, action := range job.Spec.Tasks {
 		task := &bmc.Task{
-			ObjectMeta: metav1.ObjectMeta{Name: bmc.FormatTaskName(*job, i), Namespace: job.Namespace},
+			// The v1alpha1 Job controller created each Task owned by the Job.
+			ObjectMeta: metav1.ObjectMeta{Name: bmc.FormatTaskName(*job, i), Namespace: job.Namespace, OwnerReferences: createdByJob()},
 			Spec:       bmc.TaskSpec{Task: action, Connection: machine.Spec.Connection},
 		}
 		if err := cl.Create(context.Background(), task); err != nil {

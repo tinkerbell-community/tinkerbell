@@ -291,7 +291,7 @@ Hardware) and `.references`, and the paths in the `tinkerbell.org/render-skip` a
 | `Template`                     | `Task`                            | Translated, when possible (see below)    |
 | `WorkflowRuleSet`              | `Policy` (`workflowAutoCreation`) | Translated                               |
 | `bmc.tinkerbell.org` `Machine` | `Hardware.spec.bmc`               | Translated into the Hardware that refers to it |
-| `bmc.tinkerbell.org` `Task`    | `Job.spec.operations`             | Still run as before; not translated      |
+| `bmc.tinkerbell.org` `Task`    | `bmc.tinkerbell.org` `Job`        | Translated into a Job the Task controls  |
 
 ## How the versions map
 
@@ -508,6 +508,15 @@ progress in `status.completedOperations`; the conditions are the same as before 
 `Completed` or `Failed`). A Job started by an older Rufio before the upgrade is taken over: its
 completed Tasks count as done.
 
+**bmc Tasks run as Jobs.** `v1alpha2` has no bmc Task. Rufio translates a Task into a `v1alpha2` Job
+of the same name, with the Task's connection and its action's operations, which the Task controls;
+the Task is annotated `bmc.tinkerbell.org/job` and follows the Job's status (`startTime`,
+`completionTime`, `Completed` or `Failed`). The Job waits for the other Jobs of the BMC and obeys
+`spec.bmc.jobs.disabled`, which a Task running on its own did not. Tasks that started before the
+upgrade, Tasks an older Rufio created for a Job, and Tasks that do not translate (a `powerAction`
+of `status`, a connection without a host, a Secret in another namespace) still run their action
+themselves.
+
 ## Removing the v1alpha1-only CRDs
 
 With `--enable-deprecated-crd-removal` (chart value `enableDeprecatedCRDRemoval`, off by default)
@@ -520,7 +529,7 @@ objects, so a CRD is only removed when nothing is lost or still needs it:
 | `workflowrulesets.tinkerbell.org` | a rule set has no `Policy` translated from it                                                       |
 | `templates.tinkerbell.org`        | the `WorkflowRuleSet` CRD exists; a Template has no `Task` translation (or not all its Tasks yet); a Workflow that has not started runs a Template in v1alpha1 compatibility mode |
 | `machines.bmc.tinkerbell.org`     | a Machine is not translated into any Hardware; a Hardware refers to a Machine and has no connection yet; a Job that has not finished reads its connection from a Machine |
-| `tasks.bmc.tinkerbell.org`        | a Task has not finished; a Job that has not finished continues from the Tasks an older Rufio created |
+| `tasks.bmc.tinkerbell.org`        | a Task that runs its action itself has not finished; a Job that has not finished continues from the Tasks an older Rufio created |
 
 A CRD that is kept is logged with the reasons (`keeping deprecated CRD`), and checked again the
 next time Tinkerbell starts: the Tink controller and Rufio keep translating while it runs. Delete
@@ -591,10 +600,11 @@ Everywhere:
   of the object that holds the reference, and nothing else; an object that names another
   namespace blocks the migration (see [What blocks the migration](#what-blocks-the-migration)). A
   cluster-scoped object can no longer be a reference. `hardwareRef` and `taskRef` are names.
-- **`spec.bmc.jobs.disabled: true` fails every bmc Job on that Hardware**, as upstream documents it. A Job
+- **`spec.bmc.jobs.disabled: true` fails every bmc Job on that Hardware's BMC**, as upstream documents it:
+  Jobs that refer to the Hardware and, in its namespace, Jobs that reach its BMC host through a
+  connection of their own or a Machine (including the Jobs of bmc Tasks). A Job
   that has not started gets `Failed=True` and a Warning Event `JobsDisabled`, without contacting the
-  BMC; a running Job stops before its next operation; either leaves the per-BMC queue. Jobs that
-  name a Machine's connection instead of a Hardware are not affected. It used to disable only Rufio's
+  BMC; a running Job stops before its next operation; either leaves the per-BMC queue. It used to disable only Rufio's
   reboot Jobs. Rufio reads the Hardware once per reconcile, so a change takes effect at the next one.
 - **Hardware conditions are `metav1` conditions**: `Contactable` (reasons `Reachable`, `Unreachable`,
   `Unknown`), `PoweredOn` (`On`, `Off`, `Unknown`) and `Healthy` (`ComponentsHealthy`, `ComponentWarning`,

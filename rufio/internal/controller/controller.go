@@ -100,7 +100,7 @@ func NewReconciler(c client.Client) *Reconciler {
 
 // SetupWithManager sets up the Rufio controllers with the Manager:
 //   - Jobs, which run BMC operations;
-//   - the deprecated bmc Tasks, still run as before;
+//   - the deprecated bmc Tasks, translated into the Jobs that run their actions;
 //   - the deprecated bmc Machines, polled for their power state and inventory;
 //   - Hardware with a BMC connection of its own, polled the same way;
 //   - the translation of bmc Machines into the Hardware that refers to them.

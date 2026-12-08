@@ -374,8 +374,11 @@ func (t Tinkerbell) machineBlockers(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// bmcTaskBlockers: bmc Tasks are not translated. Rufio runs them until they
-// finish, and continues a Job an older Rufio started from the Tasks it created.
+// bmcTaskBlockers: a bmc Task has moved when Rufio translated it into the
+// v1alpha2 bmc Job that runs its action: the Task carries the
+// conversion.AnnotationTaskJob annotation and controls that Job, which detach
+// keeps. A Task that runs its action itself is needed until it finishes, and
+// the Tasks an older Rufio created for a Job until that Job finishes.
 func (t Tinkerbell) bmcTaskBlockers(ctx context.Context) ([]string, error) {
 	tasks := &bmcv1.TaskList{}
 	if err := t.kube.List(ctx, tasks); err != nil {
@@ -389,16 +392,22 @@ func (t Tinkerbell) bmcTaskBlockers(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("listing bmc Jobs: %w", err)
 	}
 	running := map[types.UID]*bmcv2.Job{}
+	controllers := map[string]types.UID{}
 	for i := range jobs.Items {
-		if job := &jobs.Items[i]; !jobFinished(job) {
+		job := &jobs.Items[i]
+		if !jobFinished(job) {
 			running[job.UID] = job
 		}
+		controllers[key(job.Namespace, job.Name)] = controllerUID(job)
 	}
 
 	var out []string
 	reported := map[types.UID]bool{}
 	for _, task := range tasks.Items {
 		if task.DeletionTimestamp != nil {
+			continue
+		}
+		if job := task.Annotations[conversion.AnnotationTaskJob]; job != "" && controllers[key(task.Namespace, job)] == task.UID {
 			continue
 		}
 		if !task.HasCondition(bmcv1.TaskCompleted, bmcv1.ConditionTrue) && !task.HasCondition(bmcv1.TaskFailed, bmcv1.ConditionTrue) {

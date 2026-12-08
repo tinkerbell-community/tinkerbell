@@ -76,7 +76,8 @@ is an error when the controller does not know the URL. See `templating.md`.
 
 **Annotations** (D18). `tinkerbell.org/v1alpha1-template` on a Workflow marks one created from a v1alpha1 Template, which runs
 in v1alpha1 compatibility mode until it finishes. `bmc.tinkerbell.org/machine` on a Job names the v1alpha1 Machine whose
-connection it uses, so that Rufio, whichever API version it reads, uses the same BMC. Both are constants in `api/conversion`.
+connection it uses, so that Rufio, whichever API version it reads, uses the same BMC. `bmc.tinkerbell.org/job` on a v1alpha1
+bmc Task names the v1alpha2 Job Rufio translated it into. All are constants in `api/conversion`.
 
 **`inventory` package** (D4). The attribute types moved into package `tinkerbell` with upstream's Hardware rework.
 `api/v1alpha2/tinkerbell/inventory` aliases them for one release, so external importers keep compiling, and is removed in the
