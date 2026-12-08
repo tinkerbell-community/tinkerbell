@@ -25,6 +25,8 @@ var (
 	JobForSecret             = jobForSecret
 	JobTargetIndexKey        = jobTargetIndexKey
 	JobTargetIndexFunc       = jobTargetIndexFunc
+	HardwareBMCHostIndexKey  = hardwareBMCHostIndexKey
+	HardwareBMCHostIndexFunc = hardwareBMCHostIndexFunc
 	SecretChanged            = secretChanged
 	HardwareSecretIndexKey   = hardwareSecretIndexKey
 	HardwareSecretIndexFunc  = hardwareSecretIndexFunc

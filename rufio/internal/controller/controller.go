@@ -125,6 +125,9 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, bmc
 	if err := indexer.IndexField(ctx, &bmcv2.Job{}, jobTargetIndexKey, jobTargetIndexFunc); err != nil {
 		return fmt.Errorf("unable to index Jobs by BMC: %w", err)
 	}
+	if err := indexer.IndexField(ctx, &v1alpha2.Hardware{}, hardwareBMCHostIndexKey, hardwareBMCHostIndexFunc); err != nil {
+		return fmt.Errorf("unable to index Hardware by BMC host: %w", err)
+	}
 
 	machines, err := kubeapi.Served(mgr.GetClient(), &bmc.Machine{})
 	if err != nil {
@@ -158,6 +161,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, bmc
 
 	jobs := NewJobReconciler(mgr.GetClient(), mgr.GetAPIReader(), bmcClient).WithEventRecorder(mgr.GetEventRecorder("job-controller"))
 	jobs.tasks = tasks
+	jobs.machines = machines
 	if err := jobs.SetupWithManager(ctx, mgr, opts); err != nil {
 		return fmt.Errorf("unable to create Jobs controller: %w", err)
 	}

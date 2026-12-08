@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +69,9 @@ type JobReconciler struct {
 	// tasks is whether bmc Tasks are served. Once their CRD is removed, there
 	// are no Tasks of an older Rufio's Jobs to take over.
 	tasks bool
+	// machines is whether bmc Machines are served: the Jobs of a Machine with a BMC host are Jobs
+	// of that BMC (sameBMC).
+	machines bool
 	// recorder records the events of Jobs; nil records none.
 	recorder events.EventRecorder
 }
@@ -81,6 +85,7 @@ func NewJobReconciler(c client.Client, reader client.Reader, bmcClientFactory Cl
 		bmcClientFactory: bmcClientFactory,
 		nowFunc:          time.Now,
 		tasks:            true,
+		machines:         true,
 	}
 }
 
@@ -212,8 +217,12 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 		err = fmt.Errorf("get Job %s/%s BMC connection: %w", job.Namespace, job.Name, err)
 		return ctrl.Result{}, r.failIfStuck(job, ops[completed], completed, len(ops), performed, err)
 	}
-	// No operation is performed against a BMC whose Hardware disables its Jobs. The Hardware is the
-	// one connection() read: this adds no API call. An operation performed already is still waited for.
+	// No operation is performed against a BMC whose Hardware disables its Jobs: the Hardware the Job
+	// is for, or any Hardware in the namespace of the connection with the same BMC host. An operation
+	// performed already is still waited for.
+	if target.sameHost, err = hardwareWithBMCHost(ctx, r.client, target.namespace, target.conn.Host); err != nil {
+		return ctrl.Result{}, fmt.Errorf("job %s/%s: %w", job.Namespace, job.Name, err)
+	}
 	if !performed && r.failIfJobsDisabled(job, target, completed) {
 		return ctrl.Result{}, reconcile.TerminalError(errJobsDisabled)
 	}
@@ -282,14 +291,15 @@ func (r *JobReconciler) run(ctx context.Context, logger logr.Logger, job *bmc.Jo
 // errJobsDisabled is the error of a Job that is not run because its Hardware disables Jobs.
 var errJobsDisabled = errors.New("job execution is disabled on the BMC")
 
-// failIfJobsDisabled fails job, and says so in an event, when the Hardware it runs against has
-// spec.bmc.jobs.disabled set, and reports whether it did. completed is the number of operations
-// that are done: the Job stops before the next one. Jobs without a Hardware are not affected.
+// failIfJobsDisabled fails job, and says so in an event, when a Hardware of the BMC it runs against
+// has spec.bmc.jobs.disabled set (jobConnection.disabledBy), and reports whether it did. completed
+// is the number of operations that are done: the Job stops before the next one. Jobs of a BMC no
+// Hardware has are not affected.
 func (r *JobReconciler) failIfJobsDisabled(job *bmc.Job, target *jobConnection, completed int) bool {
-	if target.hardware == nil || !jobsDisabled(target.hardware) {
+	hw := target.disabledBy()
+	if hw == nil {
 		return false
 	}
-	hw := target.hardware
 	msg := fmt.Sprintf("Job execution is disabled on its BMC: Hardware %s/%s has spec.bmc.jobs.disabled set", hw.Namespace, hw.Name)
 	if completed > 0 {
 		msg += fmt.Sprintf("; stopped before the next operation, %d of %d operations completed", completed, len(job.Spec.Operations))
@@ -388,20 +398,30 @@ func (r *JobReconciler) setQueued(job *bmc.Job, queued bool, message string) {
 // through the cache but read from the API server, as the Job's progress is decided by its
 // status; a Job too new to be in the cache is newer than job and does not go first.
 func (r *JobReconciler) jobAhead(ctx context.Context, job *bmc.Job) (*bmc.Job, error) {
-	target := jobTarget(job)
-	if target == "" {
-		return nil, nil
+	keys, err := r.sameBMC(ctx, job)
+	if err != nil {
+		return nil, err
 	}
-	candidates := &bmc.JobList{}
-	if err := r.client.List(ctx, candidates, client.MatchingFields{jobTargetIndexKey: target}); err != nil {
-		return nil, fmt.Errorf("listing the Jobs of BMC %s: %w", target, err)
+	var candidates []client.ObjectKey
+	seen := map[client.ObjectKey]bool{client.ObjectKeyFromObject(job): true}
+	for _, k := range keys {
+		list := &bmc.JobList{}
+		opts := []client.ListOption{client.MatchingFields{jobTargetIndexKey: k.target}}
+		if k.namespace != "" {
+			opts = append(opts, client.InNamespace(k.namespace))
+		}
+		if err := r.client.List(ctx, list, opts...); err != nil {
+			return nil, fmt.Errorf("listing the Jobs of BMC %s: %w", k.target, err)
+		}
+		for i := range list.Items {
+			if key := client.ObjectKeyFromObject(&list.Items[i]); !seen[key] {
+				seen[key] = true
+				candidates = append(candidates, key)
+			}
+		}
 	}
 	var ahead *bmc.Job
-	for i := range candidates.Items {
-		key := client.ObjectKeyFromObject(&candidates.Items[i])
-		if key == client.ObjectKeyFromObject(job) {
-			continue
-		}
+	for _, key := range candidates {
 		other := &bmc.Job{}
 		if err := r.reader.Get(ctx, key, other); err != nil {
 			if client.IgnoreNotFound(err) == nil {
@@ -453,6 +473,81 @@ func jobTarget(job *bmc.Job) string {
 		}
 	}
 	return ""
+}
+
+// queueKey is a value of jobTargetIndexKey to look up Jobs by, in namespace, or in any namespace
+// if it is empty.
+type queueKey struct {
+	target, namespace string
+}
+
+// sameBMC returns the keys of the Jobs that run against the BMC of job. A Job names its BMC in one
+// of several ways (jobTarget), and Jobs that name it differently are found through the BMC host
+// once the Job's connection resolves: in the namespace of the connection, the Jobs with a
+// connection of their own to that host, and the Jobs of a Hardware or of a v1alpha1 Machine with
+// that BMC host. Until the connection resolves, only the Jobs that name the BMC as job does.
+func (r *JobReconciler) sameBMC(ctx context.Context, job *bmc.Job) ([]queueKey, error) {
+	own := jobTarget(job)
+	if own == "" {
+		return nil, nil
+	}
+	keys := []queueKey{{target: own}}
+	add := func(target, namespace string) {
+		if !slices.ContainsFunc(keys, func(k queueKey) bool { return k.target == target }) {
+			keys = append(keys, queueKey{target: target, namespace: namespace})
+		}
+	}
+	target, err := r.connection(ctx, job)
+	if err != nil || target.conn.Host == "" {
+		// run() reports why the connection does not resolve.
+		return keys, nil //nolint:nilerr // the Job is still queued by the way it names its BMC
+	}
+	host, ns := target.conn.Host, target.namespace
+	add("host/"+host, ns)
+	hardware, err := hardwareWithBMCHost(ctx, r.client, ns, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, hw := range hardware {
+		add("hardware/"+hw.Namespace+"/"+hw.Name, "")
+	}
+	if r.machines {
+		machines := &bmcv1.MachineList{}
+		if err := r.client.List(ctx, machines, client.InNamespace(ns)); err != nil {
+			return nil, fmt.Errorf("listing the bmc Machines in %s: %w", ns, err)
+		}
+		for _, m := range machines.Items {
+			if m.Spec.Connection.Host == host {
+				add("machine/"+m.Namespace+"/"+m.Name, "")
+			}
+		}
+	}
+	return keys, nil
+}
+
+// hardwareBMCHostIndexKey indexes Hardware by the host of its BMC connection.
+const hardwareBMCHostIndexKey = ".spec.bmc.host"
+
+// hardwareBMCHostIndexFunc is the IndexerFunc for hardwareBMCHostIndexKey.
+func hardwareBMCHostIndexFunc(obj client.Object) []string {
+	hw, ok := obj.(*v1alpha2.Hardware)
+	if !ok || !hasBMCConnection(hw) {
+		return nil
+	}
+	return []string{hw.Spec.BMC.Host}
+}
+
+// hardwareWithBMCHost returns the Hardware in namespace whose BMC host is host, by name.
+func hardwareWithBMCHost(ctx context.Context, c client.Reader, namespace, host string) ([]v1alpha2.Hardware, error) {
+	if host == "" {
+		return nil, nil
+	}
+	list := &v1alpha2.HardwareList{}
+	if err := c.List(ctx, list, client.InNamespace(namespace), client.MatchingFields{hardwareBMCHostIndexKey: host}); err != nil {
+		return nil, fmt.Errorf("listing the Hardware in %s with BMC host %s: %w", namespace, host, err)
+	}
+	slices.SortFunc(list.Items, func(a, b v1alpha2.Hardware) int { return strings.Compare(a.Name, b.Name) })
+	return list.Items, nil
 }
 
 // jobTargetIndexFunc is the IndexerFunc for jobTargetIndexKey.
@@ -526,6 +621,23 @@ type jobConnection struct {
 	namespace string
 	// hardware is the Hardware the Job is for, if it is for one.
 	hardware *v1alpha2.Hardware
+	// sameHost is the Hardware in namespace whose BMC host is the connection's host: Hardware of the
+	// same BMC, whichever way the Job names it.
+	sameHost []v1alpha2.Hardware
+}
+
+// disabledBy returns the Hardware of the BMC that disables its Jobs: the one the Job is for, then
+// the first by name with the same BMC host. Nil if none does.
+func (t *jobConnection) disabledBy() *v1alpha2.Hardware {
+	if t.hardware != nil && jobsDisabled(t.hardware) {
+		return t.hardware
+	}
+	for i := range t.sameHost {
+		if jobsDisabled(&t.sameHost[i]) {
+			return &t.sameHost[i]
+		}
+	}
+	return nil
 }
 
 // connection returns the BMC connection of the Job, in order: its own

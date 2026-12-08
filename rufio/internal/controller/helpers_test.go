@@ -53,6 +53,7 @@ func newClientBuilder() *fake.ClientBuilder {
 		WithIndex(&v1alpha2.Hardware{}, controller.HardwareSecretIndexKey, controller.HardwareSecretIndexFunc).
 		WithIndex(&bmc.Machine{}, controller.MachineSecretIndexKey, controller.MachineSecretIndexFunc).
 		WithIndex(&bmcv2.Job{}, controller.JobTargetIndexKey, controller.JobTargetIndexFunc).
+		WithIndex(&v1alpha2.Hardware{}, controller.HardwareBMCHostIndexKey, controller.HardwareBMCHostIndexFunc).
 		WithIndex(&bmcv2.Job{}, controller.JobSecretIndexKey, controller.JobSecretIndexFunc).
 		WithIndex(&bmc.Task{}, ".metadata.controller", controller.TaskOwnerIndexFunc)
 }
