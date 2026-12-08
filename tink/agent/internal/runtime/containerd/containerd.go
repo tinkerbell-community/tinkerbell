@@ -298,25 +298,28 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 	if err != nil {
 		return fmt.Errorf("error creating container: %w", err)
 	}
+	containerID := tainer.ID()
+	logDir := containerLogDir(dataStore, c.Namespace, containerID)
+
 	// success is flipped to true at the single happy-path return below.
-	// The deferred cleanups below key off it: on failure we retain the
-	// container (and its rootfs snapshot + on-disk log directory) so an
-	// operator can run `nerdctl --namespace tinkerbell ps -a / inspect /
-	// logs <id>` and then `nerdctl rm <id>` to reclaim everything. CNI and
-	// DNS scratch state are always cleaned up because they leak host
-	// resources rather than debug value.
+	// A finished attempt's container (with its rootfs snapshot) and on-disk
+	// log directory are removed on success, and also on failure when the
+	// Agent runs the Action again (a.WillRetry), so retries don't pile up
+	// leftovers. A failure nothing follows keeps them, so an operator can
+	// run `nerdctl --namespace tinkerbell ps -a / inspect / logs <id>` and
+	// then `nerdctl rm <id>` to reclaim everything. Registered before the
+	// task defer so it runs after it (LIFO): the log file must be closed
+	// and flushed before the directory is removed. CNI and DNS scratch
+	// state are always cleaned up because they leak host resources rather
+	// than debug value.
 	success := false
 	defer func() {
-		if !success {
+		if keepAttempt(a, ctx.Err(), success) {
 			c.Log.Info("action failed, retaining container for debugging (clean up with `nerdctl rm`)",
 				"container", tainer.ID(), "namespace", c.Namespace)
 			return
 		}
-		dctx, cancel := context.WithTimeout(namespaces.WithNamespace(context.Background(), c.Namespace), 10*time.Second)
-		if err := tainer.Delete(dctx, containerd.WithSnapshotCleanup); err != nil {
-			c.Log.Info("failed to delete container", "container", tainer.ID(), "error", err)
-		}
-		cancel()
+		c.discardAttempt(tainer, logDir)
 	}()
 
 	// Populate hosts and hostname files using the hostname computed during
@@ -326,10 +329,7 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 		c.Log.Error(err, "failed to set container hostname in DNS files")
 	}
 
-	containerID := tainer.ID()
-
 	// Write log-config.json so `nerdctl logs` selects the json-file driver.
-	logDir := containerLogDir(dataStore, c.Namespace, containerID)
 	if err := writeLogConfig(logDir, c.SocketPath); err != nil {
 		return fmt.Errorf("failed to write log-config.json: %w", err)
 	}
@@ -342,20 +342,6 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 		return fmt.Errorf("failed to open container log file: %w", err)
 	}
 	// Closed below, after task.Delete, so io copy goroutines drain first.
-
-	// On success, remove the per-container log directory so we don't
-	// accumulate state on long-lived hosts. On failure (or context
-	// cancellation) we deliberately keep the directory so operators can run
-	// `nerdctl logs <id>` for post-mortem. Registered BEFORE the task defer
-	// so it runs AFTER it (LIFO): the log file must be closed and flushed
-	// before the directory is removed.
-	defer func() {
-		if success {
-			if err := os.RemoveAll(logDir); err != nil {
-				c.Log.Info("failed to remove container log directory", "dir", logDir, "error", err)
-			}
-		}
-	}()
 
 	// create the task
 	task, err := tainer.NewTask(ctx, cio.NewCreator(cio.WithStreams(
@@ -437,6 +423,32 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 		// Drain the exit status channel so deferred cleanup can proceed.
 		<-statusC
 		return fmt.Errorf("context cancelled while waiting for task: %w", ctx.Err())
+	}
+}
+
+// keepAttempt reports whether a finished attempt's container and log directory are kept for
+// debugging. Only a failure nothing follows is: one the Agent retries is discarded so it can't
+// pile up, and a timeout or cancellation ends the retries, so its failure is the last.
+func keepAttempt(a spec.Action, ctxErr error, success bool) bool {
+	return !success && (!a.WillRetry || ctxErr != nil)
+}
+
+// deletableContainer is the part of a containerd container that discardAttempt uses.
+type deletableContainer interface {
+	ID() string
+	Delete(context.Context, ...containerd.DeleteOpts) error
+}
+
+// discardAttempt removes an attempt's container together with its rootfs snapshot, and its
+// per-container log directory. Failures are logged, not returned: cleanup must not fail an Action.
+func (c *Config) discardAttempt(ctr deletableContainer, logDir string) {
+	dctx, cancel := context.WithTimeout(namespaces.WithNamespace(context.Background(), c.Namespace), 10*time.Second)
+	defer cancel()
+	if err := ctr.Delete(dctx, containerd.WithSnapshotCleanup); err != nil {
+		c.Log.Info("failed to delete container", "container", ctr.ID(), "error", err)
+	}
+	if err := os.RemoveAll(logDir); err != nil {
+		c.Log.Info("failed to remove container log directory", "dir", logDir, "error", err)
 	}
 }
 

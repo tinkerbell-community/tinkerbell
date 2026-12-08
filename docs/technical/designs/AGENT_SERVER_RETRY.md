@@ -71,6 +71,20 @@ its 30s deadline on every idle poll, because the old server holds the request fo
 minute; it treats that as an error and backs off. An old Agent against a new server works,
 but logs each idle poll as an error.
 
+## Action retries and runtimes
+
+An Action's `retries` is the number of times the Agent tries it. The Agent tells the runtime
+which try it is (`Attempt`, counted from 1) and whether another follows (`WillRetry`), so a
+failed try never collides with the next one.
+
+| Runtime | Each try | A failed try |
+|---|---|---|
+| Docker | Removes its container on exit, so the name is free again | Removed |
+| containerd | A container ID and snapshot name of its own | Removed (container, snapshot, log directory) when another try follows. The last failure is kept for `nerdctl logs` and `nerdctl rm` |
+| Kubernetes | A Job named `...-a<attempt>` and Pods labelled `tinkerbell.org/attempt`, so a leftover Job or Pod of an earlier try is never adopted or read | The Job is deleted with background propagation, so its Pod goes too, whether or not a retry follows |
+
+After an Agent restart the count starts at 1 again, so the Kubernetes runtime lists the Action's Jobs by the action-id label first: it adopts an unfinished Job of any attempt instead of starting a second copy, and deletes finished Jobs of other attempts.
+
 ## Configuration
 
 | Flag | Default | Meaning |

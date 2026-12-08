@@ -97,3 +97,40 @@ func TestActionIsRetried(t *testing.T) {
 		t.Fatalf("ran %d times, want 3", got)
 	}
 }
+
+// TestRuntimeIsToldWhichAttemptItRuns verifies that each try of an Action tells the runtime its
+// attempt number and whether another try follows, so it can keep a failed attempt's resources
+// apart from the next one's and discard them once that next one is coming.
+func TestRuntimeIsToldWhichAttemptItRuns(t *testing.T) {
+	type try struct {
+		attempt   int
+		willRetry bool
+	}
+	tests := map[string]struct {
+		retries int
+		want    []try
+	}{
+		"no retries":  {retries: 0, want: []try{{1, false}}},
+		"three tries": {retries: 3, want: []try{{1, true}, {2, true}, {3, false}}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got []try
+			exec := executorFunc(func(_ context.Context, a spec.Action) error {
+				got = append(got, try{a.Attempt, a.WillRetry})
+				return errors.New("always fails")
+			})
+			if e := runOne(t, spec.Action{ID: "x", Retries: tt.retries}, exec); e.State != spec.StateFailure {
+				t.Fatalf("ended %s, want %s", e.State, spec.StateFailure)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("got tries %v, want %v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("got tries %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}
