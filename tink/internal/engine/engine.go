@@ -267,10 +267,7 @@ func ISOURL(t v1alpha2.WorkflowTask, hw *v1alpha2.Hardware) string {
 // BootMode returns the boot device mode a BMC Job boots hw with, UEFI unless its platform is BIOS. It is
 // always spelled out on the operations: a Job whose BMC is a v1alpha1 Machine has no Hardware to say it.
 func BootMode(hw *v1alpha2.Hardware) bmc.BootDeviceMode {
-	if hw != nil && conversion.HardwareFirmwareMode(hw) == v1alpha2.FirmwareInterfaceBIOS {
-		return bmc.BootDeviceModeBIOS
-	}
-	return bmc.BootDeviceModeUEFI
+	return conversion.HardwareBootDeviceMode(hw)
 }
 
 // TaskBootOps returns the BMC operations that boot hw for t: pre runs before its Task, post after its
@@ -306,7 +303,7 @@ func TaskBootOps(t v1alpha2.WorkflowTask, hw *v1alpha2.Hardware) (pre, post []bm
 		post = []bmc.Operation{media(bmc.VirtualMediaStateEjected, "")}
 	case v1alpha2.BootMethodCustomBoot:
 		if c := t.Boot.CustomBoot; c != nil {
-			pre, post = withMode(c.PreOperations, mode), withMode(c.PostOperations, mode)
+			pre, post = conversion.WithBootDeviceMode(c.PreOperations, mode), conversion.WithBootDeviceMode(c.PostOperations, mode)
 		}
 	}
 	return pre, post
@@ -320,21 +317,6 @@ func bootDevice(d bmc.BootDevice, mode bmc.BootDeviceMode) bmc.Operation {
 
 func media(state bmc.VirtualMediaState, url string) bmc.Operation {
 	return bmc.Operation{VirtualMedia: &bmc.VirtualMediaOperation{Kind: bmc.VirtualMediaCD, State: state, URL: url}}
-}
-
-// withMode returns copies of ops whose boot device operations that set no mode have mode.
-func withMode(ops []bmc.Operation, mode bmc.BootDeviceMode) []bmc.Operation {
-	if len(ops) == 0 {
-		return nil
-	}
-	out := make([]bmc.Operation, len(ops))
-	for i := range ops {
-		out[i] = *ops[i].DeepCopy()
-		if bd := out[i].BootDevice; bd != nil && bd.Mode == "" {
-			bd.Mode = mode
-		}
-	}
-	return out
 }
 
 // SetSucceeded sets the Succeeded condition of wf, which summarizes it.

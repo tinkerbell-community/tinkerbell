@@ -114,15 +114,6 @@ type bootTarget struct {
 	hardware *v1alpha2.Hardware
 }
 
-// firmwareMode is the firmware a boot device with no mode is booted with: the Hardware's, or UEFI.
-func (t bootTarget) firmwareMode() bmc.BootDeviceMode {
-	if t.hardware != nil && conversion.HardwareFirmwareMode(t.hardware) == v1alpha2.FirmwareInterfaceBIOS {
-		return bmc.BootDeviceModeBIOS
-	}
-
-	return bmc.BootDeviceModeUEFI
-}
-
 // resolveOperations returns ops with what they leave to the Hardware filled in, so that the
 // operation at an index is the same before and after, and a Job can resume at completedOperations.
 //   - A boot device with no mode gets the Hardware's firmware (UEFI without a Hardware).
@@ -130,25 +121,19 @@ func (t bootTarget) firmwareMode() bmc.BootDeviceMode {
 //     what its BMC presents virtual media as (spec.bmc.virtualMediaDevice), boots that device: it is
 //     the same virtual CD, as the BMC presents it.
 func resolveOperations(ops []bmc.Operation, t bootTarget) []bmc.Operation {
-	out := make([]bmc.Operation, len(ops))
-	copy(out, ops)
+	out := conversion.WithBootDeviceMode(ops, conversion.HardwareBootDeviceMode(t.hardware))
+	if out == nil {
+		out = []bmc.Operation{}
+	}
 
 	inserted := false
-	for i, op := range out {
-		if vm := op.VirtualMedia; vm != nil {
+	for i := range out {
+		if vm := out[i].VirtualMedia; vm != nil {
 			inserted = vm.State == bmc.VirtualMediaStateInserted
 		}
-		if op.BootDevice == nil {
-			continue
-		}
-		bd := *op.BootDevice
-		if bd.Mode == "" {
-			bd.Mode = t.firmwareMode()
-		}
-		if inserted && bd.Name == bmc.BootDeviceCDROM && t.hardware != nil && t.hardware.Spec.BMC != nil && t.hardware.Spec.BMC.VirtualMediaDevice != "" {
+		if bd := out[i].BootDevice; bd != nil && inserted && bd.Name == bmc.BootDeviceCDROM && t.hardware != nil && t.hardware.Spec.BMC != nil && t.hardware.Spec.BMC.VirtualMediaDevice != "" {
 			bd.Name = bmc.BootDevice(t.hardware.Spec.BMC.VirtualMediaDevice)
 		}
-		out[i].BootDevice = &bd
 	}
 
 	return out
