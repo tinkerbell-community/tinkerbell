@@ -28,8 +28,7 @@ ui/
 │   ├── deprecated.go    # v1alpha2 replacements of the deprecated v1alpha1 kinds
 │   ├── hardware.go      # Hardware resource handlers
 │   ├── kube.go          # Kubernetes client helpers
-│   ├── list.go          # List page and pagination helpers
-│   ├── pagination.go    # Pagination utilities
+│   ├── list.go          # List, detail and pagination helpers every resource uses
 │   ├── policies.go      # Policy resource handlers
 │   ├── search.go        # Global search handler
 │   ├── tasks.go         # Task resource handlers

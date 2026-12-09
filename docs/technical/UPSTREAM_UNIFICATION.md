@@ -49,6 +49,38 @@ Update the Status column as work lands.
 | U25 | Dup | Three version sources and dead goreleaser flags (verified: no `main.version`, `commit`, `date` or `builtBy` exists) | `.goreleaser.yaml` `-X main.*`, `script/publish-version.sh`, `build.GitRevision()` | Drop the `-X` flags; feed the CI `version` job's output to goreleaser or document that only the chart uses it | S / low | done 2026-12-08: the `-X main.*` flags are gone; `.goreleaser.yaml` says where each version comes from (binaries: VCS stamp; images: goreleaser; chart: the CI version job) |
 | U26 | Dup | Tool versions pinned twice; UI handlers not on the shared list helper | `Makefile` and `.tool-versions` (golangci-lint, goreleaser); `ui/internal/http` `workflows.go`, `workflowrulesets.go`, `templates.go`, `hardware.go`, `bmc.go` versus `list.go` `newListRequest` | Make the Makefile read `.tool-versions`; move the handlers onto `newListRequest` | S-M / low | done 2026-12-08: the Makefile reads golangci-lint from `.tool-versions` (goreleaser stays pinned in the Makefile only); every UI list and detail handler uses `newListRequest`, `detailRequest` and the generic `paginate`, and `pagination.go` is gone. Output now matches Policies everywhere: a missing WorkflowRuleSet is a 404 (was 200), NotFound links carry the base URL, BMC pages cap `per_page` and default to a single namespace, and Hardware handles auth errors like the rest |
 
+### Tier 2 review (2026-12-08)
+
+An independent review of a839c927..aefc112c found no Critical or Important problem. Fixed after it, on
+`unification-retire`:
+
+- U15: the template route refuses its generated files (`config.txt`, `cmdline.txt`,
+  `pxelinux.cfg/01-<mac>`) to a Hardware without netboot and ends the route chain, as it did before
+  U15; declining let a same-named file in the OSIE image or asset directory be served instead, which
+  would keep a provisioned Raspberry Pi off its disk.
+- U15: the PXELINUX route takes a MAC address in any form `net.ParseMAC` parses again (U15 had
+  narrowed it to dashes).
+- U15: a missing or unreadable OSIE image directory is logged as an error when the TFTP handler is
+  built (requests only log a V(1) "not found" through `DiskAssetRoute`).
+- U19, U26: `designs/HARDWARE_TEMPLATING.md` and `ui/README.md` describe the merged lists and the
+  removed `pagination.go`.
+
+Release notes, not bugs:
+
+- U17: with a facility console (`facility: "dc1 console=ttyS0,9600"`) the Hook script no longer
+  adds `console=tty0`, and the console words appear twice on the kernel command line (inside
+  `facility=` and on their own; Linux takes them once). The ISO now treats only a whole word
+  starting with `console=` as a facility console, so `netconsole=` no longer suppresses the
+  default consoles.
+- U26: Hardware pages answer 500 when the request has no Kubernetes client (they rendered an empty
+  table); BMC pages have no "all namespaces" choice for a user who cannot list Namespaces.
+- U15: the OSIE prefix strip takes 8-12 hex characters or 4-6 dashed pairs (the old pattern also
+  took some mixed forms no firmware sends).
+
+Deferred minors: `TestProviderNamesCoverBMCLib` keeps a hand-written copy of the provider enum
+(derive it from the CRD); the OSIE TFTP serve lost its own trace span; no test pins the exact OSIE
+prefix grammar.
+
 ## Tier 3: compatibility paths to retire
 
 These hold most of the duplicated code. Each goes when the deprecated CRD it serves is removed; `--enable-deprecated-crd-removal`
