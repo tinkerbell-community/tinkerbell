@@ -42,6 +42,7 @@ func TestFilterHardware(t *testing.T) {
 		"MAC in upper case":        {filter: data.HardwareFilter{ByMACAddress: "3C:EC:EF:4C:4F:55"}, want: "machine2"},
 		"IPv4":                     {filter: data.HardwareFilter{ByIPAddress: "172.16.10.101"}, want: "machine2"},
 		"IPv6 written differently": {filter: data.HardwareFilter{ByIPAddress: "2001:DB8:0:0::100"}, want: "machine1"},
+		"IPv4 as IPv4-mapped IPv6": {filter: data.HardwareFilter{ByIPAddress: "::ffff:172.16.10.101"}, want: "machine2"},
 		"name":                     {filter: data.HardwareFilter{ByName: "machine2", InNamespace: "tink"}, want: "machine2"},
 		"agent ID":                 {filter: data.HardwareFilter{ByAgentID: "machine1-agent"}, want: "machine1"},
 		"instance ID is lookup ID": {filter: data.HardwareFilter{ByInstanceID: "machine2-lookup"}, want: "machine2"},

@@ -1,10 +1,10 @@
 package kube
 
 import (
-	"net/netip"
 	"slices"
 	"strings"
 
+	"github.com/tinkerbell/tinkerbell/api/conversion"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -149,12 +149,9 @@ func IPAddrs(obj client.Object) []string {
 	}
 	ips := []string{}
 	for _, ni := range hw.Spec.NetworkInterfaces {
-		if ni.IPAM == nil {
-			continue
-		}
-		for _, ip := range []*v1alpha2.IPConfig{ni.IPAM.IPv4, ni.IPAM.IPv6} {
-			if ip != nil && ip.Address != "" {
-				ips = append(ips, normalizeIP(ip.Address))
+		for _, ip := range conversion.IPConfigs(ni.IPAM) {
+			if ip.Address != "" {
+				ips = append(ips, conversion.NormalizeIP(ip.Address))
 			}
 		}
 	}
@@ -264,15 +261,6 @@ func WorkflowHardwareKeys(obj client.Object) []string {
 
 // normalizeMAC returns mac the way v1alpha2 keys network interfaces: in lower case.
 func normalizeMAC(mac string) string { return strings.ToLower(mac) }
-
-// normalizeIP returns ip in its canonical text form, so that differently
-// written forms of one IPv6 address match. Unparsable values are kept as is.
-func normalizeIP(ip string) string {
-	if addr, err := netip.ParseAddr(ip); err == nil {
-		return addr.String()
-	}
-	return ip
-}
 
 // sortedUnique sorts values and drops duplicates, so that index values do not
 // depend on map iteration order.

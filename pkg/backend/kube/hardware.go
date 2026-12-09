@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/tinkerbell/tinkerbell/api/conversion"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"go.opentelemetry.io/otel"
@@ -126,7 +127,7 @@ func hardwareListOptions(opts data.HardwareFilter) []client.ListOption {
 		fields[NameIndex] = opts.ByName
 	}
 	if opts.ByIPAddress != "" {
-		fields[IPAddrIndex] = normalizeIP(opts.ByIPAddress)
+		fields[IPAddrIndex] = conversion.NormalizeIP(opts.ByIPAddress)
 	}
 	if opts.ByMACAddress != "" {
 		fields[MACAddrIndex] = normalizeMAC(opts.ByMACAddress)

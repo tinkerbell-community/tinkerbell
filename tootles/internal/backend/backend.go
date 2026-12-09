@@ -281,16 +281,8 @@ func interfaceWithAddress(hw *v1alpha2.Hardware, ip string) (*v1alpha2.IPAM, *v1
 			continue
 		}
 		withIPAM = append(withIPAM, ipam)
-		if !want.IsValid() {
-			continue
-		}
-		for _, addr := range []*v1alpha2.IPConfig{ipam.IPv4, ipam.IPv6} {
-			if addr == nil {
-				continue
-			}
-			if got, err := netip.ParseAddr(addr.Address); err == nil && got.Unmap() == want.Unmap() {
-				return ipam, addr
-			}
+		if addr := conversion.IPConfigWithAddr(ipam, want); addr != nil {
+			return ipam, addr
 		}
 	}
 	if len(withIPAM) == 1 {

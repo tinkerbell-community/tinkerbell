@@ -44,6 +44,9 @@ func TestHardwareIndexes(t *testing.T) {
 		},
 	}}
 	hw.Name = "machine1"
+	mapped := &v1alpha2.Hardware{Spec: v1alpha2.HardwareSpec{NetworkInterfaces: v1alpha2.NetworkInterfaces{
+		"00:00:00:00:00:05": {IPAM: &v1alpha2.IPAM{IPv6: &v1alpha2.IPConfig{Address: "::ffff:192.168.3.1"}}},
+	}}}
 	empty := &v1alpha2.Hardware{}
 	notHardware := &v1alpha1.Hardware{}
 
@@ -56,6 +59,7 @@ func TestHardwareIndexes(t *testing.T) {
 		"no MACs":                        {extract: MACAddrs, obj: empty, want: []string{}},
 		"MACs of v1alpha1":               {extract: MACAddrs, obj: notHardware},
 		"IPv4 and canonical IPv6":        {extract: IPAddrs, obj: hw, want: []string{"192.168.2.1", "192.168.2.2", "2001:db8::2"}},
+		"IPv4-mapped IPv6 as IPv4":       {extract: IPAddrs, obj: mapped, want: []string{"192.168.3.1"}},
 		"no IPs":                         {extract: IPAddrs, obj: empty, want: []string{}},
 		"IPs of v1alpha1":                {extract: IPAddrs, obj: notHardware},
 		"name":                           {extract: HardwareName, obj: hw, want: []string{"machine1"}},

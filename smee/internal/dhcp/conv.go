@@ -14,6 +14,7 @@ import (
 
 	"github.com/ccoveille/go-safecast/v2"
 	"github.com/insomniacslk/dhcp/dhcpv4"
+	"github.com/tinkerbell/tinkerbell/api/conversion"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
@@ -65,7 +66,7 @@ func ConvertByIP(ctx context.Context, ip net.IP, hw *v1alpha2.Hardware) (Hardwar
 		// In MAC order, so that an address set on several interfaces always
 		// finds the same one.
 		for _, key := range slices.Sorted(maps.Keys(hw.Spec.NetworkInterfaces)) {
-			if ni := hw.Spec.NetworkInterfaces[key]; interfaceHasIP(ni, want.Unmap()) || compatHasIP(hw, key, want) {
+			if ni := hw.Spec.NetworkInterfaces[key]; conversion.InterfaceHasIP(ni, want) || compatHasIP(hw, key, want) {
 				return convert(span, hw, key, ni)
 			}
 		}
@@ -74,21 +75,6 @@ func ConvertByIP(ctx context.Context, ip net.IP, hw *v1alpha2.Hardware) (Hardwar
 	span.SetStatus(codes.Error, err.Error())
 
 	return Hardware{}, err
-}
-
-func interfaceHasIP(ni v1alpha2.NetworkInterface, ip netip.Addr) bool {
-	if ni.IPAM == nil {
-		return false
-	}
-	for _, c := range []*v1alpha2.IPConfig{ni.IPAM.IPv4, ni.IPAM.IPv6} {
-		if c == nil {
-			continue
-		}
-		if a, err := netip.ParseAddr(c.Address); err == nil && a.Unmap() == ip {
-			return true
-		}
-	}
-	return false
 }
 
 // compatHasIP reports whether the v1alpha1 form of the interface of hw with

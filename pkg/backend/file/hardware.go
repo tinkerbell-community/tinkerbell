@@ -136,21 +136,5 @@ func hardwareHasMAC(hw *v1alpha2.Hardware, mac string) bool {
 // of an IPv6 address match.
 func hardwareHasIP(hw *v1alpha2.Hardware, ip string) bool {
 	want, err := netip.ParseAddr(ip)
-	if err != nil {
-		return false
-	}
-	for _, ni := range hw.Spec.NetworkInterfaces {
-		if ni.IPAM == nil {
-			continue
-		}
-		for _, c := range []*v1alpha2.IPConfig{ni.IPAM.IPv4, ni.IPAM.IPv6} {
-			if c == nil {
-				continue
-			}
-			if got, err := netip.ParseAddr(c.Address); err == nil && got.Unmap() == want.Unmap() {
-				return true
-			}
-		}
-	}
-	return false
+	return err == nil && conversion.HardwareHasIP(hw, want)
 }
