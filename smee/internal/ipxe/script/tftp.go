@@ -90,8 +90,8 @@ func (templateRoute) Name() string { return "pxe-template" }
 // <mac>/(config|cmdline).txt. Other shapes, and a Raspberry Pi serial number
 // where a MAC address is expected, are not this route's: handled=false lets
 // the next route (eg. an asset route) try. A client whose Hardware does not
-// allow netboot is declined with binary.ErrNetbootNotAllowed, so the Router
-// answers with that cause when no later route serves the file.
+// allow netboot is refused, handled, with binary.ErrNetbootNotAllowed: no later
+// route may serve a same-named file in place of its boot configuration.
 func (r templateRoute) TryServe(_ context.Context, req binary.Request, rf io.ReaderFrom) (bool, error) {
 	h, filename := r.h, req.Filename
 
@@ -140,11 +140,15 @@ func (r templateRoute) TryServe(_ context.Context, req binary.Request, rf io.Rea
 		}
 	}
 
+	// These names are this Hardware's generated boot configuration, so the refusal ends the route
+	// chain: no later route may serve a same-named file in their place. That is what lets a
+	// provisioned Raspberry Pi fall through its BOOT_ORDER to its disk. The error still names the
+	// cause for the client.
 	if !hw.AllowNetboot {
 		e := binary.NetbootNotAllowedForMAC(mac)
 		span.SetStatus(codes.Error, e.Error())
-		log.Info("hardware does not allow netboot; skipping")
-		return false, e
+		log.Info("hardware does not allow netboot; refusing its generated boot configuration")
+		return true, e
 	}
 
 	content, err := h.tftpConfig(span, hw, tmplStr)

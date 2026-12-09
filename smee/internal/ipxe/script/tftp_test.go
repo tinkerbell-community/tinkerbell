@@ -122,6 +122,9 @@ func ptrTo[T any](v T) *T { return &v }
 
 // A Hardware that has netboot disabled is declined with binary.ErrNetbootNotAllowed, not
 // a bare error, so the Router answers with the cause when no later route serves the file.
+// The template route owns the generated per-Hardware files. A Hardware with netboot disabled gets
+// none of them, and no later route may serve a same-named file in their place: that refusal is what
+// lets a provisioned Raspberry Pi fall through its BOOT_ORDER to its disk.
 func TestTemplateRouteNetbootNotAllowed(t *testing.T) {
 	const mac = "b8:27:eb:00:00:01"
 	hw := &tinkerbell.Hardware{Spec: tinkerbell.HardwareSpec{Interfaces: []tinkerbell.Interface{{
@@ -132,13 +135,24 @@ func TestTemplateRouteNetbootNotAllowed(t *testing.T) {
 	for _, filename := range []string{"pxelinux.cfg/01-" + mac, "b8-27-eb-00-00-01/config.txt", "b8-27-eb-00-00-01/cmdline.txt"} {
 		var buf bytes.Buffer
 		handled, err := h.TFTPRoute().TryServe(context.Background(), binary.Request{Filename: filename, Base: path.Base(filename)}, &buf)
-		if handled || !errors.Is(err, binary.ErrNetbootNotAllowed) || buf.Len() != 0 {
-			t.Errorf("%s: handled = %v, err = %v, served %d bytes; want a decline with ErrNetbootNotAllowed", filename, handled, err, buf.Len())
+		if !handled || !errors.Is(err, binary.ErrNetbootNotAllowed) || buf.Len() != 0 {
+			t.Errorf("%s: handled = %v, err = %v, served %d bytes; want it handled with ErrNetbootNotAllowed", filename, handled, err, buf.Len())
 		}
 
-		router := binary.Router{Log: logr.Discard(), Routes: []binary.Route{h.TFTPRoute()}}
-		if err := router.Handle(context.Background(), binary.Request{Filename: filename, Base: path.Base(filename)}, &buf); !errors.Is(err, binary.ErrNetbootNotAllowed) {
-			t.Errorf("%s: Router.Handle = %v, want ErrNetbootNotAllowed", filename, err)
+		router := binary.Router{Log: logr.Discard(), Routes: []binary.Route{h.TFTPRoute(), servesAnything{}}}
+		if err := router.Handle(context.Background(), binary.Request{Filename: filename, Base: path.Base(filename)}, &buf); !errors.Is(err, binary.ErrNetbootNotAllowed) || buf.Len() != 0 {
+			t.Errorf("%s: Router.Handle = %v, served %d bytes; want ErrNetbootNotAllowed and nothing served", filename, err, buf.Len())
 		}
 	}
+}
+
+// servesAnything stands for a later route, such as the OSIE image directory, that holds a file of
+// the requested name.
+type servesAnything struct{}
+
+func (servesAnything) Name() string { return "serves-anything" }
+
+func (servesAnything) TryServe(_ context.Context, _ binary.Request, w io.ReaderFrom) (bool, error) {
+	_, err := w.ReadFrom(strings.NewReader("stray"))
+	return true, err
 }
