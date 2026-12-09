@@ -84,7 +84,12 @@ func renderHTML(c *gin.Context, component templ.Component, log logr.Logger) {
 
 // renderNotFound responds with the not found page of a resource.
 func renderNotFound(c *gin.Context, log logr.Logger, namespaces []string, singular, plural, listPath, namespace, name string) {
-	component := templates.NotFoundPage(pageConfig(c, namespaces), singular, name, namespace, listPath, plural, fmt.Sprintf("This %s may have been deleted.", singular))
+	renderNotFoundMessage(c, log, namespaces, singular, plural, listPath, namespace, name, fmt.Sprintf("This %s may have been deleted.", singular))
+}
+
+// renderNotFoundMessage responds with the not found page of a resource, saying message.
+func renderNotFoundMessage(c *gin.Context, log logr.Logger, namespaces []string, singular, plural, listPath, namespace, name, message string) {
+	component := templates.NotFoundPage(pageConfig(c, namespaces), singular, name, namespace, listPath, plural, message)
 	c.Header("Content-Type", "text/html")
 	c.Status(404)
 	RenderComponent(c.Request.Context(), c.Writer, component, log)

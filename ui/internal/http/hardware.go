@@ -1,9 +1,6 @@
 package webhttp
 
 import (
-	"fmt"
-	"strconv"
-
 	"github.com/gin-gonic/gin"
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/ui/templates"
@@ -15,162 +12,57 @@ const (
 	namePluralHardware   = "Hardware"
 )
 
-// GetHardwareList fetches and returns paginated hardware data.
-func GetHardwareList(c *gin.Context, log logr.Logger) ([]string, templates.HardwarePageData) {
-	ctx := c.Request.Context()
-	client, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.V(1).Info("Failed to get Kubernetes client from context", "error", err)
-		if HandleAuthError(c, err, log) {
-			return nil, templates.HardwarePageData{}
-		}
-		return nil, templates.HardwarePageData{}
-	}
-	namespaces := GetKubeNamespaces(ctx, c, client, log)
-	selectedNamespace := GetSelectedNamespace(c, namespaces)
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, _ := strconv.Atoi(itemsPerPageStr)
-	itemsPerPage = ValidateItemsPerPage(itemsPerPage)
-
-	var hardware []templates.Hardware
-
-	hardwareList, err := client.ListHardware(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info("Failed to list "+namePluralHardware, "error", err)
-		if HandleAuthError(c, err, log) {
-			return namespaces, templates.HardwarePageData{}
-		}
-		return namespaces, GetPaginatedHardware(hardware, page, itemsPerPage)
-	}
-
-	for i := range hardwareList.Items {
-		hardware = append(hardware, hardwareRow(&hardwareList.Items[i]))
-	}
-
-	return namespaces, GetPaginatedHardware(hardware, page, itemsPerPage)
-}
-
 // HandleHome handles the home page route.
-func HandleHome(c *gin.Context, log logr.Logger) {
-	namespaces, hardwarePageData := GetHardwareList(c, log)
-
-	if IsHTMXRequest(c) {
-		component := templates.HardwareTableContent(hardwarePageData)
-		c.Header("Content-Type", "text/html")
-		RenderComponent(c.Request.Context(), c.Writer, component, log)
-		return
-	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.Homepage(cfg, hardwarePageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
-}
+func HandleHome(c *gin.Context, log logr.Logger) { serveHardware(c, log, true) }
 
 // HandleHardwareList handles the hardware list page route.
-func HandleHardwareList(c *gin.Context, log logr.Logger) {
-	namespaces, hardwarePageData := GetHardwareList(c, log)
-
-	if IsHTMXRequest(c) {
-		component := templates.HardwareTableContent(hardwarePageData)
-		c.Header("Content-Type", "text/html")
-		RenderComponent(c.Request.Context(), c.Writer, component, log)
-		return
-	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.Homepage(cfg, hardwarePageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
-}
+func HandleHardwareList(c *gin.Context, log logr.Logger) { serveHardware(c, log, true) }
 
 // HandleHardwareData handles the hardware data endpoint (HTMX partial).
-func HandleHardwareData(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	selectedNamespace := c.Query("namespace")
+func HandleHardwareData(c *gin.Context, log logr.Logger) { serveHardware(c, log, false) }
 
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
+func serveHardware(c *gin.Context, log logr.Logger, fullPage bool) {
+	req, ok := newListRequest(c, log, fullPage)
+	if !ok {
+		return
 	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, _ := strconv.Atoi(itemsPerPageStr)
-	itemsPerPage = ValidateItemsPerPage(itemsPerPage)
-
-	var hardware []templates.Hardware
-
-	client, err := GetKubeClientFromGinContext(c)
+	var rows []templates.Hardware
+	list, err := req.client.ListHardware(req.ctx, req.namespace)
 	if err != nil {
-		log.V(1).Info("Failed to get Kubernetes client from context", "error", err)
+		log.V(1).Info("Failed to list "+namePluralHardware, "error", err)
 		if HandleAuthError(c, err, log) {
 			return
 		}
-		c.Status(500)
-		return
-	}
-
-	hardwareList, err := client.ListHardware(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info("Failed to list "+namePluralHardware, "error", err)
 	} else {
-		for i := range hardwareList.Items {
-			hardware = append(hardware, hardwareRow(&hardwareList.Items[i]))
+		for i := range list.Items {
+			rows = append(rows, hardwareRow(&list.Items[i]))
 		}
 	}
+	var data templates.HardwarePageData
+	data.Hardware, data.Pagination = paginate(rows, req.page, req.perPage, "/hardware", "#hardware-content")
 
-	hardwarePageData := GetPaginatedHardware(hardware, page, itemsPerPage)
-
-	component := templates.HardwareTableContent(hardwarePageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	if !fullPage || IsHTMXRequest(c) {
+		renderHTML(c, templates.HardwareTableContent(data), log)
+		return
+	}
+	renderHTML(c, templates.Homepage(pageConfig(c, req.namespaces), data), log)
 }
 
 // HandleHardwareDetail handles the hardware detail page route.
 func HandleHardwareDetail(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	namespace := c.Param("namespace")
-	name := c.Param("name")
-
-	client, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.V(1).Info("Failed to get Kubernetes client from context", "error", err)
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.Status(500)
+	client, namespaces, ok := detailRequest(c, log)
+	if !ok {
 		return
 	}
-	namespaces := GetKubeNamespaces(ctx, c, client, log)
+	ctx := c.Request.Context()
+	namespace, name := c.Param("namespace"), c.Param(keyName)
 
 	hw, err := client.GetHardware(ctx, namespace, name)
 	if err != nil {
 		log.V(1).Info("Failed to fetch "+nameSingularHardware, "namespace", namespace, "name", name, "error", err)
-		if HandleAuthError(c, err, log) {
-			return
+		if !HandleAuthError(c, err, log) {
+			renderNotFound(c, log, namespaces, nameSingularHardware, namePluralHardware, GetBaseURL(c)+"/hardware", namespace, name)
 		}
-		cfg := templates.PageConfig{
-			BaseURL:    GetBaseURL(c),
-			Namespaces: namespaces,
-		}
-		component := templates.NotFoundPage(cfg, nameSingularHardware, name, namespace, "/hardware", namePluralHardware, fmt.Sprintf("This %s may have been deleted.", nameSingularHardware))
-		c.Header("Content-Type", "text/html")
-		c.Status(404)
-		RenderComponent(ctx, c.Writer, component, log)
 		return
 	}
 
@@ -198,11 +90,5 @@ func HandleHardwareDetail(c *gin.Context, log logr.Logger) {
 	hwDetail.StatusYAML = string(statusYAML)
 	hwDetail.YAML = string(yamlBytes)
 
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.HardwareDetailPage(cfg, hwDetail)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	renderHTML(c, templates.HardwareDetailPage(pageConfig(c, namespaces), hwDetail), log)
 }

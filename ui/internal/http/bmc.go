@@ -1,9 +1,7 @@
 package webhttp
 
 import (
-	"fmt"
 	"path"
-	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -27,175 +25,71 @@ const (
 )
 
 // HandleBMCMachineList handles the Machine list page route.
-func HandleBMCMachineList(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
-		return
-	}
-	namespaces := GetKubeNamespaces(ctx, c, kubeClient, log)
-
-	selectedNamespace := c.Query("namespace")
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, err := strconv.Atoi(itemsPerPageStr)
-	if err != nil || itemsPerPage < 1 {
-		itemsPerPage = DefaultItemsPerPage
-	}
-
-	var machines []templates.BMCMachine
-
-	machineList, err := kubeClient.ListBMCMachines(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info(fmt.Sprintf("Failed to list %s", namePluralMachine), "error", err)
-		if HandleAuthError(c, err, log) {
-			return
-		}
-	} else {
-		for _, machine := range machineList.Items {
-			contactable := statusUnknown
-			for _, condition := range machine.Status.Conditions {
-				if condition.Type == bmc.Contactable {
-					contactable = string(condition.Status)
-					break
-				}
-			}
-
-			webMachine := templates.BMCMachine{
-				Name:        machine.Name,
-				Namespace:   machine.Namespace,
-				PowerState:  string(machine.Status.Power),
-				Contactable: contactable,
-				Endpoint:    machine.Spec.Connection.Host,
-				CreatedAt:   machine.GetCreationTimestamp().Format("2006-01-02 15:04:05"),
-			}
-			machines = append(machines, webMachine)
-		}
-	}
-
-	machinePageData := GetPaginatedBMCMachines(machines, page, itemsPerPage)
-
-	if IsHTMXRequest(c) {
-		component := templates.BMCMachineTableContent(machinePageData)
-		c.Header("Content-Type", "text/html")
-		RenderComponent(c.Request.Context(), c.Writer, component, log)
-		return
-	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.BMCMachinePage(cfg, machinePageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
-}
+func HandleBMCMachineList(c *gin.Context, log logr.Logger) { serveBMCMachines(c, log, true) }
 
 // HandleBMCMachineData handles the Machine data endpoint (HTMX partial).
-func HandleBMCMachineData(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+func HandleBMCMachineData(c *gin.Context, log logr.Logger) { serveBMCMachines(c, log, false) }
+
+func serveBMCMachines(c *gin.Context, log logr.Logger, fullPage bool) {
+	req, ok := newListRequest(c, log, fullPage)
+	if !ok {
 		return
 	}
-	selectedNamespace := c.Query("namespace")
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
+	var rows []templates.BMCMachine
+	list, err := req.client.ListBMCMachines(req.ctx, req.namespace)
 	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, err := strconv.Atoi(itemsPerPageStr)
-	if err != nil || itemsPerPage < 1 {
-		itemsPerPage = DefaultItemsPerPage
-	}
-
-	var machines []templates.BMCMachine
-
-	machineList, err := kubeClient.ListBMCMachines(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info(fmt.Sprintf("Failed to list %s", namePluralMachine), "error", err)
+		log.V(1).Info("Failed to list "+namePluralMachine, "error", err)
 		if HandleAuthError(c, err, log) {
 			return
 		}
 	} else {
-		for _, machine := range machineList.Items {
-			contactable := statusUnknown
-			for _, condition := range machine.Status.Conditions {
-				if condition.Type == bmc.Contactable {
-					contactable = string(condition.Status)
-					break
-				}
-			}
-
-			webMachine := templates.BMCMachine{
+		for _, machine := range list.Items {
+			rows = append(rows, templates.BMCMachine{
 				Name:        machine.Name,
 				Namespace:   machine.Namespace,
 				PowerState:  string(machine.Status.Power),
-				Contactable: contactable,
+				Contactable: machineContactable(machine.Status.Conditions),
 				Endpoint:    machine.Spec.Connection.Host,
 				CreatedAt:   machine.GetCreationTimestamp().Format("2006-01-02 15:04:05"),
-			}
-			machines = append(machines, webMachine)
+			})
 		}
 	}
+	var data templates.BMCMachinePageData
+	data.Machines, data.Pagination = paginate(rows, req.page, req.perPage, "/bmc/machines", "#bmc-machines-content")
 
-	machinePageData := GetPaginatedBMCMachines(machines, page, itemsPerPage)
+	if !fullPage || IsHTMXRequest(c) {
+		renderHTML(c, templates.BMCMachineTableContent(data), log)
+		return
+	}
+	renderHTML(c, templates.BMCMachinePage(pageConfig(c, req.namespaces), data), log)
+}
 
-	component := templates.BMCMachineTableContent(machinePageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+// machineContactable returns the status of the Contactable condition, or unknown.
+func machineContactable(conditions []bmc.MachineCondition) string {
+	for _, condition := range conditions {
+		if condition.Type == bmc.Contactable {
+			return string(condition.Status)
+		}
+	}
+	return statusUnknown
 }
 
 // HandleBMCMachineDetail handles the Machine detail page route.
 func HandleBMCMachineDetail(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+	kubeClient, namespaces, ok := detailRequest(c, log)
+	if !ok {
 		return
 	}
-	namespace := c.Param("namespace")
-	name := c.Param("name")
-
-	namespaces := GetKubeNamespaces(ctx, c, kubeClient, log)
+	ctx := c.Request.Context()
+	namespace, name := c.Param("namespace"), c.Param(keyName)
 
 	machine, err := kubeClient.GetBMCMachine(ctx, namespace, name)
 	if err != nil {
-		log.V(1).Info(fmt.Sprintf("Failed to fetch %s", nameSingularMachine), "namespace", namespace, "name", name, "error", err)
-		if HandleAuthError(c, err, log) {
-			return
+		log.V(1).Info("Failed to fetch "+nameSingularMachine, "namespace", namespace, "name", name, "error", err)
+		if !HandleAuthError(c, err, log) {
+			renderNotFoundMessage(c, log, namespaces, nameSingularMachine, namePluralMachine, GetBaseURL(c)+"/bmc/machines", namespace, name,
+				"This "+nameSingularMachine+" may have been deleted or the reference is incorrect.")
 		}
-		cfg := templates.PageConfig{
-			BaseURL:    GetBaseURL(c),
-			Namespaces: namespaces,
-		}
-		component := templates.NotFoundPage(cfg, nameSingularMachine, name, namespace, "/bmc/machines", namePluralMachine, fmt.Sprintf("This %s may have been deleted or the reference is incorrect.", nameSingularMachine))
-		c.Header("Content-Type", "text/html")
-		c.Status(404)
-		RenderComponent(ctx, c.Writer, component, log)
 		return
 	}
 
@@ -203,19 +97,11 @@ func HandleBMCMachineDetail(c *gin.Context, log logr.Logger) {
 	specYAML, _ := yaml.Marshal(&machine.Spec)
 	statusYAML, _ := yaml.Marshal(&machine.Status)
 
-	contactable := statusUnknown
-	for _, condition := range machine.Status.Conditions {
-		if condition.Type == bmc.Contactable {
-			contactable = string(condition.Status)
-			break
-		}
-	}
-
 	machineDetail := templates.BMCMachineDetail{
 		Name:        machine.Name,
 		Namespace:   machine.Namespace,
 		PowerState:  string(machine.Status.Power),
-		Contactable: contactable,
+		Contactable: machineContactable(machine.Status.Conditions),
 		Endpoint:    machine.Spec.Connection.Host,
 		CreatedAt:   machine.GetCreationTimestamp().Format("2006-01-02 15:04:05"),
 		Labels:      machine.Labels,
@@ -225,154 +111,56 @@ func HandleBMCMachineDetail(c *gin.Context, log logr.Logger) {
 		StatusYAML:  string(statusYAML),
 		YAML:        string(yamlBytes),
 	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.BMCMachineDetailPage(cfg, machineDetail)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	renderHTML(c, templates.BMCMachineDetailPage(pageConfig(c, namespaces), machineDetail), log)
 }
 
 // HandleBMCJobList handles the Job list page route.
-func HandleBMCJobList(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
-		return
-	}
-	namespaces := GetKubeNamespaces(ctx, c, kubeClient, log)
-
-	selectedNamespace := c.Query("namespace")
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, err := strconv.Atoi(itemsPerPageStr)
-	if err != nil || itemsPerPage < 1 {
-		itemsPerPage = DefaultItemsPerPage
-	}
-
-	var jobs []templates.BMCJob
-
-	jobList, err := kubeClient.ListBMCJobs(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info(fmt.Sprintf("Failed to list %s", namePluralJob), "error", err)
-		if HandleAuthError(c, err, log) {
-			return
-		}
-	} else {
-		for i := range jobList.Items {
-			jobs = append(jobs, toBMCJobRow(&jobList.Items[i]))
-		}
-	}
-
-	jobPageData := GetPaginatedBMCJobs(jobs, page, itemsPerPage)
-
-	if IsHTMXRequest(c) {
-		component := templates.BMCJobTableContent(jobPageData)
-		c.Header("Content-Type", "text/html")
-		RenderComponent(c.Request.Context(), c.Writer, component, log)
-		return
-	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.BMCJobPage(cfg, jobPageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
-}
+func HandleBMCJobList(c *gin.Context, log logr.Logger) { serveBMCJobs(c, log, true) }
 
 // HandleBMCJobData handles the Job data endpoint (HTMX partial).
-func HandleBMCJobData(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+func HandleBMCJobData(c *gin.Context, log logr.Logger) { serveBMCJobs(c, log, false) }
+
+func serveBMCJobs(c *gin.Context, log logr.Logger, fullPage bool) {
+	req, ok := newListRequest(c, log, fullPage)
+	if !ok {
 		return
 	}
-	selectedNamespace := c.Query("namespace")
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
+	var rows []templates.BMCJob
+	list, err := req.client.ListBMCJobs(req.ctx, req.namespace)
 	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, err := strconv.Atoi(itemsPerPageStr)
-	if err != nil || itemsPerPage < 1 {
-		itemsPerPage = DefaultItemsPerPage
-	}
-
-	var jobs []templates.BMCJob
-
-	jobList, err := kubeClient.ListBMCJobs(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info(fmt.Sprintf("Failed to list %s", namePluralJob), "error", err)
+		log.V(1).Info("Failed to list "+namePluralJob, "error", err)
 		if HandleAuthError(c, err, log) {
 			return
 		}
 	} else {
-		for i := range jobList.Items {
-			jobs = append(jobs, toBMCJobRow(&jobList.Items[i]))
+		for i := range list.Items {
+			rows = append(rows, toBMCJobRow(&list.Items[i]))
 		}
 	}
+	var data templates.BMCJobPageData
+	data.Jobs, data.Pagination = paginate(rows, req.page, req.perPage, "/bmc/jobs", "#bmc-jobs-content")
 
-	jobPageData := GetPaginatedBMCJobs(jobs, page, itemsPerPage)
-
-	component := templates.BMCJobTableContent(jobPageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	if !fullPage || IsHTMXRequest(c) {
+		renderHTML(c, templates.BMCJobTableContent(data), log)
+		return
+	}
+	renderHTML(c, templates.BMCJobPage(pageConfig(c, req.namespaces), data), log)
 }
 
 // HandleBMCJobDetail handles the Job detail page route.
 func HandleBMCJobDetail(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+	kubeClient, namespaces, ok := detailRequest(c, log)
+	if !ok {
 		return
 	}
-	namespace := c.Param("namespace")
-	name := c.Param("name")
+	namespace, name := c.Param("namespace"), c.Param(keyName)
 
-	namespaces := GetKubeNamespaces(ctx, c, kubeClient, log)
-
-	job, err := kubeClient.GetBMCJob(ctx, namespace, name)
+	job, err := kubeClient.GetBMCJob(c.Request.Context(), namespace, name)
 	if err != nil {
-		log.V(1).Info(fmt.Sprintf("Failed to fetch %s", nameSingularJob), "namespace", namespace, "name", name, "error", err)
-		if HandleAuthError(c, err, log) {
-			return
+		log.V(1).Info("Failed to fetch "+nameSingularJob, "namespace", namespace, "name", name, "error", err)
+		if !HandleAuthError(c, err, log) {
+			renderNotFound(c, log, namespaces, nameSingularJob, namePluralJob, GetBaseURL(c)+"/bmc/jobs", namespace, name)
 		}
-		cfg := templates.PageConfig{
-			BaseURL:    GetBaseURL(c),
-			Namespaces: namespaces,
-		}
-		component := templates.NotFoundPage(cfg, nameSingularJob, name, namespace, "/bmc/jobs", namePluralJob, fmt.Sprintf("This %s may have been deleted.", nameSingularJob))
-		c.Header("Content-Type", "text/html")
-		c.Status(404)
-		RenderComponent(ctx, c.Writer, component, log)
 		return
 	}
 
@@ -384,226 +172,59 @@ func HandleBMCJobDetail(c *gin.Context, log logr.Logger) {
 	jobDetail.SpecYAML = string(specYAML)
 	jobDetail.StatusYAML = string(statusYAML)
 	jobDetail.YAML = string(yamlBytes)
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.BMCJobDetailPage(cfg, jobDetail)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	renderHTML(c, templates.BMCJobDetailPage(pageConfig(c, namespaces), jobDetail), log)
 }
 
 // HandleBMCTaskList handles the Task list page route.
-func HandleBMCTaskList(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
-		return
-	}
-	namespaces := GetKubeNamespaces(ctx, c, kubeClient, log)
-
-	selectedNamespace := c.Query("namespace")
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, err := strconv.Atoi(itemsPerPageStr)
-	if err != nil || itemsPerPage < 1 {
-		itemsPerPage = DefaultItemsPerPage
-	}
-
-	var tasks []templates.BMCTask
-
-	taskList, err := kubeClient.ListBMCTasks(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info("Failed to list Tasks", "error", err)
-		if HandleAuthError(c, err, log) {
-			return
-		}
-	} else {
-		for _, task := range taskList.Items {
-			status := statusPending
-			completedAt := ""
-			for _, condition := range task.Status.Conditions {
-				if condition.Type == bmc.TaskCompleted && condition.Status == bmc.ConditionTrue {
-					status = statusCompleted
-					if task.Status.CompletionTime != nil {
-						completedAt = task.Status.CompletionTime.Format("2006-01-02 15:04:05")
-					}
-					break
-				} else if condition.Type == bmc.TaskFailed && condition.Status == bmc.ConditionTrue {
-					status = statusFailed
-					break
-				}
-			}
-			if status == statusPending && task.Status.StartTime != nil {
-				status = statusRunning
-			}
-
-			taskType := bmcTaskType(task.Spec.Task)
-
-			webTask := templates.BMCTask{
-				Name:        task.Name,
-				Namespace:   task.Namespace,
-				JobRef:      bmcTaskJobRef(task.Namespace, task.Labels),
-				TaskType:    taskType,
-				Status:      status,
-				CompletedAt: completedAt,
-				CreatedAt:   task.GetCreationTimestamp().Format("2006-01-02 15:04:05"),
-			}
-			tasks = append(tasks, webTask)
-		}
-	}
-
-	taskPageData := GetPaginatedBMCTasks(tasks, page, itemsPerPage)
-
-	if IsHTMXRequest(c) {
-		component := templates.BMCTaskTableContent(taskPageData)
-		c.Header("Content-Type", "text/html")
-		RenderComponent(c.Request.Context(), c.Writer, component, log)
-		return
-	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.BMCTaskPage(cfg, taskPageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
-}
+func HandleBMCTaskList(c *gin.Context, log logr.Logger) { serveBMCTasks(c, log, true) }
 
 // HandleBMCTaskData handles the BMC task data endpoint (HTMX partial).
-func HandleBMCTaskData(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+func HandleBMCTaskData(c *gin.Context, log logr.Logger) { serveBMCTasks(c, log, false) }
+
+func serveBMCTasks(c *gin.Context, log logr.Logger, fullPage bool) {
+	req, ok := newListRequest(c, log, fullPage)
+	if !ok {
 		return
 	}
-	selectedNamespace := c.Query("namespace")
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
+	var rows []templates.BMCTask
+	list, err := req.client.ListBMCTasks(req.ctx, req.namespace)
 	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, err := strconv.Atoi(itemsPerPageStr)
-	if err != nil || itemsPerPage < 1 {
-		itemsPerPage = DefaultItemsPerPage
-	}
-
-	var tasks []templates.BMCTask
-
-	taskList, err := kubeClient.ListBMCTasks(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info("Failed to list Tasks", "error", err)
+		log.V(1).Info("Failed to list "+namePluralTask, "error", err)
 		if HandleAuthError(c, err, log) {
 			return
 		}
 	} else {
-		for _, task := range taskList.Items {
-			status := statusPending
-			completedAt := ""
-			for _, condition := range task.Status.Conditions {
-				if condition.Type == bmc.TaskCompleted && condition.Status == bmc.ConditionTrue {
-					status = statusCompleted
-					if task.Status.CompletionTime != nil {
-						completedAt = task.Status.CompletionTime.Format("2006-01-02 15:04:05")
-					}
-					break
-				} else if condition.Type == bmc.TaskFailed && condition.Status == bmc.ConditionTrue {
-					status = statusFailed
-					break
-				}
-			}
-			if status == statusPending && task.Status.StartTime != nil {
-				status = statusRunning
-			}
-
-			taskType := bmcTaskType(task.Spec.Task)
-
-			webTask := templates.BMCTask{
+		for _, task := range list.Items {
+			status, completedAt := bmcTaskStatus(task.Status)
+			rows = append(rows, templates.BMCTask{
 				Name:        task.Name,
 				Namespace:   task.Namespace,
 				JobRef:      bmcTaskJobRef(task.Namespace, task.Labels),
-				TaskType:    taskType,
+				TaskType:    bmcTaskType(task.Spec.Task),
 				Status:      status,
 				CompletedAt: completedAt,
 				CreatedAt:   task.GetCreationTimestamp().Format("2006-01-02 15:04:05"),
-			}
-			tasks = append(tasks, webTask)
+			})
 		}
 	}
+	var data templates.BMCTaskPageData
+	data.Tasks, data.Pagination = paginate(rows, req.page, req.perPage, "/bmc/tasks", "#bmc-tasks-content")
 
-	taskPageData := GetPaginatedBMCTasks(tasks, page, itemsPerPage)
-
-	component := templates.BMCTaskTableContent(taskPageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	if !fullPage || IsHTMXRequest(c) {
+		renderHTML(c, templates.BMCTaskTableContent(data), log)
+		return
+	}
+	renderHTML(c, templates.BMCTaskPage(pageConfig(c, req.namespaces), data), log)
 }
 
-// HandleBMCTaskDetail handles the Task detail page route.
-func HandleBMCTaskDetail(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	kubeClient, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
-		return
-	}
-	namespace := c.Param("namespace")
-	name := c.Param("name")
-
-	namespaces := GetKubeNamespaces(ctx, c, kubeClient, log)
-
-	task, err := kubeClient.GetBMCTask(ctx, namespace, name)
-	if err != nil {
-		log.V(1).Info(fmt.Sprintf("Failed to fetch %s", nameSingularTask), "namespace", namespace, "name", name, "error", err)
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		cfg := templates.PageConfig{
-			BaseURL:    GetBaseURL(c),
-			Namespaces: namespaces,
-		}
-		component := templates.NotFoundPage(cfg, nameSingularTask, name, namespace, "/bmc/tasks", namePluralTask, fmt.Sprintf("This %s may have been deleted.", nameSingularTask))
-		c.Header("Content-Type", "text/html")
-		c.Status(404)
-		RenderComponent(ctx, c.Writer, component, log)
-		return
-	}
-
-	yamlBytes, _ := yaml.Marshal(task)
-	specYAML, _ := yaml.Marshal(&task.Spec)
-	statusYAML, _ := yaml.Marshal(&task.Status)
-
-	status := statusPending
-	completedAt := ""
-	for _, condition := range task.Status.Conditions {
+// bmcTaskStatus returns the status of a Task and, once it completed, when.
+func bmcTaskStatus(st bmc.TaskStatus) (status, completedAt string) {
+	status = statusPending
+	for _, condition := range st.Conditions {
 		if condition.Type == bmc.TaskCompleted && condition.Status == bmc.ConditionTrue {
 			status = statusCompleted
-			if task.Status.CompletionTime != nil {
-				completedAt = task.Status.CompletionTime.Format("2006-01-02 15:04:05")
+			if st.CompletionTime != nil {
+				completedAt = st.CompletionTime.Format("2006-01-02 15:04:05")
 			}
 			break
 		} else if condition.Type == bmc.TaskFailed && condition.Status == bmc.ConditionTrue {
@@ -611,17 +232,39 @@ func HandleBMCTaskDetail(c *gin.Context, log logr.Logger) {
 			break
 		}
 	}
-	if status == statusPending && task.Status.StartTime != nil {
+	if status == statusPending && st.StartTime != nil {
 		status = statusRunning
 	}
+	return status, completedAt
+}
 
-	taskType := bmcTaskType(task.Spec.Task)
+// HandleBMCTaskDetail handles the Task detail page route.
+func HandleBMCTaskDetail(c *gin.Context, log logr.Logger) {
+	kubeClient, namespaces, ok := detailRequest(c, log)
+	if !ok {
+		return
+	}
+	namespace, name := c.Param("namespace"), c.Param(keyName)
 
+	task, err := kubeClient.GetBMCTask(c.Request.Context(), namespace, name)
+	if err != nil {
+		log.V(1).Info("Failed to fetch "+nameSingularTask, "namespace", namespace, "name", name, "error", err)
+		if !HandleAuthError(c, err, log) {
+			renderNotFound(c, log, namespaces, nameSingularTask, namePluralTask, GetBaseURL(c)+"/bmc/tasks", namespace, name)
+		}
+		return
+	}
+
+	yamlBytes, _ := yaml.Marshal(task)
+	specYAML, _ := yaml.Marshal(&task.Spec)
+	statusYAML, _ := yaml.Marshal(&task.Status)
+
+	status, completedAt := bmcTaskStatus(task.Status)
 	taskDetail := templates.BMCTaskDetail{
 		Name:        task.Name,
 		Namespace:   task.Namespace,
 		JobRef:      bmcTaskJobRef(task.Namespace, task.Labels),
-		TaskType:    taskType,
+		TaskType:    bmcTaskType(task.Spec.Task),
 		Status:      status,
 		CompletedAt: completedAt,
 		CreatedAt:   task.GetCreationTimestamp().Format("2006-01-02 15:04:05"),
@@ -631,14 +274,7 @@ func HandleBMCTaskDetail(c *gin.Context, log logr.Logger) {
 		StatusYAML:  string(statusYAML),
 		YAML:        string(yamlBytes),
 	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.BMCTaskDetailPage(cfg, taskDetail)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	renderHTML(c, templates.BMCTaskDetailPage(pageConfig(c, namespaces), taskDetail), log)
 }
 
 // bmcTaskType determines the task type string from a BMC Action.

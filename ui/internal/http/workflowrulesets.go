@@ -1,9 +1,6 @@
 package webhttp
 
 import (
-	"fmt"
-	"strconv"
-
 	"github.com/gin-gonic/gin"
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/ui/templates"
@@ -16,114 +13,27 @@ const (
 )
 
 // HandleWorkflowRuleSetList handles the workflowruleset list page route.
-func HandleWorkflowRuleSetList(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	client, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
-		return
-	}
-	namespaces := GetKubeNamespaces(ctx, c, client, log)
-	selectedNamespace := GetSelectedNamespace(c, namespaces)
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, _ := strconv.Atoi(itemsPerPageStr)
-	itemsPerPage = ValidateItemsPerPage(itemsPerPage)
-
-	var rulesets []templates.WorkflowRuleSet
-
-	rulesetList, err := client.ListWorkflowRuleSets(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info("Failed to list "+namePluralWorkflowRuleSet, "error", err)
-		if HandleAuthError(c, err, log) {
-			return
-		}
-	} else {
-		for _, rs := range rulesetList.Items {
-			rules := "N/A"
-			if len(rs.Spec.Rules) > 0 {
-				rulesBytes, _ := yaml.Marshal(rs.Spec.Rules)
-				rules = string(rulesBytes)
-			}
-
-			templateRef := "N/A"
-			if rs.Spec.Workflow.Template.Ref != "" {
-				templateRef = rs.Spec.Workflow.Template.Ref
-			}
-
-			webRS := templates.WorkflowRuleSet{
-				Name:        rs.Name,
-				Namespace:   rs.Namespace,
-				Rules:       rules,
-				TemplateRef: templateRef,
-				CreatedAt:   rs.GetCreationTimestamp().Format("2006-01-02 15:04:05"),
-			}
-			rulesets = append(rulesets, webRS)
-		}
-	}
-
-	rulesetPageData := GetPaginatedWorkflowRuleSets(rulesets, page, itemsPerPage)
-
-	if IsHTMXRequest(c) {
-		component := templates.WorkflowRuleSetTableContent(rulesetPageData)
-		c.Header("Content-Type", "text/html")
-		RenderComponent(c.Request.Context(), c.Writer, component, log)
-		return
-	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.WorkflowRuleSetPage(cfg, rulesetPageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
-}
+func HandleWorkflowRuleSetList(c *gin.Context, log logr.Logger) { serveWorkflowRuleSets(c, log, true) }
 
 // HandleWorkflowRuleSetData handles the workflowruleset data endpoint (HTMX partial).
 func HandleWorkflowRuleSetData(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	client, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+	serveWorkflowRuleSets(c, log, false)
+}
+
+func serveWorkflowRuleSets(c *gin.Context, log logr.Logger, fullPage bool) {
+	req, ok := newListRequest(c, log, fullPage)
+	if !ok {
 		return
 	}
-	selectedNamespace := c.Query("namespace")
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, _ := strconv.Atoi(itemsPerPageStr)
-	itemsPerPage = ValidateItemsPerPage(itemsPerPage)
-
-	var rulesets []templates.WorkflowRuleSet
-
-	rulesetList, err := client.ListWorkflowRuleSets(ctx, selectedNamespace)
+	var rows []templates.WorkflowRuleSet
+	list, err := req.client.ListWorkflowRuleSets(req.ctx, req.namespace)
 	if err != nil {
 		log.V(1).Info("Failed to list "+namePluralWorkflowRuleSet, "error", err)
 		if HandleAuthError(c, err, log) {
 			return
 		}
 	} else {
-		for _, rs := range rulesetList.Items {
+		for _, rs := range list.Items {
 			rules := "N/A"
 			if len(rs.Spec.Rules) > 0 {
 				rulesBytes, _ := yaml.Marshal(rs.Spec.Rules)
@@ -135,54 +45,40 @@ func HandleWorkflowRuleSetData(c *gin.Context, log logr.Logger) {
 				templateRef = rs.Spec.Workflow.Template.Ref
 			}
 
-			webRS := templates.WorkflowRuleSet{
+			rows = append(rows, templates.WorkflowRuleSet{
 				Name:        rs.Name,
 				Namespace:   rs.Namespace,
 				Rules:       rules,
 				TemplateRef: templateRef,
 				CreatedAt:   rs.GetCreationTimestamp().Format("2006-01-02 15:04:05"),
-			}
-			rulesets = append(rulesets, webRS)
+			})
 		}
 	}
+	var data templates.WorkflowRuleSetPageData
+	data.RuleSets, data.Pagination = paginate(rows, req.page, req.perPage, "/workflows/rulesets", "#workflowruleset-content")
 
-	rulesetPageData := GetPaginatedWorkflowRuleSets(rulesets, page, itemsPerPage)
-
-	component := templates.WorkflowRuleSetTableContent(rulesetPageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	if !fullPage || IsHTMXRequest(c) {
+		renderHTML(c, templates.WorkflowRuleSetTableContent(data), log)
+		return
+	}
+	renderHTML(c, templates.WorkflowRuleSetPage(pageConfig(c, req.namespaces), data), log)
 }
 
 // HandleWorkflowRuleSetDetail handles the workflowruleset detail page route.
 func HandleWorkflowRuleSetDetail(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	client, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+	client, namespaces, ok := detailRequest(c, log)
+	if !ok {
 		return
 	}
-	namespace := c.Param("namespace")
-	name := c.Param("name")
-
-	namespaces := GetKubeNamespaces(ctx, c, client, log)
+	ctx := c.Request.Context()
+	namespace, name := c.Param("namespace"), c.Param(keyName)
 
 	rs, err := client.GetWorkflowRuleSet(ctx, namespace, name)
 	if err != nil {
 		log.V(1).Info("Failed to fetch "+nameSingularWorkflowRuleSet, "namespace", namespace, "name", name, "error", err)
-		if HandleAuthError(c, err, log) {
-			return
+		if !HandleAuthError(c, err, log) {
+			renderNotFound(c, log, namespaces, nameSingularWorkflowRuleSet, namePluralWorkflowRuleSet, GetBaseURL(c)+"/workflows/rulesets", namespace, name)
 		}
-		cfg := templates.PageConfig{
-			BaseURL:    GetBaseURL(c),
-			Namespaces: namespaces,
-		}
-		component := templates.NotFoundPage(cfg, nameSingularWorkflowRuleSet, name, namespace, "/workflows/rulesets", namePluralWorkflowRuleSet, fmt.Sprintf("This %s may have been deleted.", nameSingularWorkflowRuleSet))
-		c.Header("Content-Type", "text/html")
-		RenderComponent(c.Request.Context(), c.Writer, component, log)
 		return
 	}
 
@@ -213,12 +109,5 @@ func HandleWorkflowRuleSetDetail(c *gin.Context, log logr.Logger) {
 		AgentValue:        rs.Spec.Workflow.Template.AgentValue,
 		Policy:            ruleSetPolicy(ctx, client, log, rs.Namespace, rs.Name),
 	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.WorkflowRuleSetDetailPage(cfg, detailData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	renderHTML(c, templates.WorkflowRuleSetDetailPage(pageConfig(c, namespaces), detailData), log)
 }

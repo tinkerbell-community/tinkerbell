@@ -2,8 +2,6 @@ package webhttp
 
 import (
 	"context"
-	"fmt"
-	"strconv"
 
 	"github.com/a-h/templ"
 	"github.com/go-logr/logr"
@@ -41,140 +39,54 @@ func setCanUpdatePermissions(ctx context.Context, client *KubeClient, log logr.L
 }
 
 // HandleWorkflowList handles the workflow list page route.
-func HandleWorkflowList(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	client, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
-		return
-	}
-	namespaces := GetKubeNamespaces(ctx, c, client, log)
-	selectedNamespace := GetSelectedNamespace(c, namespaces)
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, _ := strconv.Atoi(itemsPerPageStr)
-	itemsPerPage = ValidateItemsPerPage(itemsPerPage)
-
-	var workflows []templates.Workflow
-
-	workflowList, err := client.ListWorkflows(ctx, selectedNamespace)
-	if err != nil {
-		log.V(1).Info("Failed to list "+namePluralWorkflow, "error", err)
-		if HandleAuthError(c, err, log) {
-			return
-		}
-	} else {
-		for _, wf := range workflowList.Items {
-			workflows = append(workflows, toWorkflowRow(wf))
-		}
-		setCanUpdatePermissions(ctx, client, log, workflows)
-	}
-
-	workflowPageData := GetPaginatedWorkflows(workflows, page, itemsPerPage)
-
-	if IsHTMXRequest(c) {
-		component := templates.WorkflowTableContent(workflowPageData)
-		c.Header("Content-Type", "text/html")
-		RenderComponent(c.Request.Context(), c.Writer, component, log)
-		return
-	}
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.WorkflowPage(cfg, workflowPageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
-}
+func HandleWorkflowList(c *gin.Context, log logr.Logger) { serveWorkflows(c, log, true) }
 
 // HandleWorkflowData handles the workflow data endpoint (HTMX partial).
-func HandleWorkflowData(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	client, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+func HandleWorkflowData(c *gin.Context, log logr.Logger) { serveWorkflows(c, log, false) }
+
+func serveWorkflows(c *gin.Context, log logr.Logger, fullPage bool) {
+	req, ok := newListRequest(c, log, fullPage)
+	if !ok {
 		return
 	}
-	selectedNamespace := c.Query("namespace")
-
-	pageStr := c.DefaultQuery("page", "1")
-	page, err := strconv.Atoi(pageStr)
-	if err != nil {
-		page = 1
-	}
-
-	itemsPerPageStr := c.DefaultQuery("per_page", strconv.Itoa(DefaultItemsPerPage))
-	itemsPerPage, _ := strconv.Atoi(itemsPerPageStr)
-	itemsPerPage = ValidateItemsPerPage(itemsPerPage)
-
-	var workflows []templates.Workflow
-
-	workflowList, err := client.ListWorkflows(ctx, selectedNamespace)
+	var rows []templates.Workflow
+	list, err := req.client.ListWorkflows(req.ctx, req.namespace)
 	if err != nil {
 		log.V(1).Info("Failed to list "+namePluralWorkflow, "error", err)
 		if HandleAuthError(c, err, log) {
 			return
 		}
 	} else {
-		for _, wf := range workflowList.Items {
-			workflows = append(workflows, toWorkflowRow(wf))
+		for _, wf := range list.Items {
+			rows = append(rows, toWorkflowRow(wf))
 		}
-		setCanUpdatePermissions(ctx, client, log, workflows)
+		setCanUpdatePermissions(req.ctx, req.client, log, rows)
 	}
+	var data templates.WorkflowPageData
+	data.Workflows, data.Pagination = paginate(rows, req.page, req.perPage, "/workflows", "#workflow-content")
 
-	workflowPageData := GetPaginatedWorkflows(workflows, page, itemsPerPage)
-
-	component := templates.WorkflowTableContent(workflowPageData)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	if !fullPage || IsHTMXRequest(c) {
+		renderHTML(c, templates.WorkflowTableContent(data), log)
+		return
+	}
+	renderHTML(c, templates.WorkflowPage(pageConfig(c, req.namespaces), data), log)
 }
 
 // HandleWorkflowDetail handles the workflow detail page route.
 func HandleWorkflowDetail(c *gin.Context, log logr.Logger) {
-	ctx := c.Request.Context()
-	client, err := GetKubeClientFromGinContext(c)
-	if err != nil {
-		log.Error(err, "Failed to get kube client")
-		if HandleAuthError(c, err, log) {
-			return
-		}
-		c.String(500, "Internal server error")
+	client, namespaces, ok := detailRequest(c, log)
+	if !ok {
 		return
 	}
-	namespace := c.Param("namespace")
-	name := c.Param("name")
-
-	namespaces := GetKubeNamespaces(ctx, c, client, log)
+	ctx := c.Request.Context()
+	namespace, name := c.Param("namespace"), c.Param(keyName)
 
 	wf, err := client.GetWorkflow(ctx, namespace, name)
 	if err != nil {
 		log.V(1).Info("Failed to fetch "+nameSingularWorkflow, "namespace", namespace, "name", name, "error", err)
-		if HandleAuthError(c, err, log) {
-			return
+		if !HandleAuthError(c, err, log) {
+			renderNotFound(c, log, namespaces, nameSingularWorkflow, namePluralWorkflow, GetBaseURL(c)+"/workflows", namespace, name)
 		}
-		cfg := templates.PageConfig{
-			BaseURL:    GetBaseURL(c),
-			Namespaces: namespaces,
-		}
-		component := templates.NotFoundPage(cfg, nameSingularWorkflow, name, namespace, "/workflows", namePluralWorkflow, fmt.Sprintf("This %s may have been deleted.", nameSingularWorkflow))
-		c.Header("Content-Type", "text/html")
-		c.Status(404)
-		RenderComponent(ctx, c.Writer, component, log)
 		return
 	}
 
@@ -187,14 +99,7 @@ func HandleWorkflowDetail(c *gin.Context, log logr.Logger) {
 	wfDetail.SpecYAML = string(specYAML)
 	wfDetail.StatusYAML = string(statusYAML)
 	wfDetail.YAML = string(yamlBytes)
-
-	cfg := templates.PageConfig{
-		BaseURL:    GetBaseURL(c),
-		Namespaces: namespaces,
-	}
-	component := templates.WorkflowDetailPage(cfg, wfDetail)
-	c.Header("Content-Type", "text/html")
-	RenderComponent(c.Request.Context(), c.Writer, component, log)
+	renderHTML(c, templates.WorkflowDetailPage(pageConfig(c, namespaces), wfDetail), log)
 }
 
 // HandleWorkflowEnable handles enabling a disabled workflow (removing its
