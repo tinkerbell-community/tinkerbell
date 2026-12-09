@@ -10,21 +10,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// The v1alpha2 forms of the v1alpha1 skipped and protected paths. The "*"
-// wildcard on spec.networkInterfaces also protects its keys, the MAC addresses.
-var skippedHardwarePathsV1Alpha2 = []string{
-	"apiVersion",
-	"kind",
-	"metadata",
-	"status",
-	"spec.references",
-	"spec.agent.id",
-	"spec.instance.lookupID",
-	"spec.networkInterfaces.*.ipam.ipv4.address",
-	"spec.networkInterfaces.*.ipam.ipv6.address",
-}
-
-var protectedHardwarePathsV1Alpha2 = []string{
+// The v1alpha2 form of lockedHardwarePaths: the paths that are never rendered
+// and that rendering must leave as they were. The "*" wildcard on
+// spec.networkInterfaces also protects its keys, the MAC addresses.
+var lockedHardwarePathsV1Alpha2 = []string{
 	"apiVersion",
 	"kind",
 	"metadata",
@@ -56,7 +45,7 @@ func renderHardwareV1Alpha2(hw *v1alpha2.Hardware, references map[string]any) (*
 	if rendersAsV1Alpha1(hw) {
 		return renderHardwareAsV1Alpha1(hw, references)
 	}
-	doc, err := renderObject(hw, hw.Annotations, references, hardwareRules{skippedHardwarePathsV1Alpha2, protectedHardwarePathsV1Alpha2})
+	doc, err := renderObject(hw, hw.Annotations, references, lockedHardwarePathsV1Alpha2)
 	if err != nil {
 		return nil, nil, fmt.Errorf("render hardware %s/%s: %w", hw.Namespace, hw.Name, err)
 	}
@@ -105,7 +94,7 @@ func needsRenderingV1Alpha2(hw *v1alpha2.Hardware) bool {
 		}
 		return needsRendering(old)
 	}
-	skip, err := renderSkip(hw.Annotations, skippedHardwarePathsV1Alpha2)
+	skip, err := renderSkip(hw.Annotations, lockedHardwarePathsV1Alpha2)
 	if err != nil {
 		return true
 	}

@@ -213,7 +213,7 @@ func TestValidateProtectedHardwareV1Alpha2(t *testing.T) {
 			} else if err := unstructured.SetNestedField(after, test.value, test.path...); err != nil {
 				t.Fatal(err)
 			}
-			err := validateProtected(before, after, protectedHardwarePathsV1Alpha2)
+			err := validateProtected(before, after, lockedHardwarePathsV1Alpha2)
 			if test.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -268,7 +268,7 @@ func TestSkipRenderV1Alpha2(t *testing.T) {
 		{path: "spec.interfaces[0].dhcp.mac"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
-			if got := skipPath(test.path, skippedHardwarePathsV1Alpha2); got != test.want {
+			if got := skipPath(test.path, lockedHardwarePathsV1Alpha2); got != test.want {
 				t.Fatalf("skip(%q) = %v, want %v", test.path, got, test.want)
 			}
 		})

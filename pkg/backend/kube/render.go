@@ -18,9 +18,11 @@ import (
 
 const templateSkipAnnotation = "tinkerbell.org/render-skip"
 
-// Skipped and protected paths. In a path, "[]" matches any slice index and a "*"
-// segment any map key.
-var skippedHardwarePaths = []string{
+// The paths of v1alpha1 Hardware that are never rendered (skipped) and that
+// rendering must leave as they were (protected): the lookup keys and everything
+// outside the spec. One list serves both, as they are the same paths. In a
+// path, "[]" matches any slice index and a "*" segment any map key.
+var lockedHardwarePaths = []string{
 	"apiVersion",
 	"kind",
 	"metadata",
@@ -30,32 +32,13 @@ var skippedHardwarePaths = []string{
 	"spec.metadata.instance.id",
 	"spec.interfaces[].dhcp.mac",
 	"spec.interfaces[].dhcp.ip.address",
-}
-
-var protectedHardwarePaths = []string{
-	"apiVersion",
-	"kind",
-	"metadata",
-	"status",
-	"spec.references",
-	"spec.agentID",
-	"spec.metadata.instance.id",
-	"spec.interfaces[].dhcp.mac",
-	"spec.interfaces[].dhcp.ip.address",
-}
-
-// hardwareRules are the paths a version of Hardware never renders (skipped) and
-// that rendering must leave as they were (protected): the lookup keys and
-// everything outside the spec.
-type hardwareRules struct {
-	skipped, protected []string
 }
 
 // renderHardware returns hw with the templates in its spec rendered against the
 // Hardware itself (.hardware) and its resolved references (.references). hw is
 // never modified; when it has nothing to render it is returned as is.
 func renderHardware(hw *tinkerbell.Hardware, references map[string]any) (*tinkerbell.Hardware, error) {
-	doc, err := renderObject(hw, hw.Annotations, references, hardwareRules{skippedHardwarePaths, protectedHardwarePaths})
+	doc, err := renderObject(hw, hw.Annotations, references, lockedHardwarePaths)
 	if err != nil {
 		return nil, fmt.Errorf("render hardware %s/%s: %w", hw.Namespace, hw.Name, err)
 	}
@@ -72,8 +55,8 @@ func renderHardware(hw *tinkerbell.Hardware, references map[string]any) (*tinker
 // renderObject renders the templates in obj, a Hardware with the given
 // annotations, and returns its rendered unstructured form, or nil when it has
 // nothing to render. obj is never modified.
-func renderObject(obj any, annotations map[string]string, references map[string]any, rules hardwareRules) (map[string]any, error) {
-	skip, err := renderSkip(annotations, rules.skipped)
+func renderObject(obj any, annotations map[string]string, references map[string]any, locked []string) (map[string]any, error) {
+	skip, err := renderSkip(annotations, locked)
 	if err != nil {
 		return nil, err
 	}
@@ -99,14 +82,14 @@ func renderObject(obj any, annotations map[string]string, references map[string]
 	); err != nil {
 		return nil, err
 	}
-	if err := validateProtected(original, doc, rules.protected); err != nil {
+	if err := validateProtected(original, doc, locked); err != nil {
 		return nil, err
 	}
 	return doc, nil
 }
 
 func validateProtectedHardware(before, after map[string]any) error {
-	return validateProtected(before, after, protectedHardwarePaths)
+	return validateProtected(before, after, lockedHardwarePaths)
 }
 
 func validateProtected(before, after map[string]any, protected []string) error {
@@ -227,7 +210,7 @@ func protectedFieldChanged(before, after map[string]any, path ...string) bool {
 
 // hardwareRenderSkip returns which paths of hw are not rendered.
 func hardwareRenderSkip(hw *tinkerbell.Hardware) (func(string) bool, error) {
-	return renderSkip(hw.Annotations, skippedHardwarePaths)
+	return renderSkip(hw.Annotations, lockedHardwarePaths)
 }
 
 // renderSkip returns which paths are not rendered: those in skipped and those
@@ -256,7 +239,7 @@ func renderSkip(annotations map[string]string, skipped []string) (func(string) b
 }
 
 func skipRender(path string) bool {
-	return skipPath(path, skippedHardwarePaths)
+	return skipPath(path, lockedHardwarePaths)
 }
 
 // skipPath reports whether path is outside the spec or matches one of skipped.
