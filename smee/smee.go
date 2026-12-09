@@ -587,7 +587,7 @@ func (c *Config) PXEHTTPHandler(log logr.Logger) http.Handler {
 		// Same template fallback as the TFTP server, so pxe-over-http clients
 		// get generated configs when the Hardware CRD doesn't define one.
 		jh := c.newScriptHandler(log.WithName("script"))
-		routes = append(routes, binary.HandlerRoute{RouteName: "pxe-template", Handler: tftphandler.HandlerFunc(jh.HandleTFTP)})
+		routes = append(routes, jh.TFTPRoute())
 	}
 	routes = append(routes, binary.DiskAssetRoute{Log: log, Dir: c.TFTP.AssetDir})
 	router := binary.Router{Log: log, Routes: routes}
@@ -668,7 +668,7 @@ func (c *Config) TFTPHandler(log logr.Logger) tftphandler.Handler {
 	)
 	if c.IPXE.HTTPScriptServer.Enabled {
 		jh := c.newScriptHandler(log.WithName("script"))
-		routes = append(routes, binary.HandlerRoute{RouteName: "pxe-template", Handler: tftphandler.HandlerFunc(jh.HandleTFTP)})
+		routes = append(routes, jh.TFTPRoute())
 	}
 	if h := c.OSIETFTPHandler(log.WithName("osie")); h != nil {
 		routes = append(routes, binary.HandlerRoute{RouteName: "osie-asset", Handler: h})

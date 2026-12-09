@@ -2,145 +2,31 @@ package script
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
+	"path"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
+	"github.com/tinkerbell/tinkerbell/smee/internal/ipxe/binary"
 )
 
-func TestPxeLinuxPattern(t *testing.T) {
-	tests := []struct {
-		name       string
-		filename   string
-		wantMatch  bool
-		wantHWType string
-		wantMAC    string
-	}{
-		{
-			name:       "valid ethernet with colons",
-			filename:   "pxelinux.cfg/01-00:11:22:33:44:55",
-			wantMatch:  true,
-			wantHWType: "01",
-			wantMAC:    "00:11:22:33:44:55",
-		},
-		{
-			name:       "valid ethernet with dashes",
-			filename:   "pxelinux.cfg/01-00-11-22-33-44-55",
-			wantMatch:  true,
-			wantHWType: "01",
-			wantMAC:    "00-11-22-33-44-55",
-		},
-		{
-			name:       "valid token ring (06)",
-			filename:   "pxelinux.cfg/06-00:11:22:33:44:55",
-			wantMatch:  true,
-			wantHWType: "06",
-			wantMAC:    "00:11:22:33:44:55",
-		},
-		{
-			name:       "valid with uppercase hex",
-			filename:   "pxelinux.cfg/0A-AA:BB:CC:DD:EE:FF",
-			wantMatch:  true,
-			wantHWType: "0A",
-			wantMAC:    "AA:BB:CC:DD:EE:FF",
-		},
-		{
-			name:      "invalid - missing hardware type",
-			filename:  "pxelinux.cfg/00:11:22:33:44:55",
-			wantMatch: false,
-		},
-		{
-			name:      "invalid - single digit hardware type",
-			filename:  "pxelinux.cfg/1-00:11:22:33:44:55",
-			wantMatch: false,
-		},
-		{
-			name:      "invalid - three digit hardware type",
-			filename:  "pxelinux.cfg/001-00:11:22:33:44:55",
-			wantMatch: false,
-		},
-		{
-			name:      "invalid - non-hex hardware type",
-			filename:  "pxelinux.cfg/ZZ-00:11:22:33:44:55",
-			wantMatch: false,
-		},
-		{
-			name:      "invalid - wrong prefix",
-			filename:  "ipxe.cfg/01-00:11:22:33:44:55",
-			wantMatch: false,
-		},
+// serveTFTP runs the template route the way the Router does and folds its
+// answer into one error: nil when served, the decline's error (or
+// handler.ErrNotFound for a plain decline) when not.
+func serveTFTP(h Handler, filename string, w io.ReaderFrom) error {
+	handled, err := h.TFTPRoute().TryServe(context.Background(), binary.Request{Filename: filename, Base: path.Base(filename)}, w)
+	if !handled && err == nil {
+		return handler.ErrNotFound
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			matches := pxeLinuxPattern.FindStringSubmatch(tt.filename)
-
-			if tt.wantMatch {
-				if matches == nil || len(matches) != 3 {
-					t.Errorf("expected pattern to match, but it didn't. filename=%s, matches=%v", tt.filename, matches)
-					return
-				}
-
-				gotHWType := matches[1]
-				gotMAC := matches[2]
-
-				if gotHWType != tt.wantHWType {
-					t.Errorf("hardware type mismatch: got=%s, want=%s", gotHWType, tt.wantHWType)
-				}
-
-				if gotMAC != tt.wantMAC {
-					t.Errorf("MAC address mismatch: got=%s, want=%s", gotMAC, tt.wantMAC)
-				}
-			} else if len(matches) == 3 {
-				t.Errorf("expected pattern not to match, but it did. filename=%s, matches=%v", tt.filename, matches)
-			}
-		})
-	}
+	return err
 }
 
-func TestHandleTFTP_FilenameValidation(t *testing.T) {
-	// This test verifies that HandleTFTP properly validates filenames
-	// without needing a full handler setup
-
-	validFilenames := []string{
-		"pxelinux.cfg/01-00:11:22:33:44:55",
-		"pxelinux.cfg/01-00-11-22-33-44-55",
-		"pxelinux.cfg/06-aa:bb:cc:dd:ee:ff",
-		"pxelinux.cfg/0a-AA:BB:CC:DD:EE:FF",
-	}
-
-	invalidFilenames := []string{
-		"pxelinux.cfg/00:11:22:33:44:55",     // missing hwtype
-		"pxelinux.cfg/1-00:11:22:33:44:55",   // single digit hwtype
-		"pxelinux.cfg/001-00:11:22:33:44:55", // three digit hwtype
-		"ipxe.cfg/01-00:11:22:33:44:55",      // wrong prefix
-		"pxelinux.cfg/ZZ-00:11:22:33:44:55",  // non-hex hwtype
-	}
-
-	for _, filename := range validFilenames {
-		t.Run("valid_"+filename, func(t *testing.T) {
-			matches := pxeLinuxPattern.FindStringSubmatch(filename)
-			if matches == nil || len(matches) != 3 {
-				t.Errorf("valid filename should match pattern: %s", filename)
-			}
-		})
-	}
-
-	for _, filename := range invalidFilenames {
-		t.Run("invalid_"+filename, func(t *testing.T) {
-			matches := pxeLinuxPattern.FindStringSubmatch(filename)
-			if len(matches) == 3 {
-				t.Errorf("invalid filename should not match pattern: %s", filename)
-			}
-		})
-	}
-}
-
-func TestHandleTFTP_ErrorMessages(t *testing.T) {
-	// Test that the error message format is correct for invalid filenames
+func TestTemplateRoute_Declines(t *testing.T) {
 	h := Handler{
 		Logger: logr.Discard(),
 	}
@@ -163,11 +49,15 @@ func TestHandleTFTP_ErrorMessages(t *testing.T) {
 			name:     "non-MAC token with valid format",
 			filename: "pxelinux.cfg/01-invalid-mac",
 		},
+		{
+			name:     "serial number instead of a MAC",
+			filename: "abcdef01/config.txt",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := h.HandleTFTP(tt.filename, nil)
+			err := serveTFTP(h, tt.filename, nil)
 			if !errors.Is(err, handler.ErrNotFound) {
 				t.Errorf("expected ErrNotFound for filename %s, got: %v", tt.filename, err)
 			}
@@ -175,10 +65,10 @@ func TestHandleTFTP_ErrorMessages(t *testing.T) {
 	}
 }
 
-// TestHandleTFTPGeneratedConfigs covers the generated pxelinux.cfg and
+// TestTemplateRouteGeneratedConfigs covers the generated pxelinux.cfg and
 // Raspberry Pi config.txt: both name the kernel and initrd, the Hardware's when
 // it sets them and vmlinuz-<arch> and initramfs-<arch> when it does not.
-func TestHandleTFTPGeneratedConfigs(t *testing.T) {
+func TestTemplateRouteGeneratedConfigs(t *testing.T) {
 	const mac = "b8:27:eb:00:00:01"
 	withOSIE := func(o *tinkerbell.OSIE) *tinkerbell.Hardware {
 		return &tinkerbell.Hardware{Spec: tinkerbell.HardwareSpec{Interfaces: []tinkerbell.Interface{{
@@ -216,7 +106,7 @@ func TestHandleTFTPGeneratedConfigs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := Handler{Logger: logr.Discard(), Backend: &mockBackend{hw: tt.hw}}
 			var buf bytes.Buffer
-			if err := h.HandleTFTP(tt.filename, &buf); err != nil {
+			if err := serveTFTP(h, tt.filename, &buf); err != nil {
 				t.Fatal(err)
 			}
 			for _, w := range tt.want {
@@ -229,3 +119,26 @@ func TestHandleTFTPGeneratedConfigs(t *testing.T) {
 }
 
 func ptrTo[T any](v T) *T { return &v }
+
+// A Hardware that has netboot disabled is declined with binary.ErrNetbootNotAllowed, not
+// a bare error, so the Router answers with the cause when no later route serves the file.
+func TestTemplateRouteNetbootNotAllowed(t *testing.T) {
+	const mac = "b8:27:eb:00:00:01"
+	hw := &tinkerbell.Hardware{Spec: tinkerbell.HardwareSpec{Interfaces: []tinkerbell.Interface{{
+		DHCP:    &tinkerbell.DHCP{MAC: mac, Arch: "aarch64"},
+		Netboot: &tinkerbell.Netboot{AllowPXE: ptrTo(false)},
+	}}}}
+	h := Handler{Logger: logr.Discard(), Backend: &mockBackend{hw: hw}}
+	for _, filename := range []string{"pxelinux.cfg/01-" + mac, "b8-27-eb-00-00-01/config.txt", "b8-27-eb-00-00-01/cmdline.txt"} {
+		var buf bytes.Buffer
+		handled, err := h.TFTPRoute().TryServe(context.Background(), binary.Request{Filename: filename, Base: path.Base(filename)}, &buf)
+		if handled || !errors.Is(err, binary.ErrNetbootNotAllowed) || buf.Len() != 0 {
+			t.Errorf("%s: handled = %v, err = %v, served %d bytes; want a decline with ErrNetbootNotAllowed", filename, handled, err, buf.Len())
+		}
+
+		router := binary.Router{Log: logr.Discard(), Routes: []binary.Route{h.TFTPRoute()}}
+		if err := router.Handle(context.Background(), binary.Request{Filename: filename, Base: path.Base(filename)}, &buf); !errors.Is(err, binary.ErrNetbootNotAllowed) {
+			t.Errorf("%s: Router.Handle = %v, want ErrNetbootNotAllowed", filename, err)
+		}
+	}
+}

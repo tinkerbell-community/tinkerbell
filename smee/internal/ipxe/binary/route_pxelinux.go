@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"net"
+	"strings"
 
 	"github.com/go-logr/logr"
+	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp"
 	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -30,29 +31,19 @@ type PXELinuxMACRoute struct {
 	Resolver hardware.Resolver
 }
 
-const (
-	pxelinuxFullMACPrefix    = "pxelinux.cfg/01-"
-	pxelinuxFullMACPrefixLen = len(pxelinuxFullMACPrefix)
-	pxelinuxMACDashedLen     = len("00-00-00-00-00-00")
-	pxeLinuxFullLen          = pxelinuxFullMACPrefixLen + pxelinuxMACDashedLen
-)
-
 func (r PXELinuxMACRoute) Name() string { return "pxelinux-mac" }
 
 func (r PXELinuxMACRoute) TryServe(ctx context.Context, req Request, w io.ReaderFrom) (bool, error) {
-	if len(req.Filename) != pxeLinuxFullLen || req.Filename[:pxelinuxFullMACPrefixLen] != pxelinuxFullMACPrefix {
+	// Only the exact form u-boot asks for after option 209: Ethernet and the
+	// dash-separated MAC. Other shapes (colons, other hardware types) are left
+	// to the template route.
+	hwType, mac, ok := ParsePXELinuxPath(req.Filename)
+	if !ok || hwType != 1 || !strings.EqualFold(req.Filename, dhcp.PXELinuxPath(1, mac)) {
 		return false, nil
 	}
 
 	log := r.Log.WithValues("route", r.Name(), "filename", req.Filename)
 	span := trace.SpanFromContext(ctx)
-
-	macStr := req.Filename[pxelinuxFullMACPrefixLen:]
-	mac, err := net.ParseMAC(macStr)
-	if err != nil {
-		log.Error(err, "failed to parse MAC from pxelinux.cfg request", "macStr", macStr)
-		return false, nil
-	}
 
 	hw, err := r.Resolver.ByMAC(ctx, mac)
 	if err != nil {
@@ -77,7 +68,7 @@ func (r PXELinuxMACRoute) TryServe(ctx context.Context, req Request, w io.Reader
 	// getting an indistinguishable "file not found".
 	if !hw.AllowNetboot {
 		log.V(1).Info("hardware does not allow netboot; skipping", "mac", mac.String())
-		return false, netbootNotAllowedForMAC(mac)
+		return false, NetbootNotAllowedForMAC(mac)
 	}
 
 	if hw.PXELINUX.Config == "" {

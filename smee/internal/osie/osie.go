@@ -6,27 +6,17 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
-	"regexp"
+	"path"
 
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
+	"github.com/tinkerbell/tinkerbell/smee/internal/ipxe/binary"
 )
 
 const (
 	// DefaultURLPrefix is the default URI path prefix for all OSIE file requests.
 	DefaultURLPrefix = "/images/"
 	defaultImagePath = "/var/lib/images"
-)
-
-// serialOrMacPattern matches path prefixes with a serial number or MAC address: <serial-or-mac>/
-// Firmware may prepend the serial number (8-12 hex chars) or MAC address (dash-separated)
-// to all TFTP file requests during netboot.
-var (
-	serialOrMacPattern = regexp.MustCompile(`^(([0-9a-fA-F]{2}[-]?){4,6})/{1,2}(.+)$`)
 )
 
 // Handler holds the configuration for the OSIE service.
@@ -46,9 +36,9 @@ func WithURLPrefix(prefix string) Option {
 	}
 }
 
-func WithImagePath(path string) Option {
+func WithImagePath(dir string) Option {
 	return func(c *Handler) {
-		c.ImagePath = path
+		c.ImagePath = dir
 	}
 }
 
@@ -75,83 +65,37 @@ func (c *Handler) Handle() (http.Handler, error) {
 // TFTPHandler returns a TFTP handler that serves OSIE files from the filesystem.
 func (c *Handler) TFTPHandler(log logr.Logger) handler.Handler {
 	return &tftpHandler{
-		log:      log,
-		cacheDir: c.ImagePath,
+		log:   log,
+		route: binary.DiskAssetRoute{Log: log, Dir: c.ImagePath},
 	}
 }
 
-// tftpHandler serves OSIE files over TFTP.
+// tftpHandler serves OSIE files over TFTP: the request, minus the serial
+// number or MAC address firmware prepends, goes to binary.DiskAssetRoute, which
+// opens the file inside the image directory. os.Root refuses a name that leaves
+// it, through ".." or a symlink; a prefix check on the joined path would let
+// "../images-evil/x" through for "/var/lib/images".
 type tftpHandler struct {
-	log      logr.Logger
-	cacheDir string
+	log   logr.Logger
+	route binary.DiskAssetRoute
 }
 
 func (h *tftpHandler) ServeTFTP(filename string, rf io.ReaderFrom) error {
 	log := h.log.WithValues("event", "osie_file", "filename", filename)
-	log.Info("handling OSIE file request")
-
-	if h.cacheDir == "" {
-		return fmt.Errorf("cache directory not configured")
-	}
-
-	tracer := otel.Tracer("TFTP-OSIE")
-	_, span := tracer.Start(context.Background(), "TFTP OSIE file serve",
-		trace.WithSpanKind(trace.SpanKindServer))
-	defer span.End()
 
 	// Strip serial/MAC prefix from the filename.
 	// e.g. "dc-a6-32-01-02-03/vmlinuz-aarch64" or "abcdef01/initramfs-aarch64".
 	cleanName := filename
-	if matches := serialOrMacPattern.FindStringSubmatch(filename); matches != nil {
-		cleanName = matches[len(matches)-1]
+	if _, rest, ok := binary.SplitIdentityPath(filename); ok {
+		cleanName = rest
 		log.Info("stripped serial/MAC prefix from filename", "original", filename, "cleaned", cleanName)
 	}
 
-	// The file is opened inside the image directory: os.Root refuses a name that leaves it, through
-	// ".." or a symlink. A prefix check on the joined path would let "../images-evil/x" through for
-	// "/var/lib/images".
-	root, err := os.OpenRoot(h.cacheDir)
-	if err != nil {
-		log.Error(err, "failed to open the OSIE image directory")
-		span.SetStatus(codes.Error, err.Error())
-		return fmt.Errorf("failed to open the OSIE image directory: %w", err)
+	handled, err := h.route.TryServe(context.Background(), binary.Request{Filename: cleanName, Base: path.Base(cleanName)}, rf)
+	if handled {
+		return err
 	}
-	defer root.Close()
-
-	f, err := root.Open(filepath.FromSlash(cleanName))
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Wrap ErrNotFound so this handler composes as a fall-through
-			// route when adapted into the binary.Router chain.
-			err := fmt.Errorf("OSIE file not found %q: %w", filename, handler.ErrNotFound)
-			span.SetStatus(codes.Error, err.Error())
-			return err
-		}
-		log.Error(err, "failed to open OSIE file from filesystem")
-		span.SetStatus(codes.Error, err.Error())
-		return fmt.Errorf("failed to open OSIE file from filesystem: %w", err)
-	}
-	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		log.Error(err, "failed to stat OSIE file")
-		span.SetStatus(codes.Error, err.Error())
-		return fmt.Errorf("failed to stat OSIE file: %w", err)
-	}
-
-	if transfer, ok := rf.(interface{ SetSize(int64) }); ok {
-		transfer.SetSize(fi.Size())
-	}
-
-	n, err := rf.ReadFrom(f)
-	if err != nil {
-		log.Error(err, "failed to serve OSIE file content")
-		span.SetStatus(codes.Error, err.Error())
-		return fmt.Errorf("failed to serve OSIE file content: %w", err)
-	}
-
-	log.Info("successfully served OSIE file", "filename", filename, "bytes_transferred", n)
-	span.SetStatus(codes.Ok, "file served successfully")
-	return nil
+	// Wrap ErrNotFound so this handler composes as a fall-through route when
+	// adapted into the binary.Router chain.
+	return fmt.Errorf("OSIE file not found %q: %w", filename, handler.ErrNotFound)
 }

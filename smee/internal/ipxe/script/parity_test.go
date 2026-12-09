@@ -114,7 +114,7 @@ func TestScriptParity(t *testing.T) {
 							}
 						}
 						var buf bytes.Buffer
-						err := h.HandleTFTP(file.name, &buf)
+						err := serveTFTP(h, file.name, &buf)
 						if (err != nil) == want.AllowNetboot {
 							t.Fatalf("%s: error = %v, netboot allowed = %v", file.name, err, want.AllowNetboot)
 						}

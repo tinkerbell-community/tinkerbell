@@ -73,7 +73,7 @@ func (r RPiNetbootRoute) TryServe(ctx context.Context, req Request, w io.ReaderF
 	// getting an indistinguishable "file not found".
 	if !hw.AllowNetboot {
 		log.Info("hardware does not allow netboot; skipping")
-		return false, netbootNotAllowedForIP(req.Client.IP)
+		return false, NetbootNotAllowedForIP(req.Client.IP)
 	}
 
 	rpi := hw.RPI

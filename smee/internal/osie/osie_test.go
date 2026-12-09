@@ -2,12 +2,14 @@ package osie
 
 import (
 	"bytes"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/go-logr/logr/testr"
+	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
 )
 
 func TestNewConfigDefaults(t *testing.T) {
@@ -113,5 +115,23 @@ func TestTFTPHandlerStaysInImagePath(t *testing.T) {
 				t.Errorf("ServeTFTP(%q) = %q, %v; want an error and nothing served", filename, got.String(), err)
 			}
 		})
+	}
+}
+
+// A file that is not in ImagePath is reported as handler.ErrNotFound, so the Router goes on to the next route,
+// and a Raspberry Pi serial number prefix is stripped like a MAC address.
+func TestTFTPHandlerNotFoundAndSerialPrefix(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "initramfs-aarch64"), []byte("initrd"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewConfig(WithImagePath(dir)).TFTPHandler(testr.New(t))
+
+	var got bytes.Buffer
+	if err := h.ServeTFTP("abcdef01/initramfs-aarch64", &got); err != nil || got.String() != "initrd" {
+		t.Errorf("ServeTFTP with a serial prefix = %q, %v; want the initrd", got.String(), err)
+	}
+	if err := h.ServeTFTP("missing", &got); !errors.Is(err, handler.ErrNotFound) {
+		t.Errorf("ServeTFTP(missing) = %v, want handler.ErrNotFound", err)
 	}
 }

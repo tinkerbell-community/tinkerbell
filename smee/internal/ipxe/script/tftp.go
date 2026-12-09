@@ -2,33 +2,19 @@ package script
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/go-logr/logr"
-	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
 	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp"
 	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
+	"github.com/tinkerbell/tinkerbell/smee/internal/ipxe/binary"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
-)
-
-var (
-	// pxeLinuxPattern matches pxelinux.cfg/<hwtype>-<mac> where hwtype is 2-digit hex (e.g., "01" for Ethernet)
-	// Per RFC 2132 and syslinux specification: hardware type is specified as 2-digit hexadecimal
-	pxeLinuxPattern = regexp.MustCompile(`^pxelinux\.cfg/([0-9a-fA-F]{2})-(.+)$`)
-
-	// rpiConfigPattern matches Raspberry Pi config files: <serial-or-mac>/(config.txt|cmdline.txt)
-	// Supports both serial format (8-12 hex chars) and MAC format (with dashes)
-	rpiConfigPattern = regexp.MustCompile(`^([0-9a-fA-F]{8,12}|[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2})/{1,2}(config\.txt)$`)
-
-	rpiCmdlinePattern = regexp.MustCompile(`^([0-9a-fA-F]{8,12}|[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2})/{1,2}(cmdline\.txt)$`)
 )
 
 // rpiConfigTemplate is the Raspberry Pi config.txt template
@@ -89,46 +75,45 @@ label local
     localboot 1
 `
 
-// HandleTFTP implements the TFTP read function handler.
-func (h Handler) HandleTFTP(filename string, rf io.ReaderFrom) error {
-	paths := []struct {
-		expected int
-		macIdx   int
-		pattern  *regexp.Regexp
-		tmpl     string
-	}{
-		{expected: 3, macIdx: 2, pattern: pxeLinuxPattern, tmpl: pxeTemplate},
-		{expected: 3, macIdx: 1, pattern: rpiConfigPattern, tmpl: rpiConfigTemplate},
-		{expected: 3, macIdx: 1, pattern: rpiCmdlinePattern, tmpl: rpiCmdlineTemplate},
-	}
+// templateRoute serves the generated pxelinux.cfg, Raspberry Pi config.txt and
+// cmdline.txt, as the fall-back behind the routes that serve what the Hardware
+// carries.
+type templateRoute struct{ h Handler }
 
-	// Extract hardware type and MAC address from pxelinux.cfg/<hwtype>-<mac> format
-	// Per RFC 2132 and syslinux: hardware type is 2-digit hex (e.g., "01" for Ethernet)
-	var macStr, tmplStr string
-	for _, path := range paths {
-		if matches := path.pattern.FindStringSubmatch(filename); matches != nil && len(matches) == path.expected {
-			macStr = matches[path.macIdx]
-			tmplStr = path.tmpl
-			break
+// TFTPRoute returns the handler as a binary.Route, for the TFTP and PXE-over-
+// HTTP chains.
+func (h Handler) TFTPRoute() binary.Route { return templateRoute{h} }
+
+func (templateRoute) Name() string { return "pxe-template" }
+
+// TryServe serves the generated config for pxelinux.cfg/<hwtype>-<mac> and
+// <mac>/(config|cmdline).txt. Other shapes, and a Raspberry Pi serial number
+// where a MAC address is expected, are not this route's: handled=false lets
+// the next route (eg. an asset route) try. A client whose Hardware does not
+// allow netboot is declined with binary.ErrNetbootNotAllowed, so the Router
+// answers with that cause when no later route serves the file.
+func (r templateRoute) TryServe(_ context.Context, req binary.Request, rf io.ReaderFrom) (bool, error) {
+	h, filename := r.h, req.Filename
+
+	var mac net.HardwareAddr
+	var tmplStr string
+	if _, m, ok := binary.ParsePXELinuxPath(filename); ok {
+		mac, tmplStr = m, pxeTemplate
+	} else if id, file, ok := binary.ParseRPiConfigPath(filename); ok {
+		// A serial number is not a MAC address: fall through so an asset route
+		// can serve it.
+		if mac, ok = parseMAC(id); !ok {
+			return false, nil
 		}
+		tmplStr = rpiConfigTemplate
+		if file == "cmdline.txt" {
+			tmplStr = rpiCmdlineTemplate
+		}
+	} else {
+		return false, nil
 	}
 
-	// Return ErrNotFound for unmatched shapes so this handler composes as a
-	// fall-through route (eg. behind the CRD-backed pxelinux/RPi routes and
-	// ahead of the on-disk asset routes).
-	if macStr == "" {
-		return fmt.Errorf("filename does not match expected patterns %q: %w", filename, handler.ErrNotFound)
-	}
-
-	log := h.Logger.WithValues("event", "pxelinux", "filename", filename, "macStr", macStr)
-
-	// Parse MAC address. A non-MAC token (eg. a Raspberry Pi serial number
-	// prefix) is not an error: fall through so an asset route can serve it.
-	mac, err := net.ParseMAC(macStr)
-	if err != nil {
-		log.Info("token is not a MAC address; passing on request", "error", err)
-		return fmt.Errorf("no MAC in %q: %w", filename, handler.ErrNotFound)
-	}
+	log := h.Logger.WithValues("event", "pxelinux", "filename", filename)
 
 	// Create tracing context
 	tracer := otel.Tracer("TFTP-PXELinux")
@@ -140,7 +125,7 @@ func (h Handler) HandleTFTP(filename string, rf io.ReaderFrom) error {
 	hw, err := hardware.GetByMac(ctx, mac, h.Backend)
 	if err != nil && !h.StaticIPXEEnabled {
 		log.Error(err, "backend lookup failed, using MAC address defaults", "mac", mac.String())
-		return fmt.Errorf("failed to get machine info for MAC %s: %w", mac.String(), err)
+		return true, fmt.Errorf("failed to get machine info for MAC %s: %w", mac.String(), err)
 	}
 
 	if err != nil && h.StaticIPXEEnabled {
@@ -156,10 +141,10 @@ func (h Handler) HandleTFTP(filename string, rf io.ReaderFrom) error {
 	}
 
 	if !hw.AllowNetboot {
-		e := errors.New("netboot not allowed for this machine")
+		e := binary.NetbootNotAllowedForMAC(mac)
 		span.SetStatus(codes.Error, e.Error())
-		log.Error(e, "mac", mac.String())
-		return e
+		log.Info("hardware does not allow netboot; skipping")
+		return false, e
 	}
 
 	content, err := h.tftpConfig(span, hw, tmplStr)
@@ -167,13 +152,18 @@ func (h Handler) HandleTFTP(filename string, rf io.ReaderFrom) error {
 		e := fmt.Errorf("failed to generate pxelinux config: %w", err)
 		log.Error(e, "failed to generate pxelinux config")
 		span.SetStatus(codes.Error, e.Error())
-		return e
+		return true, e
 	}
 
 	log.Info("serving generated pxelinux config", "size", len(content))
 
 	// Serve the content
-	return serveContent(content, rf, log, span, filename)
+	return true, serveContent(content, rf, log, span, filename)
+}
+
+func parseMAC(s string) (net.HardwareAddr, bool) {
+	mac, err := net.ParseMAC(s)
+	return mac, err == nil
 }
 
 // tftpConfig generates the TFTP config tmpl for hw.

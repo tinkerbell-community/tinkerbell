@@ -365,8 +365,15 @@ func (i Info) PxeLinuxConfigFileOption(mac net.HardwareAddr) dhcpv4.Option {
 	if i.Pkt != nil {
 		hwType = uint16(i.Pkt.HWType)
 	}
-	filename := fmt.Sprintf("pxelinux.cfg/%02x-%s", hwType, FormatMACAddr(mac, constant.MacAddrFormatDash))
-	return dhcpv4.OptGeneric(dhcpv4.OptionPXELinuxConfigFile, []byte(filename))
+	return dhcpv4.OptGeneric(dhcpv4.OptionPXELinuxConfigFile, []byte(PXELinuxPath(hwType, mac)))
+}
+
+// PXELinuxPath returns the file name PXELINUX and u-boot ask for, and option
+// 209 announces, for a client of ARP hardware type hwType: the type as two hex
+// digits and the MAC address dash separated. binary.ParsePXELinuxPath is its
+// inverse.
+func PXELinuxPath(hwType uint16, mac net.HardwareAddr) string {
+	return fmt.Sprintf("pxelinux.cfg/%02x-%s", hwType, FormatMACAddr(mac, constant.MacAddrFormatDash))
 }
 
 // Bootfile returns the calculated dhcp header: "file" value. see https://datatracker.ietf.org/doc/html/rfc2131#section-2 .

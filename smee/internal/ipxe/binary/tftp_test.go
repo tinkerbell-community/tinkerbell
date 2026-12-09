@@ -153,7 +153,7 @@ func TestRouter(t *testing.T) {
 		// like a missing file.
 		"netboot-not-allowed decline is returned when nothing handles": {
 			routes: []*stubRoute{
-				{name: "first", err: netbootNotAllowedForMAC(net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff})},
+				{name: "first", err: NetbootNotAllowedForMAC(net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff})},
 				{name: "second"},
 			},
 			wantCalled: []bool{true, true},
@@ -164,7 +164,7 @@ func TestRouter(t *testing.T) {
 		// request wins, because a real file by that name is a real answer.
 		"later route handling wins over a netboot-not-allowed decline": {
 			routes: []*stubRoute{
-				{name: "first", err: netbootNotAllowedForMAC(net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff})},
+				{name: "first", err: NetbootNotAllowedForMAC(net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff})},
 				{name: "second", handled: true},
 			},
 			wantCalled: []bool{true, true},
