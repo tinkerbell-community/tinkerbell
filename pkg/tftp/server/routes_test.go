@@ -14,6 +14,11 @@ type nopReaderFrom struct{}
 
 func (nopReaderFrom) ReadFrom(io.Reader) (int64, error) { return 0, nil }
 
+// notFound returns a handler that always reports handler.ErrNotFound.
+func notFound() handler.Handler {
+	return handler.HandlerFunc(func(string, io.ReaderFrom) error { return handler.ErrNotFound })
+}
+
 // namedHandler returns a handler that records its name into got when served.
 func namedHandler(name string, got *string) handler.Handler {
 	return handler.HandlerFunc(func(string, io.ReaderFrom) error {
@@ -77,7 +82,7 @@ func TestServeMux_DefaultHandler(t *testing.T) {
 
 func TestServeMux_NoHandler(t *testing.T) {
 	mux := NewServeMux()
-	mux.Handle(`\.efi$`, handler.NotFoundHandler())
+	mux.Handle(`\.efi$`, notFound())
 
 	err := mux.ServeTFTP("vmlinuz-x86_64", nopReaderFrom{})
 	if !errors.Is(err, handler.ErrNotFound) {
@@ -91,7 +96,7 @@ func TestServeMux_HandleInvalidPatternPanics(t *testing.T) {
 			t.Error("expected panic for invalid pattern")
 		}
 	}()
-	NewServeMux().Handle(`(unclosed`, handler.NotFoundHandler())
+	NewServeMux().Handle(`(unclosed`, notFound())
 }
 
 func TestServeMux_HandleNilHandlerPanics(t *testing.T) {
@@ -119,41 +124,23 @@ func TestServeMux_HandleFunc(t *testing.T) {
 	}
 }
 
-func TestRoutes_Mux(t *testing.T) {
-	var got string
-	routes := &Routes{}
-	routes.Register(`\.efi$`, namedHandler("binary", &got), "")
-
-	if desc := (*routes)[0].Description; desc != "No description provided" {
-		t.Errorf("empty description defaulted to %q", desc)
-	}
-
-	mux := routes.Mux(logr.Discard())
-	if err := mux.ServeTFTP("snp.efi", nopReaderFrom{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "binary" {
-		t.Errorf("dispatched to %q, want %q", got, "binary")
-	}
-}
-
 // TestServeMux_ConcurrentAccess exercises registration, configuration, and
 // serving concurrently; it exists to be run with the race detector.
 func TestServeMux_ConcurrentAccess(_ *testing.T) {
 	mux := NewServeMux()
-	mux.Handle(`\.efi$`, handler.NotFoundHandler())
+	mux.Handle(`\.efi$`, notFound())
 
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(3)
 		go func() {
 			defer wg.Done()
-			mux.Handle(`\.pxe$`, handler.NotFoundHandler())
+			mux.Handle(`\.pxe$`, notFound())
 		}()
 		go func() {
 			defer wg.Done()
 			mux.SetLogger(logr.Discard())
-			mux.SetDefaultHandler(handler.NotFoundHandler())
+			mux.SetDefaultHandler(notFound())
 		}()
 		go func() {
 			defer wg.Done()

@@ -2,33 +2,9 @@
 package middleware
 
 import (
-	"io"
-	"time"
-
 	"github.com/go-logr/logr"
 	"github.com/pin/tftp/v3"
-	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
 )
-
-// Logging returns middleware that logs TFTP requests using the provided logger.
-// It logs the filename, duration, and success/failure status.
-func Logging(logger logr.Logger) func(handler.Handler) handler.Handler {
-	return func(next handler.Handler) handler.Handler {
-		return handler.HandlerFunc(func(filename string, rf io.ReaderFrom) error {
-			start := time.Now()
-
-			err := next.ServeTFTP(filename, rf)
-
-			duration := time.Since(start)
-			if err != nil {
-				logger.Error(err, "response", "scheme", "tftp", "method", "GET", "uri", filename, "duration", duration, "status", "failure")
-			} else {
-				logger.Info("response", "scheme", "tftp", "method", "GET", "uri", filename, "duration", duration, "status", "success")
-			}
-			return err
-		})
-	}
-}
 
 // transferLogging implements tftp.Hook for logging TFTP transfer statistics.
 type transferLogging struct {

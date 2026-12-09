@@ -44,11 +44,3 @@ func TestHandlerFunc_ReturnsError(t *testing.T) {
 		t.Errorf("error = %v, want %v", got, want)
 	}
 }
-
-func TestNotFoundHandler(t *testing.T) {
-	h := NotFoundHandler()
-	err := h.ServeTFTP("missing.bin", &mockReaderFrom{})
-	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("error = %v, want %v", err, ErrNotFound)
-	}
-}

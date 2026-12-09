@@ -9,38 +9,6 @@ import (
 	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
 )
 
-// Route represents a TFTP route with its regex pattern, description, and handler.
-type Route struct {
-	Pattern     string          `json:"pattern"`
-	Description string          `json:"description"`
-	Handler     handler.Handler `json:"-"`
-}
-
-// Routes is a collection of Route objects that can be registered with a TFTP server.
-type Routes []Route
-
-// Register adds a new route to the Routes collection for later registration with a ServeMux.
-func (rs *Routes) Register(pattern string, h handler.Handler, desc string) {
-	if desc == "" {
-		desc = "No description provided"
-	}
-	*rs = append(*rs, Route{
-		Pattern:     pattern,
-		Description: desc,
-		Handler:     h,
-	})
-}
-
-// Mux builds a ServeMux from the registered routes.
-func (rs *Routes) Mux(log logr.Logger) *ServeMux {
-	mux := NewServeMux()
-	mux.SetLogger(log)
-	for _, route := range *rs {
-		mux.Handle(route.Pattern, route.Handler)
-	}
-	return mux
-}
-
 // patternHandler holds a compiled regex pattern and its associated handler.
 type patternHandler struct {
 	pattern *regexp.Regexp

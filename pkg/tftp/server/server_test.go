@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
 )
 
 func TestConfig_SetDefaults(t *testing.T) {
@@ -44,7 +43,7 @@ func TestServe_NilMux(t *testing.T) {
 
 func TestServe_ListenError(t *testing.T) {
 	mux := NewServeMux()
-	mux.SetDefaultHandler(handler.NotFoundHandler())
+	mux.SetDefaultHandler(notFound())
 
 	c := &Config{}
 	err := c.Serve(context.Background(), logr.Discard(), "invalid-address", mux)
@@ -55,7 +54,7 @@ func TestServe_ListenError(t *testing.T) {
 
 func TestServe_ShutdownOnContextCancel(t *testing.T) {
 	mux := NewServeMux()
-	mux.SetDefaultHandler(handler.NotFoundHandler())
+	mux.SetDefaultHandler(notFound())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

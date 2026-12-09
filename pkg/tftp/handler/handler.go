@@ -21,13 +21,3 @@ type HandlerFunc func(filename string, rf io.ReaderFrom) error //nolint:revive /
 func (f HandlerFunc) ServeTFTP(filename string, rf io.ReaderFrom) error {
 	return f(filename, rf)
 }
-
-// notFound is the shared handler returned by NotFoundHandler.
-var notFound Handler = HandlerFunc(func(string, io.ReaderFrom) error {
-	return ErrNotFound
-})
-
-// NotFoundHandler returns a handler that always returns ErrNotFound.
-func NotFoundHandler() Handler {
-	return notFound
-}
