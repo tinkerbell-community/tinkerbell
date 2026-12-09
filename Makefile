@@ -16,7 +16,8 @@ HELM_REPO_NAME ?= ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts
 
 ########### Tools variables ###########
 # Tool versions
-GOLANGCI_LINT_VERSION  := v2.15.0
+# golangci-lint's version lives in .tool-versions, which CI reads too.
+GOLANGCI_LINT_VERSION  := v$(shell awk '$$1 == "golangci-lint" { print $$2 }' .tool-versions)
 HELM_UNITTEST_VERSION  := v1.2.1
 
 GORELEASER_VER := v2.12.2
