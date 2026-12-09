@@ -374,6 +374,11 @@ v1alpha2 form and reads back as v1alpha1 status. Upstream's Workflow spec is imm
 engine no longer rewrites such a Workflow onto the Template's Tasks; Workflows that CAPT or you
 create as `v1alpha2` Workflows with `taskRef`s run Tasks.
 
+The Tink controller's metrics count these Workflows: `tinkerbell_compat_workflows{finished="false"}`
+for those that have not finished and `{finished="true"}` for those that have. The Template CRD can
+be removed once none has not started (see the removal gate below); a later release drops
+compatibility mode itself, which needs both counts at zero.
+
 Boot options map field for field (`toggleAllowNetboot` is `boot.netbootPolicy: EnabledDuringTask`;
 boot mode `netboot`, `isoboot`, `customboot` is `boot.method`; `isoURL` is `boot.isoBoot.url`, and
 an ISOBoot without a URL uses the Hardware's `osie.isoURL`). The status maps state by state:
