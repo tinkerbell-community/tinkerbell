@@ -4,20 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/tinkerbell/tinkerbell/pkg/x509gen"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -132,15 +130,20 @@ func (c *Certs) reconcile(data map[string][]byte) (map[string][]byte, bool, erro
 		}
 		data = nil // a new CA invalidates the serving certificate
 	}
-	out := map[string][]byte{keyCACert: encodeCert(caCert), keyCAKey: encodeKey(caKey)}
-	if leaf, key, err := parseKeyPair(data[keyTLSCert], data[keyTLSKey]); err == nil && c.leafValid(leaf, caCert, now) {
-		out[keyTLSCert], out[keyTLSKey] = encodeCert(leaf), encodeKey(key)
-	} else {
-		leaf, key, err := c.newLeaf(caCert, caKey, now)
+	caPEM, caKeyPEM, err := encodePair(caCert, caKey)
+	if err != nil {
+		return nil, false, err
+	}
+	out := map[string][]byte{keyCACert: caPEM, keyCAKey: caKeyPEM}
+	leaf, key, err := parseKeyPair(data[keyTLSCert], data[keyTLSKey])
+	if err != nil || !c.leafValid(leaf, caCert, now) {
+		leaf, key, err = c.newLeaf(caCert, caKey, now)
 		if err != nil {
 			return nil, false, err
 		}
-		out[keyTLSCert], out[keyTLSKey] = encodeCert(leaf), encodeKey(key)
+	}
+	if out[keyTLSCert], out[keyTLSKey], err = encodePair(leaf, key); err != nil {
+		return nil, false, err
 	}
 	changed := false
 	for k, v := range out {
@@ -211,29 +214,23 @@ func (c *Certs) now() time.Time {
 }
 
 func newCA(now time.Time) (*x509.Certificate, *ecdsa.PrivateKey, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := x509gen.NewKey()
 	if err != nil {
 		return nil, nil, err
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          serial(),
+	cert, err := x509gen.Sign(&x509.Certificate{
 		Subject:               pkix.Name{CommonName: "tinkerbell-conversion-webhook-ca"},
 		NotBefore:             now.Add(-clockSkewSlack),
 		NotAfter:              now.Add(caValidity),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		return nil, nil, err
-	}
-	cert, err := x509.ParseCertificate(der)
+	}, nil, key.Public(), key)
 	return cert, key, err
 }
 
 func (c *Certs) newLeaf(ca *x509.Certificate, caKey *ecdsa.PrivateKey, now time.Time) (*x509.Certificate, *ecdsa.PrivateKey, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := x509gen.NewKey()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -241,42 +238,25 @@ func (c *Certs) newLeaf(ca *x509.Certificate, caKey *ecdsa.PrivateKey, now time.
 	if len(c.DNSNames) > 0 {
 		cn = c.DNSNames[0]
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber: serial(),
-		Subject:      pkix.Name{CommonName: cn},
-		DNSNames:     slices.Clone(c.DNSNames),
-		IPAddresses:  slices.Clone(c.IPs),
-		NotBefore:    now.Add(-clockSkewSlack),
-		NotAfter:     now.Add(leafValidity),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	cert, err := x509.ParseCertificate(der)
+	cert, err := x509gen.Sign(&x509.Certificate{
+		Subject:     pkix.Name{CommonName: cn},
+		DNSNames:    slices.Clone(c.DNSNames),
+		IPAddresses: slices.Clone(c.IPs),
+		NotBefore:   now.Add(-clockSkewSlack),
+		NotAfter:    now.Add(leafValidity),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, ca, key.Public(), caKey)
 	return cert, key, err
 }
 
-func serial() *big.Int {
-	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+// encodePair returns the PEM encodings of a certificate and its key.
+func encodePair(cert *x509.Certificate, key *ecdsa.PrivateKey) (certPEM, keyPEM []byte, err error) {
+	keyPEM, err = x509gen.KeyPEM(key)
 	if err != nil {
-		return big.NewInt(time.Now().UnixNano())
+		return nil, nil, err
 	}
-	return n
-}
-
-func encodeCert(c *x509.Certificate) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
-}
-
-func encodeKey(k *ecdsa.PrivateKey) []byte {
-	der, err := x509.MarshalECPrivateKey(k)
-	if err != nil {
-		return nil
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	return x509gen.CertPEM(cert.Raw), keyPEM, nil
 }
 
 func parseKeyPair(certPEM, keyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey, error) {
