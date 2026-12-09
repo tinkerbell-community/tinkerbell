@@ -10,7 +10,6 @@ import (
 	bmclibbmc "github.com/bmc-toolbox/bmclib/v2/bmc"
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
-	bmcv1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -328,21 +327,21 @@ func operationDone(ctx context.Context, logger logr.Logger, op bmc.Operation, bm
 	if op.Power == nil {
 		return true, nil
 	}
-	var want bmcv1.PowerState
+	var want powerState
 	switch *op.Power {
 	case bmc.PowerOperationOn:
-		want = bmcv1.On
+		want = powerOn
 	case bmc.PowerOperationOff, bmc.PowerOperationGracefulShutdown:
-		want = bmcv1.Off
+		want = powerOff
 	default:
 		return true, nil
 	}
 
-	rawState, err := bmcClient.GetPowerState(ctx)
+	state, rawState, err := readPowerState(ctx, bmcClient)
 	if err != nil {
-		return false, fmt.Errorf("failed to get power state: %w", err)
+		return false, fmt.Errorf("failed to %w", err)
 	}
 	logger.Info("power state check", "currentPowerState", rawState)
 
-	return toPowerState(rawState) == want, nil
+	return state == want, nil
 }

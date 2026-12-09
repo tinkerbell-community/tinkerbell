@@ -18,7 +18,7 @@ var (
 	HardwareMachineIndexFunc = hardwareMachineIndexFunc
 	OutOfBandAttributes      = outOfBandAttributes
 	HardwareBMCChanged       = hardwareBMCChanged
-	ToPowerState             = toPowerState
+	ToPowerState             = func(s string) bmc.PowerState { return toPowerState(s).machineStatus() }
 	DisableConfigMapCache    = disableConfigMapCache
 	HardwareForSecret        = hardwareForSecret
 	MachineForSecret         = machineForSecret

@@ -6,10 +6,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/bmc-toolbox/bmclib/v2/providers/rpc"
-	bmcv1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -167,27 +165,4 @@ func resolveCertificatePEM(ctx context.Context, c client.Client, namespace strin
 	}
 
 	return value, nil
-}
-
-// toPowerState takes a raw BMC power state response and converts it to a v1alpha1.PowerState.
-func toPowerState(state string) bmcv1.PowerState {
-	// The IPMI providers report "Chassis Power is on"/"Chassis Power is off", and
-	// the ipmitool provider returns ipmitool's combined stdout and stderr, so the
-	// state line can follow warning lines. Redfish and the others report the bare
-	// state. Check each line on its own.
-	//
-	// Only terminal states map to On/Off. Transition states such as Redfish's
-	// "PoweringOff" and "PoweringOn" must stay Unknown so callers keep waiting.
-	for line := range strings.Lines(state) {
-		line = strings.TrimSpace(strings.ToLower(line))
-		line = strings.TrimPrefix(line, "chassis power is ")
-		switch line {
-		case "on":
-			return bmcv1.On
-		case "off":
-			return bmcv1.Off
-		}
-	}
-
-	return bmcv1.Unknown
 }

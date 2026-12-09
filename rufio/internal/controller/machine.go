@@ -140,17 +140,7 @@ func (r *MachineReconciler) doReconcile(ctx context.Context, bm *bmc.Machine, bm
 		return ctrl.Result{RequeueAfter: r.powerCheckInterval}, nil
 	}
 
-	// Close BMC connection after reconciliation
-	defer func() {
-		if err := bmcClient.Close(ctx); err != nil {
-			md := bmcClient.GetMetadata()
-			logger.Error(err, "BMC close connection failed", "host", bm.Spec.Connection.Host, "providersAttempted", md.ProvidersAttempted)
-
-			return
-		}
-		md := bmcClient.GetMetadata()
-		logger.Info("BMC connection closed", "host", bm.Spec.Connection.Host, "successfulCloseConns", md.SuccessfulCloseConns, "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider)
-	}()
+	defer closeBMC(ctx, logger.WithValues("host", bm.Spec.Connection.Host), bmcClient)
 
 	contactable := bmc.ConditionTrue
 	conditionMsg := bmc.WithMachineConditionMessage("")
@@ -183,16 +173,13 @@ func (r *MachineReconciler) doReconcile(ctx context.Context, bm *bmc.Machine, bm
 
 // updatePowerState gets the current power state of the machine.
 func (r *MachineReconciler) updatePowerState(ctx context.Context, bm *bmc.Machine, bmcClient *bmclib.Client) error {
-	rawState, err := bmcClient.GetPowerState(ctx)
+	state, _, err := readPowerState(ctx, bmcClient)
+	bm.Status.Power = state.machineStatus()
 	if err != nil {
-		bm.Status.Power = bmc.Unknown
-		r.recorder.Eventf(bm, nil, corev1.EventTypeWarning, "GetPowerStateFailed", "GetPowerState", "get power state: %v", err)
-		return fmt.Errorf("get power state: %w", err)
+		r.recorder.Eventf(bm, nil, corev1.EventTypeWarning, "GetPowerStateFailed", "GetPowerState", "%v", err)
 	}
 
-	bm.Status.Power = toPowerState(rawState)
-
-	return nil
+	return err
 }
 
 // reconcileInventoryIfDue collects BMC inventory when it's due (see

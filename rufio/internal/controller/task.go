@@ -264,17 +264,7 @@ func (r *TaskReconciler) doReconcile(ctx context.Context, task *bmc.Task, taskPa
 
 		return ctrl.Result{}, err
 	}
-	defer func() {
-		// Close BMC connection after reconciliation
-		if err := bmcClient.Close(ctx); err != nil {
-			md := bmcClient.GetMetadata()
-			logger.Error(err, "BMC close connection failed", "providersAttempted", md.ProvidersAttempted)
-
-			return
-		}
-		md := bmcClient.GetMetadata()
-		logger.Info("BMC connection closed", "successfulCloseConns", md.SuccessfulCloseConns, "providersAttempted", md.ProvidersAttempted, "successfulProvider", md.SuccessfulProvider)
-	}()
+	defer closeBMC(ctx, logger, bmcClient)
 
 	// Task has StartTime, we check the status.
 	// Requeue if actions did not complete.

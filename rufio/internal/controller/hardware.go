@@ -143,16 +143,16 @@ func (r *HardwareReconciler) poll(ctx context.Context, logger logr.Logger, hw *v
 	}
 	defer closeBMC(ctx, logger, bmcClient)
 
-	rawState, err := bmcClient.GetPowerState(ctx)
+	state, _, err := readPowerState(ctx, bmcClient)
 	if err != nil {
 		logger.Error(err, "failed to get Hardware power state")
-		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "GetPowerStateFailed", "GetPowerState", "get power state: %v", err)
-		conditions = r.setCondition(conditions, hw, v1alpha2.HardwareConditionContactable, metav1.ConditionFalse, v1alpha2.HardwareReasonUnreachable, fmt.Sprintf("get power state: %v", err))
+		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "GetPowerStateFailed", "GetPowerState", "%v", err)
+		conditions = r.setCondition(conditions, hw, v1alpha2.HardwareConditionContactable, metav1.ConditionFalse, v1alpha2.HardwareReasonUnreachable, err.Error())
 		conditions = r.setCondition(conditions, hw, v1alpha2.HardwareConditionPoweredOn, metav1.ConditionUnknown, v1alpha2.HardwareReasonUnknown, "")
 		conditions = r.unobservableHealth(conditions, hw, err.Error())
 	} else {
 		conditions = r.setCondition(conditions, hw, v1alpha2.HardwareConditionContactable, metav1.ConditionTrue, v1alpha2.HardwareReasonReachable, "")
-		conditions = r.powerCondition(conditions, hw, toPowerState(rawState))
+		conditions = r.powerCondition(conditions, hw, state)
 	}
 
 	// Collect and store BMC inventory, if due, over the same BMC connection.
@@ -241,7 +241,7 @@ func (r *HardwareReconciler) machineConditions(ctx context.Context, hw *v1alpha2
 		}
 	}
 	if m.Status.Power != "" {
-		conditions = r.powerCondition(conditions, hw, m.Status.Power)
+		conditions = r.powerCondition(conditions, hw, powerStateOfMachine(m.Status.Power))
 	}
 
 	return conditions, nil
@@ -267,11 +267,11 @@ func (r *HardwareReconciler) setCondition(conditions []metav1.Condition, hw *v1a
 }
 
 // powerCondition sets PoweredOn from the power state the BMC reports.
-func (r *HardwareReconciler) powerCondition(conditions []metav1.Condition, hw *v1alpha2.Hardware, p bmcv1.PowerState) []metav1.Condition {
+func (r *HardwareReconciler) powerCondition(conditions []metav1.Condition, hw *v1alpha2.Hardware, p powerState) []metav1.Condition {
 	switch p {
-	case bmcv1.On:
+	case powerOn:
 		return r.setCondition(conditions, hw, v1alpha2.HardwareConditionPoweredOn, metav1.ConditionTrue, v1alpha2.HardwareReasonOn, "")
-	case bmcv1.Off:
+	case powerOff:
 		return r.setCondition(conditions, hw, v1alpha2.HardwareConditionPoweredOn, metav1.ConditionFalse, v1alpha2.HardwareReasonOff, "")
 	default:
 		return r.setCondition(conditions, hw, v1alpha2.HardwareConditionPoweredOn, metav1.ConditionUnknown, v1alpha2.HardwareReasonUnknown, "")
