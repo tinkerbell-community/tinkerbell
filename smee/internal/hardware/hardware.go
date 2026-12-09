@@ -25,7 +25,6 @@ type BackendReader interface {
 // Info holds the unified hardware data used by iPXE script and TFTP serving paths.
 type Info struct {
 	AllowNetboot  bool // If true, the client will be provided netboot options in the DHCP offer/ack.
-	Console       string
 	MACAddress    net.HardwareAddr
 	Arch          string
 	VLANID        string
@@ -155,7 +154,6 @@ func info(hw dhcp.Hardware) (Info, error) {
 
 	return Info{
 		AllowNetboot:  n.AllowNetboot,
-		Console:       "",
 		MACAddress:    d.MACAddress,
 		Arch:          d.Arch,
 		VLANID:        hw.VLANID(),

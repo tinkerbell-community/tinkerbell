@@ -200,7 +200,7 @@ func (h *Handler) serveStaticIPXEScript(w http.ResponseWriter, settings familySe
 	// Serve static iPXE script.
 	auto := Hook{
 		AddressFamily:     settings.addressFamily,
-		Console:           consoleForMAC(mac),
+		Console:           hardware.BoardConsole(mac),
 		DownloadURL:       settings.downloadURL,
 		ExtraKernelParams: settings.extraKernelParams,
 		SyslogHost:        h.PublicSyslogFQDN,
@@ -222,22 +222,6 @@ func (h *Handler) serveStaticIPXEScript(w http.ResponseWriter, settings familySe
 		h.Logger.Error(err, "unable to send the static ipxe script")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
-	}
-}
-
-// consoleForMAC returns the console kernel parameters appropriate for the board identified by mac.
-// The last console entry wins as Linux's primary /dev/console.
-//   - Raspberry Pi 5 boards use the dedicated debug UART (ttyAMA10).
-//   - Other Raspberry Pi boards use the GPIO-header UART (ttyAMA0).
-//   - Everything else, including an unknown or nil mac, falls back to the standard serial consoles.
-func consoleForMAC(mac net.HardwareAddr) string {
-	switch {
-	case dhcp.IsRaspberryPI5(mac):
-		return "console=tty1 console=ttyAMA10,115200"
-	case dhcp.IsRaspberryPI(mac):
-		return "console=tty1 console=ttyAMA0,115200"
-	default:
-		return "console=tty0 console=ttyS0,115200 console=ttyS1,115200"
 	}
 }
 
@@ -341,7 +325,7 @@ func (h *Handler) buildHook(span trace.Span, hw hardware.Info, settings familySe
 	auto := Hook{
 		AddressFamily:         settings.addressFamily,
 		Arch:                  arch,
-		Console:               "",
+		Console:               hw.Console(""),
 		DownloadURL:           settings.downloadURL,
 		ExtraKernelParams:     extraKernelParams,
 		Facility:              hw.Facility,

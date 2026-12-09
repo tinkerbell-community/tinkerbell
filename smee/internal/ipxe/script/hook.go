@@ -1,5 +1,7 @@
 package script
 
+import "github.com/tinkerbell/tinkerbell/smee/internal/hardware"
+
 // HookScript is the default iPXE script for loading Hook.
 var HookScript = `#!ipxe
 ` + syslogScript + `
@@ -22,7 +24,7 @@ set idx:int32 0
 :retry_kernel
 kernel ${download-url}/${kernel} {{- if ne .VLANID "" }} vlan_id={{ .VLANID }} {{- end }} \
 facility={{ .Facility }} syslog_host={{ .SelectedSyslogHost }} grpc_authority={{ .TinkGRPCAuthority }} tinkerbell_tls={{ .TinkerbellTLS }} tinkerbell_insecure_tls={{ .TinkerbellInsecureTLS }} worker_id={{ .WorkerID }} hw_addr={{ .HWAddr }} \
-modules=loop,squashfs,sd-mod,usb-storage intel_iommu=on iommu=pt initrd=${initrd} console=tty0 console=ttyS1,115200 {{- range .ExtraKernelParams}} {{.}} {{- end}} && goto download_initrd || iseq ${idx} ${retries} && goto kernel-error || inc idx && echo retry in ${retry_delay} seconds ; sleep ${retry_delay} ; goto retry_kernel
+modules=loop,squashfs,sd-mod,usb-storage intel_iommu=on iommu=pt initrd=${initrd} {{ .HookConsole }} {{- range .ExtraKernelParams}} {{.}} {{- end}} && goto download_initrd || iseq ${idx} ${retries} && goto kernel-error || inc idx && echo retry in ${retry_delay} seconds ; sleep ${retry_delay} ; goto retry_kernel
 
 :download_initrd
 set idx:int32 0
@@ -69,7 +71,7 @@ exit
 type Hook struct {
 	AddressFamily         addressFamily // selected from the requested boot script
 	Arch                  string        // example x86_64
-	Console               string        // example ttyS1,115200
+	Console               string        // console= kernel arguments of the Hardware, or of the board in the static script; empty means the default of the script
 	DownloadURL           string        // example https://location:8080/to/kernel/and/initrd
 	InitrdDownloadURL     string        // where the initrd is, when not in DownloadURL
 	ExtraKernelParams     []string      // example tink_worker_image=quay.io/tinkerbell/tink-worker:v0.8.0
@@ -98,3 +100,20 @@ type Hook struct {
 	// Empty omits the whole stanza.
 	BootstrapURL string
 }
+
+// console returns the Hardware's own console arguments, or def.
+func (h Hook) console(def string) string {
+	if h.Console != "" {
+		return h.Console
+	}
+	return def
+}
+
+// HookConsole is the console arguments of the Hook script.
+func (h Hook) HookConsole() string { return h.console(hardware.ConsoleHook) }
+
+// PXELinuxConsole is the console arguments of the generated pxelinux.cfg.
+func (h Hook) PXELinuxConsole() string { return h.console(hardware.ConsolePXELinux) }
+
+// RPiConsole is the console arguments of the generated Raspberry Pi cmdline.txt.
+func (h Hook) RPiConsole() string { return h.console(hardware.ConsoleRPi) }

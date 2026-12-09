@@ -51,7 +51,7 @@ arm_boost=1
 
 // rpiCmdlineTemplate is the Raspberry Pi cmdline.txt template
 // Includes Tinkerbell-specific kernel parameters for agent communication
-var rpiCmdlineTemplate = `console=serial0,115200 console=tty1 loglevel=7 net.ifnames=0{{- if ne .VLANID "" }} vlan_id={{ .VLANID }}{{- end }} facility={{ .Facility }} syslog_host={{ .SyslogHost }} grpc_authority={{ .TinkGRPCAuthority }} tinkerbell_tls={{ .TinkerbellTLS }} tinkerbell_insecure_tls={{ .TinkerbellInsecureTLS }} worker_id={{ .WorkerID }} hw_addr={{ .HWAddr }} modules=loop,squashfs,sd-mod,usb-storage{{- range .ExtraKernelParams }} {{ . }}{{- end }}`
+var rpiCmdlineTemplate = `{{ .RPiConsole }} loglevel=7 net.ifnames=0{{- if ne .VLANID "" }} vlan_id={{ .VLANID }}{{- end }} facility={{ .Facility }} syslog_host={{ .SyslogHost }} grpc_authority={{ .TinkGRPCAuthority }} tinkerbell_tls={{ .TinkerbellTLS }} tinkerbell_insecure_tls={{ .TinkerbellInsecureTLS }} worker_id={{ .WorkerID }} hw_addr={{ .HWAddr }} modules=loop,squashfs,sd-mod,usb-storage{{- range .ExtraKernelParams }} {{ . }}{{- end }}`
 
 // pxeTemplate is the PXE extlinux.conf script template used to boot a machine via TFTP.
 // IMPORTANT: U-Boot's PXE implementation requires RELATIVE paths for kernel/initrd.
@@ -62,7 +62,7 @@ default deploy
 
 label deploy
 		kernel {{ if .Kernel }}{{ .Kernel }}{{ else }}vmlinuz-{{ .Arch }}{{ end }}
-		append console=tty1 console=ttyAMA0,115200 loglevel=7 cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory \
+		append {{ .PXELinuxConsole }} loglevel=7 cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory \
 		net.ifnames=0 {{- if ne .VLANID "" }} vlan_id={{ .VLANID }} {{- end }} facility={{ .Facility }} syslog_host={{ .SyslogHost }} grpc_authority={{ .TinkGRPCAuthority }} \
 		tinkerbell_tls={{ .TinkerbellTLS }} tinkerbell_insecure_tls={{ .TinkerbellInsecureTLS }} worker_id={{ .WorkerID }} hw_addr={{ .HWAddr }} \
 		modules=loop,squashfs,sd-mod,usb-storage intel_iommu=on iommu=pt initrd=initramfs-{{ .Arch }} {{- range .ExtraKernelParams}} {{.}} {{- end}}

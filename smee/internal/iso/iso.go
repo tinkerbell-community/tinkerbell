@@ -23,13 +23,13 @@ import (
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"github.com/tinkerbell/tinkerbell/smee/internal/bootstrap"
 	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp"
+	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
 	"github.com/tinkerbell/tinkerbell/smee/internal/iso/internal"
 )
 
 const (
-	defaultConsoles = "console=ttyAMA0 console=ttyS0 console=tty0 console=tty1 console=ttyS1"
-	schemeHTTP      = "http"
-	schemeHTTPS     = "https"
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
 )
 
 // BackendReader is the interface for getting data from a backend.
@@ -416,15 +416,16 @@ func archiveFor(spec *v1alpha2.Hardware) func() ([]byte, error) {
 // facilityConsoles returns the facility and console kernel arguments. The
 // hardware object doesn't contain a dedicated field for consoles right now and
 // historically the facility is used as a way to define consoles on a per
-// Hardware basis.
+// Hardware basis (hardware.FacilityConsole): a facility that sets one is passed
+// as is, without the default consoles.
 func facilityConsoles(fac string) string {
 	switch {
-	case fac != "" && strings.Contains(fac, "console="):
+	case hardware.FacilityConsole(fac) != "":
 		return fmt.Sprintf("facility=%s", fac)
 	case fac != "":
-		return fmt.Sprintf("facility=%s %s", fac, defaultConsoles)
+		return fmt.Sprintf("facility=%s %s", fac, hardware.ConsoleISO)
 	default:
-		return defaultConsoles
+		return hardware.ConsoleISO
 	}
 }
 

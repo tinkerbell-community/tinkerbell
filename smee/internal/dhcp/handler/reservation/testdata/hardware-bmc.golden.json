@@ -72,7 +72,6 @@
   },
   "hardwareInfo": {
     "AllowNetboot": true,
-    "Console": "",
     "MACAddress": "ABEiM0RV",
     "Arch": "amd64",
     "VLANID": "100",
