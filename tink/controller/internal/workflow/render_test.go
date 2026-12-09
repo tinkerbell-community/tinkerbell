@@ -337,3 +337,13 @@ func TestEFIBoot(t *testing.T) {
 		})
 	}
 }
+
+func TestTemplateData(t *testing.T) {
+	if got := (&Reconciler{}).templateData(); len(got) != 0 {
+		t.Errorf("without a metadata URL, templateData = %v, want empty", got)
+	}
+	got := (&Reconciler{metadataURL: "http://tootles:50061"}).templateData()
+	if got["metadata_url"] != "http://tootles:50061" || len(got) != 1 {
+		t.Errorf("templateData = %v, want only metadata_url", got)
+	}
+}

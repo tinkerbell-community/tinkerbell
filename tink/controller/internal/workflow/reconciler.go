@@ -43,7 +43,6 @@ const (
 	//
 	// Deprecated: use templateDataHardware instead. This key will be removed in a future release.
 	templateDataHardwareLegacy = "Hardware"
-	templateDataMetadataURL    = "metadata_url"
 	// templateDataWorkflow and templateDataTask are the keys under which a Task's
 	// templates see the Workflow running it and the Task itself.
 	templateDataWorkflow = "workflow"

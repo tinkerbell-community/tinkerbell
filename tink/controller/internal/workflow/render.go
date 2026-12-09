@@ -89,10 +89,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 	}
 	hardware = *rendered
 
-	data := make(map[string]interface{})
-	if r.metadataURL != "" {
-		data[templateDataMetadataURL] = r.metadataURL
-	}
+	data := r.templateData()
 	// A v1alpha1 Workflow's hardwareMap is its vars.
 	for key, val := range wf.Spec.Vars {
 		data[key] = val
@@ -390,12 +387,11 @@ func (rc *renderContext) renderTask(ctx context.Context, i int) (renderedTask, e
 	}
 	if render.HasTemplates(taskDoc, render.WithSkip(skipTaskPath)) {
 		refs, refErr := rc.r.references.ResolveReferencesFor(ctx, taskKey, task.Spec.References)
-		data := map[string]any{templateDataReferences: refs, templateDataWorkflow: wfDoc}
+		data := rc.r.templateData()
+		data[templateDataReferences] = refs
+		data[templateDataWorkflow] = wfDoc
 		if hwData != nil {
 			data[templateDataHardware] = hwData
-		}
-		if rc.r.metadataURL != "" {
-			data[templateDataMetadataURL] = rc.r.metadataURL
 		}
 		if _, err := render.Value(taskDoc, data,
 			render.WithSelfKey(templateDataTask),
@@ -516,4 +512,14 @@ func skipOutsideSpec(path string) bool {
 		return true
 	}
 	return rest == ".references" || strings.HasPrefix(rest, ".references.") || strings.HasPrefix(rest, ".references[")
+}
+
+// templateData returns the data every template renders with, whatever it renders: .metadata_url when
+// the controller has one.
+func (r *Reconciler) templateData() map[string]any {
+	data := map[string]any{}
+	if r.metadataURL != "" {
+		data[conversion.TemplateDataMetadataURL] = r.metadataURL
+	}
+	return data
 }

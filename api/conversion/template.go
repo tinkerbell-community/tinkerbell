@@ -43,6 +43,10 @@ func notConvertible(format string, args ...any) error {
 	return NotConvertibleError{Reason: fmt.Sprintf(format, args...)}
 }
 
+// TemplateDataMetadataURL is the key of the Tink metadata URL in the data a Template or a Task renders
+// with: {{ .metadata_url }}. Rewriting a v1alpha1 Template keeps it.
+const TemplateDataMetadataURL = "metadata_url"
+
 const (
 	identHardwareV1 = "Hardware"
 	identHardware   = "hardware"
@@ -344,7 +348,7 @@ func rewriteField(ident []string) (parse.Node, error) {
 	}
 	path := "." + strings.Join(ident, ".")
 	switch ident[0] {
-	case "metadata_url":
+	case TemplateDataMetadataURL:
 		return field(ident...), nil
 	case "references":
 		return nil, notConvertible("it uses %s: in v1alpha2 a Task cannot read its Hardware's references", path)
