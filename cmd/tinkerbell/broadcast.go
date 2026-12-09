@@ -635,26 +635,14 @@ func teardownConduit(log logr.Logger, ifaceName string) {
 // namespace that has a default IPv4 gateway. It is the fallback the DHCP server
 // binds to when the conduit is disabled and no interface was named, so that the
 // kernel has a routable source address for broadcast replies.
-//
-// It matches routes the same way autoDetectPublicIpv4WithDefaultGateway does: a
-// route counts when Dst is nil (the kernel omitted it) or when Dst is the zero
-// network and Gw is non-nil, which distinguishes a default route from a
-// connected one.
 func defaultRouteInterface() (string, error) {
-	routes, err := netlink.RouteList(nil, unix.AF_INET)
+	links, err := defaultRouteLinks(unix.AF_INET)
 	if err != nil {
-		return "", fmt.Errorf("list routes: %w", err)
+		return "", err
 	}
-	for _, r := range routes {
-		if r.Dst == nil || (r.Dst.IP.Equal(net.IPv4zero) && r.Gw != nil) {
-			iface, err := net.InterfaceByIndex(r.LinkIndex)
-			if err != nil {
-				return "", fmt.Errorf("interface by index %d: %w", r.LinkIndex, err)
-			}
-
-			return iface.Name, nil
-		}
+	if len(links) == 0 {
+		return "", errors.New("no default IPv4 route found")
 	}
 
-	return "", errors.New("no default IPv4 route found")
+	return links[0].Name, nil
 }
