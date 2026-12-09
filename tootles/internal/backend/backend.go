@@ -60,7 +60,7 @@ func (b *Backend) GetHackInstance(ctx context.Context, ip string) (data.HackInst
 		span.SetStatus(codes.Error, err.Error())
 		return data.HackInstance{}, err
 	}
-	old, err := toV1Alpha1(hw)
+	old, err := conversion.V1Alpha1View(hw)
 	if err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return data.HackInstance{}, err
@@ -161,22 +161,6 @@ func (b *Backend) GetNoCloudInstanceByLookupID(ctx context.Context, lookupID str
 	return i, nil
 }
 
-// toV1Alpha1 returns the v1alpha1 view of hw.
-func toV1Alpha1(hw *v1alpha2.Hardware) (*v1alpha1.Hardware, error) {
-	old := &v1alpha1.Hardware{}
-	if err := conversion.HardwareToV1Alpha1(hw, old); err != nil {
-		return nil, fmt.Errorf("convert hardware %s/%s to v1alpha1: %w", hw.Namespace, hw.Name, err)
-	}
-	return old, nil
-}
-
-// createdThroughV1Alpha1 reports whether hw was created through v1alpha1, so that its v1alpha1
-// view holds all of its v1alpha1 data.
-func createdThroughV1Alpha1(hw *v1alpha2.Hardware) bool {
-	_, ok := hw.Annotations[conversion.AnnotationV1Alpha1]
-	return ok
-}
-
 // toHackInstance converts a Tinkerbell Hardware resource to a HackInstance by marshalling and
 // unmarshalling. This works because the Hardware resource has historical roots that align with
 // the HackInstance struct that is derived from the rootio action.
@@ -200,12 +184,12 @@ func toHackInstance(hw v1alpha1.Hardware) (data.HackInstance, error) {
 // ec2Instance returns the EC2 data of hw, built from its v1alpha1 view. ip is the address the
 // request came from, empty when hw was looked up by instance ID.
 func ec2Instance(hw *v1alpha2.Hardware, ip string) (data.Ec2Instance, error) {
-	old, err := toV1Alpha1(hw)
+	old, err := conversion.V1Alpha1View(hw)
 	if err != nil {
 		return data.Ec2Instance{}, err
 	}
 	i := toEC2Instance(*old)
-	if !createdThroughV1Alpha1(hw) {
+	if !conversion.CreatedThroughV1Alpha1(hw) {
 		addInterfaceMetadata(&i, hw, ip)
 	}
 	return i, nil

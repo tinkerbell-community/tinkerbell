@@ -1,7 +1,6 @@
 package dhcp
 
 import (
-	"fmt"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -51,12 +50,12 @@ type v1alpha1Compat struct {
 // MAC address mac, when hw was created through v1alpha1. Hardware created
 // through v1alpha2 has none.
 func v1alpha1CompatFor(hw *v1alpha2.Hardware, mac v1alpha2.MAC) (v1alpha1Compat, error) {
-	if _, ok := hw.Annotations[conversion.AnnotationV1Alpha1]; !ok {
+	if !conversion.CreatedThroughV1Alpha1(hw) {
 		return v1alpha1Compat{}, nil
 	}
-	old := &v1alpha1.Hardware{}
-	if err := conversion.HardwareToV1Alpha1(hw, old); err != nil {
-		return v1alpha1Compat{}, fmt.Errorf("reading the v1alpha1 form of hardware %s/%s: %w", hw.Namespace, hw.Name, err)
+	old, err := conversion.V1Alpha1View(hw)
+	if err != nil {
+		return v1alpha1Compat{}, err
 	}
 
 	c := v1alpha1Compat{}

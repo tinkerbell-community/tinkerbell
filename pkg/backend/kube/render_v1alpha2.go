@@ -41,8 +41,7 @@ var protectedHardwarePathsV1Alpha2 = []string{
 // against the v1alpha1 shape (.hardware.spec.interfaces, .hardware.spec.userData,
 // ...), so it is rendered as v1alpha1.
 func rendersAsV1Alpha1(hw *v1alpha2.Hardware) bool {
-	_, ok := hw.Annotations[conversion.AnnotationV1Alpha1]
-	return ok
+	return conversion.CreatedThroughV1Alpha1(hw)
 }
 
 // renderHardwareV1Alpha2 returns hw with the templates in its spec rendered
@@ -77,9 +76,9 @@ func renderHardwareV1Alpha2(hw *v1alpha2.Hardware, references map[string]any) (*
 // v1alpha2 has are not rendered: v1alpha1 templates cannot have been written for
 // them.
 func renderHardwareAsV1Alpha1(hw *v1alpha2.Hardware, references map[string]any) (*v1alpha2.Hardware, *v1alpha1.Hardware, error) {
-	old := &v1alpha1.Hardware{}
-	if err := conversion.HardwareToV1Alpha1(hw, old); err != nil {
-		return nil, nil, fmt.Errorf("convert hardware %s/%s to v1alpha1: %w", hw.Namespace, hw.Name, err)
+	old, err := conversion.V1Alpha1View(hw)
+	if err != nil {
+		return nil, nil, err
 	}
 	rendered, err := renderHardware(old, references)
 	if err != nil {
@@ -100,8 +99,8 @@ func renderHardwareAsV1Alpha1(hw *v1alpha2.Hardware, references map[string]any) 
 // rendering, so that rendering reports it.
 func needsRenderingV1Alpha2(hw *v1alpha2.Hardware) bool {
 	if rendersAsV1Alpha1(hw) {
-		old := &v1alpha1.Hardware{}
-		if err := conversion.HardwareToV1Alpha1(hw, old); err != nil {
+		old, err := conversion.V1Alpha1View(hw)
+		if err != nil {
 			return true
 		}
 		return needsRendering(old)
@@ -115,13 +114,4 @@ func needsRenderingV1Alpha2(hw *v1alpha2.Hardware) bool {
 		return true
 	}
 	return render.HasTemplates(doc, render.WithSkip(skip))
-}
-
-// hardwareToV1Alpha1 converts a rendered v1alpha2 Hardware for v1alpha1 readers.
-func hardwareToV1Alpha1(hw *v1alpha2.Hardware) (*v1alpha1.Hardware, error) {
-	out := &v1alpha1.Hardware{}
-	if err := conversion.HardwareToV1Alpha1(hw, out); err != nil {
-		return nil, fmt.Errorf("convert rendered hardware %s/%s to v1alpha1: %w", hw.Namespace, hw.Name, err)
-	}
-	return out, nil
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/tinkerbell/tinkerbell/api/conversion"
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/template/render"
@@ -140,7 +141,7 @@ func newRenderEntry(hw, good *v1alpha2.Hardware, asV1Alpha1 *v1alpha1.Hardware) 
 	if asV1Alpha1 != nil {
 		e.asV1Alpha1 = func() (*v1alpha1.Hardware, error) { return asV1Alpha1, nil }
 	} else {
-		e.asV1Alpha1 = sync.OnceValues(func() (*v1alpha1.Hardware, error) { return hardwareToV1Alpha1(good) })
+		e.asV1Alpha1 = sync.OnceValues(func() (*v1alpha1.Hardware, error) { return conversion.V1Alpha1View(good) })
 	}
 	return e
 }
@@ -150,7 +151,7 @@ func (e *renderEntry) goodV1Alpha1() (*v1alpha1.Hardware, error) {
 	if e.asV1Alpha1 != nil {
 		return e.asV1Alpha1()
 	}
-	return hardwareToV1Alpha1(e.good)
+	return conversion.V1Alpha1View(e.good)
 }
 
 type renderDecision struct {
