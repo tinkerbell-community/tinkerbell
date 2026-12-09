@@ -63,7 +63,14 @@ func (c *Handler) Handle() (http.Handler, error) {
 }
 
 // TFTPHandler returns a TFTP handler that serves OSIE files from the filesystem.
+// A missing or unreadable image directory is logged as an error here: each
+// request then only logs a quiet "not found".
 func (c *Handler) TFTPHandler(log logr.Logger) handler.Handler {
+	if root, err := os.OpenRoot(c.ImagePath); err != nil {
+		log.Error(err, "the OSIE image directory cannot be opened; OSIE files will not be served over TFTP", "path", c.ImagePath)
+	} else {
+		_ = root.Close()
+	}
 	return &tftpHandler{
 		log:   log,
 		route: binary.DiskAssetRoute{Log: log, Dir: c.ImagePath},

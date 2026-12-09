@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/go-logr/logr/testr"
 	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
 )
@@ -133,5 +135,22 @@ func TestTFTPHandlerNotFoundAndSerialPrefix(t *testing.T) {
 	}
 	if err := h.ServeTFTP("missing", &got); !errors.Is(err, handler.ErrNotFound) {
 		t.Errorf("ServeTFTP(missing) = %v, want handler.ErrNotFound", err)
+	}
+}
+
+// A missing or unreadable image directory is an operator error: it is logged as one when the TFTP
+// handler is built, since each request then only logs a quiet "not found".
+func TestTFTPHandlerReportsAnUnreadableImageDirectory(t *testing.T) {
+	var errs []string
+	log := funcr.New(func(_, args string) { errs = append(errs, args) }, funcr.Options{})
+	NewConfig(WithImagePath(filepath.Join(t.TempDir(), "missing"))).TFTPHandler(log)
+	if len(errs) != 1 || !strings.Contains(errs[0], "OSIE image directory") {
+		t.Errorf("logged %q, want one error about the OSIE image directory", errs)
+	}
+
+	errs = nil
+	NewConfig(WithImagePath(t.TempDir())).TFTPHandler(log)
+	if len(errs) != 0 {
+		t.Errorf("logged %q for a readable image directory, want nothing", errs)
 	}
 }
