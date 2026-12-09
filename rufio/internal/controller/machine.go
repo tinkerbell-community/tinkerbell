@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
@@ -40,15 +39,7 @@ import (
 
 // MachineReconciler reconciles a Machine object.
 type MachineReconciler struct {
-	client                     client.Client
-	recorder                   events.EventRecorder
-	bmcClient                  ClientFunc
-	powerCheckInterval         time.Duration
-	inventoryRefreshInterval   time.Duration
-	inventoryCollectionEnabled bool
-	// retryTimer, if set, replaces the timer that clearRefreshInventoryAnnotation's retries wait
-	// on, so tests don't sleep.
-	retryTimer retry.Timer
+	bmcPoller
 }
 
 const (
@@ -61,14 +52,7 @@ const (
 // is a fleet-wide kill switch for BMC inventory collection; individual Hardware
 // objects can additionally opt out via disableOutOfBandInventoryAnnotation.
 func NewMachineReconciler(c client.Client, recorder events.EventRecorder, bmcClient ClientFunc, powerCheckInterval, inventoryRefreshInterval time.Duration, inventoryCollectionEnabled bool) *MachineReconciler {
-	return &MachineReconciler{
-		client:                     c,
-		recorder:                   recorder,
-		bmcClient:                  bmcClient,
-		powerCheckInterval:         ternary(powerCheckInterval > 0, powerCheckInterval, machineRequeueInterval),
-		inventoryRefreshInterval:   ternary(inventoryRefreshInterval > 0, inventoryRefreshInterval, defaultInventoryRefreshInterval),
-		inventoryCollectionEnabled: inventoryCollectionEnabled,
-	}
+	return &MachineReconciler{bmcPoller: newBMCPoller(c, recorder, bmcClient, powerCheckInterval, inventoryRefreshInterval, inventoryCollectionEnabled)}
 }
 
 func ternary[T any](condition bool, valueIfTrue, valueIfFalse T) T {
@@ -173,11 +157,8 @@ func (r *MachineReconciler) doReconcile(ctx context.Context, bm *bmc.Machine, bm
 
 // updatePowerState gets the current power state of the machine.
 func (r *MachineReconciler) updatePowerState(ctx context.Context, bm *bmc.Machine, bmcClient *bmclib.Client) error {
-	state, _, err := readPowerState(ctx, bmcClient)
+	state, err := r.power(ctx, bmcClient, bm)
 	bm.Status.Power = state.machineStatus()
-	if err != nil {
-		r.recorder.Eventf(bm, nil, corev1.EventTypeWarning, "GetPowerStateFailed", "GetPowerState", "%v", err)
-	}
 
 	return err
 }
@@ -201,15 +182,10 @@ func (r *MachineReconciler) reconcileInventoryIfDue(ctx context.Context, logger 
 		r.recorder.Eventf(bm, nil, corev1.EventTypeWarning, "HardwareLookupFailed", "FindLinkedHardware", "find linked Hardware: %v", err)
 		return
 	}
-	if hw == nil || hasOwnBMCConnection(hw) || hw.Annotations[disableOutOfBandInventoryAnnotation] == trueString || !dueForInventoryRefresh(hw, bm, r.inventoryRefreshInterval) {
+	if hw == nil || hasOwnBMCConnection(hw) || !r.inventoryDue(hw, bm) {
 		return
 	}
-	if err := reconcileInventory(ctx, r.client, logger, bmcClient, hw); err != nil {
-		logger.Error(err, "BMC inventory collection failed", "host", bm.Spec.Connection.Host)
-		r.recorder.Eventf(bm, nil, corev1.EventTypeWarning, "InventoryUnreachable", "GetInventory", "get BMC inventory: %v", err)
-		return
-	}
-	clearRefreshInventoryAnnotation(ctx, r.client, r.recorder, logger, bm, r.retryTimer)
+	r.collectInventory(ctx, logger.WithValues("host", bm.Spec.Connection.Host), bmcClient, hw, bm)
 }
 
 // hasOwnBMCConnection reports whether hw has a BMC connection that Rufio polls

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	bmclib "github.com/bmc-toolbox/bmclib/v2"
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/conversion"
@@ -40,33 +39,20 @@ import (
 // time: the Machine controller keeps polling the Machine, and this controller
 // copies the Machine's state into the Hardware conditions.
 type HardwareReconciler struct {
-	client                     client.Client
-	recorder                   events.EventRecorder
-	bmcClient                  ClientFunc
-	powerCheckInterval         time.Duration
-	inventoryRefreshInterval   time.Duration
-	inventoryCollectionEnabled bool
-	nowFunc                    func() time.Time
+	bmcPoller
+	nowFunc func() time.Time
 	// machines is whether bmc Machines are served. Once their CRD is removed,
 	// a connection translated from a Machine is polled like any other.
 	machines bool
-	// retryTimer, if set, replaces the timer that clearRefreshInventoryAnnotation's retries wait
-	// on, so tests don't sleep.
-	retryTimer retry.Timer
 }
 
 // NewHardwareReconciler returns a new HardwareReconciler. Its intervals and the
 // inventory kill switch work as for NewMachineReconciler.
 func NewHardwareReconciler(c client.Client, recorder events.EventRecorder, bmcClient ClientFunc, powerCheckInterval, inventoryRefreshInterval time.Duration, inventoryCollectionEnabled bool) *HardwareReconciler {
 	return &HardwareReconciler{
-		client:                     c,
-		recorder:                   recorder,
-		bmcClient:                  bmcClient,
-		powerCheckInterval:         ternary(powerCheckInterval > 0, powerCheckInterval, machineRequeueInterval),
-		inventoryRefreshInterval:   ternary(inventoryRefreshInterval > 0, inventoryRefreshInterval, defaultInventoryRefreshInterval),
-		inventoryCollectionEnabled: inventoryCollectionEnabled,
-		nowFunc:                    time.Now,
-		machines:                   true,
+		bmcPoller: newBMCPoller(c, recorder, bmcClient, powerCheckInterval, inventoryRefreshInterval, inventoryCollectionEnabled),
+		nowFunc:   time.Now,
+		machines:  true,
 	}
 }
 
@@ -143,10 +129,9 @@ func (r *HardwareReconciler) poll(ctx context.Context, logger logr.Logger, hw *v
 	}
 	defer closeBMC(ctx, logger, bmcClient)
 
-	state, _, err := readPowerState(ctx, bmcClient)
+	state, err := r.power(ctx, bmcClient, hw)
 	if err != nil {
 		logger.Error(err, "failed to get Hardware power state")
-		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "GetPowerStateFailed", "GetPowerState", "%v", err)
 		conditions = r.setCondition(conditions, hw, v1alpha2.HardwareConditionContactable, metav1.ConditionFalse, v1alpha2.HardwareReasonUnreachable, err.Error())
 		conditions = r.setCondition(conditions, hw, v1alpha2.HardwareConditionPoweredOn, metav1.ConditionUnknown, v1alpha2.HardwareReasonUnknown, "")
 		conditions = r.unobservableHealth(conditions, hw, err.Error())
@@ -191,15 +176,10 @@ func (r *HardwareReconciler) unobservableHealth(conditions []metav1.Condition, h
 // reconcileInventoryIfDue collects the inventory of the BMC of hw when it is due
 // (see dueForInventoryRefresh) and writes it to its status.
 func (r *HardwareReconciler) reconcileInventoryIfDue(ctx context.Context, logger logr.Logger, bmcClient *bmclib.Client, hw *v1alpha2.Hardware) {
-	if !r.inventoryEnabledFor(hw) || !dueForInventoryRefresh(hw, hw, r.inventoryRefreshInterval) {
+	if !r.inventoryDue(hw, hw) {
 		return
 	}
-	if err := reconcileInventory(ctx, r.client, logger, bmcClient, hw); err != nil {
-		logger.Error(err, "BMC inventory collection failed")
-		r.recorder.Eventf(hw, nil, corev1.EventTypeWarning, "InventoryUnreachable", "GetInventory", "get BMC inventory: %v", err)
-		return
-	}
-	clearRefreshInventoryAnnotation(ctx, r.client, r.recorder, logger, hw, r.retryTimer)
+	r.collectInventory(ctx, logger, bmcClient, hw, hw)
 }
 
 // machineConditions returns the conditions of hw, whose connection was
