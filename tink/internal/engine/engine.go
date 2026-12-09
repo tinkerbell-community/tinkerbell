@@ -36,19 +36,8 @@ const AnnotationDisabled = "tinkerbell.org/disabled"
 // ReasonSkipped is the reason of a Workflow Task that has nothing to run: all its Actions were skipped.
 const ReasonSkipped = "NothingToRun"
 
-// Compat reports whether wf runs in v1alpha1 compatibility mode: it was created
-// through v1alpha1 and names a Template, and no task references a Task.
-func Compat(wf *v1alpha2.Workflow) bool {
-	if wf.Annotations[conversion.AnnotationTemplate] == "" {
-		return false
-	}
-	for _, t := range wf.Spec.Tasks {
-		if t.TaskRef != nil {
-			return false
-		}
-	}
-	return true
-}
+// Compat reports whether wf runs in v1alpha1 compatibility mode (conversion.Compat).
+func Compat(wf *v1alpha2.Workflow) bool { return conversion.Compat(wf) }
 
 // Disabled returns the reason the tinkerbell.org/disabled annotation gives, and whether wf has one. An
 // annotation without a reason does not disable the Workflow.

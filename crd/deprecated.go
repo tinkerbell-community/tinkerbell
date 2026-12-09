@@ -287,27 +287,13 @@ func (t Tinkerbell) templateBlockers(ctx context.Context) ([]string, error) {
 	for i := range workflows.Items {
 		wf := &workflows.Items[i]
 		tpl := wf.Annotations[conversion.AnnotationTemplate]
-		if tpl == "" || !exists[key(wf.Namespace, tpl)] || !compat(wf) || wf.DeletionTimestamp != nil ||
+		if tpl == "" || !exists[key(wf.Namespace, tpl)] || !conversion.Compat(wf) || wf.DeletionTimestamp != nil ||
 			wf.Status.StartTime != nil {
 			continue
 		}
 		out = append(out, fmt.Sprintf("Workflow %s/%s has not started and runs Template %s in v1alpha1 compatibility mode", wf.Namespace, wf.Name, tpl))
 	}
 	return out, nil
-}
-
-// compat reports whether wf runs in v1alpha1 compatibility mode: it was
-// created through v1alpha1 and was not rewritten onto Tasks.
-func compat(wf *v1alpha2.Workflow) bool {
-	if wf.Annotations[conversion.AnnotationTemplate] == "" {
-		return false
-	}
-	for _, t := range wf.Spec.Tasks {
-		if t.TaskRef != nil && t.TaskRef.Name != "" {
-			return false
-		}
-	}
-	return true
 }
 
 // jobFinished reports whether a bmc Job has completed or failed.
