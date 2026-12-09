@@ -41,7 +41,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 			// Throw an error to raise awareness and take advantage of immediate requeue.
 			logger.Error(err, "error getting Template object in processNewWorkflow function")
 			journal.Log(ctx, "template not found")
-			renderFailed(wf, "template not found", now)
+			engine.SetRenderFailed(wf, "template not found", now)
 
 			return fmt.Errorf(
 				"no template found: name=%v; namespace=%v",
@@ -49,7 +49,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 				wf.Namespace,
 			)
 		}
-		renderFailed(wf, err.Error(), now)
+		engine.SetRenderFailed(wf, err.Error(), now)
 		return err
 	}
 
@@ -62,13 +62,13 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 		if ctrlclient.IgnoreNotFound(err) != nil {
 			logger.Error(err, "error getting Hardware object in processNewWorkflow function")
 			journal.Log(ctx, "hardware not found")
-			renderFailed(wf, fmt.Sprintf("error getting hardware: %v", err), now)
+			engine.SetRenderFailed(wf, fmt.Sprintf("error getting hardware: %v", err), now)
 			return err
 		}
 		if kerrors.IsNotFound(err) {
 			logger.Error(err, "hardware not found in processNewWorkflow function")
 			journal.Log(ctx, "hardware not found")
-			renderFailed(wf, fmt.Sprintf("hardware not found: %v", err), now)
+			engine.SetRenderFailed(wf, fmt.Sprintf("hardware not found: %v", err), now)
 			return fmt.Errorf(
 				"hardware not found: name=%v; namespace=%v",
 				ref.Name,
@@ -76,7 +76,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 			)
 		}
 		if err := conversion.HardwareToV1Alpha1(hw, &hardware); err != nil {
-			renderFailed(wf, fmt.Sprintf("error converting hardware to v1alpha1: %v", err), now)
+			engine.SetRenderFailed(wf, fmt.Sprintf("error converting hardware to v1alpha1: %v", err), now)
 			return fmt.Errorf("convert hardware to v1alpha1: %w", err)
 		}
 	}
@@ -84,7 +84,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 	rendered, err := r.references.RenderedHardwareV1Alpha1(ctx, &hardware)
 	if err != nil {
 		journal.Log(ctx, "error getting rendered hardware")
-		renderFailed(wf, fmt.Sprintf("error getting rendered hardware: %v", err), now)
+		engine.SetRenderFailed(wf, fmt.Sprintf("error getting rendered hardware: %v", err), now)
 		return err
 	}
 	hardware = *rendered
@@ -101,7 +101,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 	// Not a JSON round trip: that turns integers into float64 and replaces non-UTF-8 bytes.
 	hardwareData, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&hardware)
 	if err != nil {
-		renderFailed(wf, fmt.Sprintf("error converting hardware template data: %v", err), now)
+		engine.SetRenderFailed(wf, fmt.Sprintf("error converting hardware template data: %v", err), now)
 		return fmt.Errorf("convert hardware template data: %w", err)
 	}
 	data[templateDataHardware] = hardwareData
@@ -116,7 +116,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 	tinkWf, err := renderTemplateHardware(wf.Name, pointerToValue(tpl.Spec.Data), data)
 	if err != nil {
 		journal.Log(ctx, "error rendering template")
-		renderFailed(wf, fmt.Sprintf("error rendering template: %v", errors.Join(refErr, err)), now)
+		engine.SetRenderFailed(wf, fmt.Sprintf("error rendering template: %v", errors.Join(refErr, err)), now)
 
 		return err
 	}
@@ -125,7 +125,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 	// annotations hold it.
 	if tinkWf.GlobalTimeout > 0 {
 		if err := r.recordGlobalTimeout(ctx, wf, tinkWf.GlobalTimeout); err != nil {
-			renderFailed(wf, fmt.Sprintf("error recording the global timeout: %v", err), now)
+			engine.SetRenderFailed(wf, fmt.Sprintf("error recording the global timeout: %v", err), now)
 			return err
 		}
 	}
@@ -137,7 +137,7 @@ func (r *Reconciler) renderCompat(ctx context.Context, logger logr.Logger, wf *v
 			r.setActions(&wf.Status.Tasks[j], nil, now)
 		}
 	}
-	renderSucceeded(wf, now)
+	engine.SetRenderSucceeded(wf, now)
 	engine.SetSucceededIfUnset(wf, now)
 
 	return nil

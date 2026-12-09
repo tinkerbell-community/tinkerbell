@@ -73,6 +73,54 @@ func Succeeded(wf *v1alpha2.Workflow) bool {
 	return apimeta.IsStatusConditionTrue(wf.Status.Conditions, v1alpha2.WorkflowConditionSucceeded)
 }
 
+// CannotRender reports whether wf failed to render its Tasks, its TemplateRenderedSuccess condition
+// False, and so cannot start.
+func CannotRender(wf *v1alpha2.Workflow) bool {
+	return apimeta.IsStatusConditionFalse(wf.Status.Conditions, v1alpha2.TemplateRenderedSuccess)
+}
+
+// ReasonRendered is the reason of the TemplateRenderedSuccess condition once the Tasks rendered.
+const ReasonRendered = "Complete"
+
+// SetRenderFailed records why wf's Tasks did not render in its TemplateRenderedSuccess condition.
+func SetRenderFailed(wf *v1alpha2.Workflow, message string, now metav1.Time) {
+	apimeta.SetStatusCondition(&wf.Status.Conditions, metav1.Condition{
+		Type:               v1alpha2.TemplateRenderedSuccess,
+		Status:             metav1.ConditionFalse,
+		Reason:             v1alpha2.ReasonRenderFailed,
+		Message:            message,
+		ObservedGeneration: wf.Generation,
+		LastTransitionTime: now,
+	})
+}
+
+// SetRenderSucceeded records that wf's Tasks rendered in its TemplateRenderedSuccess condition.
+func SetRenderSucceeded(wf *v1alpha2.Workflow, now metav1.Time) {
+	apimeta.SetStatusCondition(&wf.Status.Conditions, metav1.Condition{
+		Type:               v1alpha2.TemplateRenderedSuccess,
+		Status:             metav1.ConditionTrue,
+		Reason:             ReasonRendered,
+		Message:            "template rendered successfully",
+		ObservedGeneration: wf.Generation,
+		LastTransitionTime: now,
+	})
+}
+
+// HoldsHardware reports whether wf holds the Hardware its tasks target (decision D22): a Workflow that
+// has started and not finished always does; one that has not started does unless it is being deleted,
+// is disabled by the tinkerbell.org/disabled annotation or cannot render, which holds nothing. A
+// finished Workflow holds nothing.
+func HoldsHardware(wf *v1alpha2.Workflow) bool {
+	if wf.DeletionTimestamp != nil || Finished(wf) {
+		return false
+	}
+	if Started(wf) {
+		return true
+	}
+	_, disabled := Disabled(wf)
+	return !disabled && !CannotRender(wf)
+}
+
 // Current returns the index of the first status task that has not succeeded and, in it, the index of
 // the first action that has not, or -1 when the task has none left (it is Finishing, or not rendered
 // yet). ok is false when every task has succeeded, or there are none.

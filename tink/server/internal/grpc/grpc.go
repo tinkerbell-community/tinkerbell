@@ -437,7 +437,7 @@ func (h *Handler) awaitsAgent(ctx context.Context, agentID string, hw *v1alpha2.
 		}
 	}
 	for i := range peers {
-		if w := &peers[i]; holdsHardware(w) && runsOnHardware(w, hw) {
+		if w := &peers[i]; engine.HoldsHardware(w) && runsOnHardware(w, hw) {
 			return awaitingError(ctx, w, agentID)
 		}
 	}
@@ -459,29 +459,12 @@ func runsOnHardware(w *v1alpha2.Workflow, hw *v1alpha2.Hardware) bool {
 	return false
 }
 
-// holdsHardware reports whether w holds the Hardware its tasks target, as the Tink controller's queue does
-// (decision D22): a Workflow that has started and not finished always does; one that has not started
-// does unless it is disabled by the tinkerbell.org/disabled annotation or cannot render
-// (TemplateRenderedSuccess is False), which holds nothing.
-func holdsHardware(w *v1alpha2.Workflow) bool {
-	if w.DeletionTimestamp != nil || engine.Finished(w) {
-		return false
-	}
-	if engine.Started(w) {
-		return true
-	}
-	if _, disabled := engine.Disabled(w); disabled {
-		return false
-	}
-	return !apimeta.IsStatusConditionFalse(w.Status.Conditions, v1alpha2.TemplateRenderedSuccess)
-}
-
 // holdsHardware returns a NotFound status when a Workflow of hw (peers) holds it, so that auto enrollment
-// does not queue a second Workflow behind it. See holdsHardware(w) for what holds.
+// does not queue a second Workflow behind it. See engine.HoldsHardware for what holds.
 func (h *Handler) holdsHardware(ctx context.Context, hw *v1alpha2.Hardware, peers []v1alpha2.Workflow) error {
 	for i := range peers {
 		w := &peers[i]
-		if !holdsHardware(w) {
+		if !engine.HoldsHardware(w) {
 			continue
 		}
 		journal.Log(ctx, "skipping auto enrollment, Hardware has an active Workflow", "workflow", w.Name, "namespace", w.Namespace, "hardware", hw.Name)

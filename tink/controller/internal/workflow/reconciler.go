@@ -53,9 +53,6 @@ const (
 	// created through v1alpha1 runs. Its spec cannot hold it, and cannot change.
 	annotationGlobalTimeout = "tinkerbell.org/v1alpha1-global-timeout"
 
-	// reasonComplete is the reason of the TemplateRenderedSuccess condition once the Tasks rendered.
-	reasonComplete = "Complete"
-
 	// renderRetry is how soon a Workflow whose Tasks could not render tries again: what they
 	// need, a Task or a reference, may only be missing for now.
 	renderRetry = 10 * time.Second
@@ -447,7 +444,7 @@ func (r *Reconciler) ensureRendered(ctx context.Context, wf *v1alpha2.Workflow, 
 		}
 		journal.Log(ctx, "error rendering tasks", "error", err)
 		logger.Info("rendering tasks failed, trying again", "error", err.Error())
-		renderFailed(wf, err.Error(), now)
+		engine.SetRenderFailed(wf, err.Error(), now)
 		return reconcile.Result{RequeueAfter: renderRetry}, true, nil
 	}
 	for k, i := range todo {
@@ -458,7 +455,7 @@ func (r *Reconciler) ensureRendered(ctx context.Context, wf *v1alpha2.Workflow, 
 		}
 		r.setActions(st, rendered[k].actions, now)
 	}
-	renderSucceeded(wf, now)
+	engine.SetRenderSucceeded(wf, now)
 	return reconcile.Result{}, false, nil
 }
 
@@ -471,29 +468,6 @@ func (r *Reconciler) setActions(st *v1alpha2.WorkflowTaskStatus, actions []v1alp
 	st.State, st.Reason = v1alpha2.WorkflowTaskStateSucceeded, engine.ReasonSkipped
 	st.Message = "all the Actions of the Task were skipped"
 	st.EndTime = now.DeepCopy()
-}
-
-// renderFailed records why rendering failed in the TemplateRenderedSuccess condition.
-func renderFailed(wf *v1alpha2.Workflow, message string, now metav1.Time) {
-	apimeta.SetStatusCondition(&wf.Status.Conditions, metav1.Condition{
-		Type:               v1alpha2.TemplateRenderedSuccess,
-		Status:             metav1.ConditionFalse,
-		Reason:             v1alpha2.ReasonRenderFailed,
-		Message:            message,
-		ObservedGeneration: wf.Generation,
-		LastTransitionTime: now,
-	})
-}
-
-func renderSucceeded(wf *v1alpha2.Workflow, now metav1.Time) {
-	apimeta.SetStatusCondition(&wf.Status.Conditions, metav1.Condition{
-		Type:               v1alpha2.TemplateRenderedSuccess,
-		Status:             metav1.ConditionTrue,
-		Reason:             reasonComplete,
-		Message:            "template rendered successfully",
-		ObservedGeneration: wf.Generation,
-		LastTransitionTime: now,
-	})
 }
 
 // drive runs the boot operations of the current task, and moves the task along when they are done.
@@ -565,7 +539,7 @@ func (r *Reconciler) renderCheckIn(ctx context.Context, wf *v1alpha2.Workflow, j
 			return reconcile.Result{}, nil
 		}
 		ctrl.LoggerFrom(ctx).Info("rendering task failed, trying again", "error", err.Error())
-		renderFailed(wf, err.Error(), now)
+		engine.SetRenderFailed(wf, err.Error(), now)
 		return reconcile.Result{RequeueAfter: renderRetry}, nil
 	}
 	st := &wf.Status.Tasks[j]
@@ -573,7 +547,7 @@ func (r *Reconciler) renderCheckIn(ctx context.Context, wf *v1alpha2.Workflow, j
 		st.AgentID = rendered[0].agentID
 	}
 	r.setActions(st, rendered[0].actions, now)
-	renderSucceeded(wf, now)
+	engine.SetRenderSucceeded(wf, now)
 	if st.State == v1alpha2.WorkflowTaskStateSucceeded {
 		engine.Activate(wf, now)
 	}
@@ -650,7 +624,7 @@ func clockStart(wf *v1alpha2.Workflow) *metav1.Time {
 	if wf.Status.StartTime != nil {
 		return wf.Status.StartTime
 	}
-	if cannotRender(wf) && !wf.CreationTimestamp.IsZero() {
+	if engine.CannotRender(wf) && !wf.CreationTimestamp.IsZero() {
 		return &wf.CreationTimestamp
 	}
 	return nil

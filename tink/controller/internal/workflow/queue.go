@@ -28,11 +28,6 @@ func started(wf *v1alpha2.Workflow) bool {
 	return engine.Started(wf) && !engine.Finished(wf)
 }
 
-// cannotRender reports whether wf failed to render its Tasks, and so cannot start.
-func cannotRender(wf *v1alpha2.Workflow) bool {
-	return apimeta.IsStatusConditionFalse(wf.Status.Conditions, v1alpha2.TemplateRenderedSuccess)
-}
-
 // blocks reports whether peer holds its Hardware against wf, a Workflow that has not started. A
 // peer being deleted or finished never does. A started peer does, whatever its age or its disabled
 // annotation. A peer that has not started does when it is older than wf, enabled and able to render:
@@ -47,20 +42,7 @@ func blocks(peer, wf *v1alpha2.Workflow) bool {
 	if _, disabled := engine.Disabled(peer); disabled {
 		return false
 	}
-	return olderThan(peer, wf) && !cannotRender(peer)
-}
-
-// holds reports whether wf, as an event, may still block a Workflow of its Hardware, so that the
-// Workflows queued behind it have no reason to look again.
-func holds(wf *v1alpha2.Workflow) bool {
-	if wf.DeletionTimestamp != nil || engine.Finished(wf) {
-		return false
-	}
-	if started(wf) {
-		return true
-	}
-	_, disabled := engine.Disabled(wf)
-	return !disabled && !cannotRender(wf)
+	return olderThan(peer, wf) && !engine.CannotRender(peer)
 }
 
 // olderThan reports whether a was created before b, ties broken by name.
@@ -141,7 +123,7 @@ func (r *Reconciler) unqueue(wf *v1alpha2.Workflow, now metav1.Time) {
 // queuedPeers maps a Workflow event to the new Workflows of the same Hardware, so that one of
 // them starts when wf no longer holds it. A Workflow that may still hold its Hardware maps to none.
 func (r *Reconciler) queuedPeers(ctx context.Context, obj ctrlclient.Object) []reconcile.Request {
-	if wf, ok := obj.(*v1alpha2.Workflow); ok && holds(wf) {
+	if wf, ok := obj.(*v1alpha2.Workflow); ok && engine.HoldsHardware(wf) {
 		return nil
 	}
 	return r.waitingPeers(ctx, obj)

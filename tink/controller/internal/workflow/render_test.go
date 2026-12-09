@@ -70,8 +70,8 @@ func TestRenderNative(t *testing.T) {
 			}
 		}
 	}
-	if c := condition(h.get(), v1alpha2.TemplateRenderedSuccess); c == nil || c.Status != metav1.ConditionTrue || c.Reason != reasonComplete {
-		t.Errorf("TemplateRenderedSuccess = %+v, want True/%s", c, reasonComplete)
+	if c := condition(h.get(), v1alpha2.TemplateRenderedSuccess); c == nil || c.Status != metav1.ConditionTrue || c.Reason != engine.ReasonRendered {
+		t.Errorf("TemplateRenderedSuccess = %+v, want True/%s", c, engine.ReasonRendered)
 	}
 	if c := condition(h.get(), v1alpha2.WorkflowConditionSucceeded); c == nil || c.Status != metav1.ConditionUnknown {
 		t.Errorf("Succeeded = %+v, want Unknown while the Workflow runs", c)

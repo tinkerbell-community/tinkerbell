@@ -289,8 +289,8 @@ func TestReconcile(t *testing.T) {
 			name: "NewWorkflow", tpl: &minimalTemplate, ref: "machine1",
 			check: func(t *testing.T, wf *v1alpha2.Workflow) {
 				t.Helper()
-				if c := condition(wf, v1alpha2.TemplateRenderedSuccess); c == nil || c.Status != metav1.ConditionTrue || c.Reason != reasonComplete {
-					t.Errorf("TemplateRenderedSuccess = %+v, want True/%s", c, reasonComplete)
+				if c := condition(wf, v1alpha2.TemplateRenderedSuccess); c == nil || c.Status != metav1.ConditionTrue || c.Reason != engine.ReasonRendered {
+					t.Errorf("TemplateRenderedSuccess = %+v, want True/%s", c, engine.ReasonRendered)
 				}
 				if c := condition(wf, v1alpha2.WorkflowConditionSucceeded); c == nil || c.Status != metav1.ConditionUnknown {
 					t.Errorf("Succeeded = %+v, want Unknown", c)
