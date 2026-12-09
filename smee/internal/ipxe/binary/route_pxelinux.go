@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"strings"
 
 	"github.com/go-logr/logr"
-	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp"
 	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -34,11 +32,11 @@ type PXELinuxMACRoute struct {
 func (r PXELinuxMACRoute) Name() string { return "pxelinux-mac" }
 
 func (r PXELinuxMACRoute) TryServe(ctx context.Context, req Request, w io.ReaderFrom) (bool, error) {
-	// Only the exact form u-boot asks for after option 209: Ethernet and the
-	// dash-separated MAC. Other shapes (colons, other hardware types) are left
-	// to the template route.
+	// Ethernet and a 6-byte MAC address, in any form net.ParseMAC takes (u-boot
+	// and PXELINUX send it dash-separated, as option 209 announces). Other
+	// hardware types are left to the template route.
 	hwType, mac, ok := ParsePXELinuxPath(req.Filename)
-	if !ok || hwType != 1 || !strings.EqualFold(req.Filename, dhcp.PXELinuxPath(1, mac)) {
+	if !ok || hwType != 1 || len(mac) != 6 {
 		return false, nil
 	}
 

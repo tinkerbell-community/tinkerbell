@@ -268,6 +268,23 @@ func TestPXELinuxMACRoute(t *testing.T) {
 			wantHandled: false,
 			wantErrIs:   ErrNetbootNotAllowed,
 		},
+		// net.ParseMAC takes any separator; the route served these before the
+		// path parsers were merged.
+		"colon-separated MAC, template served": {
+			filename: "pxelinux.cfg/01-" + mac.String(),
+			resolver: &fakeResolver{byMAC: map[string]hardware.Info{
+				mac.String(): {AllowNetboot: true, PXELINUX: hardware.PXELINUX{Config: "PROMPT 0\nDEFAULT linux"}},
+			}},
+			wantHandled:    true,
+			wantBytesMatch: "PROMPT 0\nDEFAULT linux",
+		},
+		"another hardware type passes through": {
+			filename: "pxelinux.cfg/06-" + dashed,
+			resolver: &fakeResolver{byMAC: map[string]hardware.Info{
+				mac.String(): {AllowNetboot: true, PXELINUX: hardware.PXELINUX{Config: "PROMPT 0\nDEFAULT linux"}},
+			}},
+			wantHandled: false,
+		},
 		"wrong length passes through": {
 			filename:    "pxelinux.cfg/01-short",
 			resolver:    &fakeResolver{},
