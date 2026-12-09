@@ -19,6 +19,10 @@ before:
     - bash script/third_party_licenses.sh amd64 out/THIRD_PARTY_LICENSES-linux-amd64 out/third_party/amd64 bin/go-licenses script/third_party_licenses_header.txt
     - bash script/third_party_licenses.sh arm64 out/THIRD_PARTY_LICENSES-linux-arm64 out/third_party/arm64 bin/go-licenses script/third_party_licenses_header.txt
 
+# Versions: the binaries report the version Go stamps from the commit (pkg/build.GitRevision), so
+# they need no -X flags. Image tags and labels use goreleaser's {{ .Version }}. The chart, published
+# by its own CI job, takes the version job's output (script/publish-version.sh), which runs the same
+# GitRevision through script/version.
 builds:
   - id: tinkerbell
     env: ["CGO_ENABLED=0"]
@@ -31,7 +35,7 @@ builds:
       - arm64
     no_unique_dist_dir: false
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}} -X main.builtBy=goreleaser
+      - -s -w
       - -extldflags '-static'
     skip: false
 
@@ -48,7 +52,7 @@ builds:
       - embedded
     no_unique_dist_dir: false
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}} -X main.builtBy=goreleaser
+      - -s -w
       - -extldflags '-static'
     skip: false
 
@@ -63,7 +67,7 @@ builds:
       - arm64
     no_unique_dist_dir: false
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}} -X main.builtBy=goreleaser
+      - -s -w
       - -extldflags '-static'
     skip: false
 
