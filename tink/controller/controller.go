@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
@@ -20,6 +21,7 @@ import (
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -157,6 +159,13 @@ func newManager(cfg *rest.Config, rr referenceResolver, opts controllerruntime.O
 	wfOpts = append(wfOpts, workflow.WithEventRecorder(recorder))
 	if err = workflow.NewReconciler(mgr.GetClient(), rr, wfOpts...).SetupWithManager(mgr, ctrlcontroller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}); err != nil {
 		return nil, fmt.Errorf("setup workflow reconciler: %w", err)
+	}
+
+	// tinkerbell_compat_workflows tells when the v1alpha1 compatibility mode is no longer used.
+	if err := crmetrics.Registry.Register(workflow.NewCompatWorkflowCollector(mgr.GetCache())); err != nil {
+		if !errors.As(err, &prometheus.AlreadyRegisteredError{}) {
+			return nil, fmt.Errorf("register the compat workflow metric: %w", err)
+		}
 	}
 
 	// The v1alpha2 translations of the kinds only v1alpha1 has, while their CRDs exist.
