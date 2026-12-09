@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strings"
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
@@ -80,12 +81,48 @@ func GetByMac(ctx context.Context, mac net.HardwareAddr, br BackendReader) (Info
 	if err != nil {
 		return Info{}, err
 	}
+	return FromSpec(ctx, mac, spec)
+}
+
+// ErrNoInterface is wrapped by the error FromSpec returns when the Hardware has
+// no network interface with the MAC address, so a caller can tell that from a
+// Hardware that cannot be converted.
+var ErrNoInterface = errors.New("hardware has no network interface with the MAC address")
+
+// ErrNetbootNotAllowed marks a request declined solely because the Hardware
+// matching the client has netboot disabled (netboot.disabled=true, which
+// dhcp.Convert* turns into Info.AllowNetboot=false; netboot.allowPXE=false in
+// v1alpha1). Smee's TFTP and HTTP routes return it, wrapped, so a client
+// can tell that from a missing file.
+var ErrNetbootNotAllowed = errors.New("netboot is not allowed for this hardware: netboot.disabled is true in the Hardware record (netboot.allowPXE is false in v1alpha1)")
+
+// FromSpec translates the network interface of spec with MAC address mac to the
+// Info struct, the one place that decides what the interface may do (for
+// example Info.AllowNetboot) for every route that serves it. GetByMac is
+// FilterHardware followed by FromSpec; use FromSpec when the Hardware is
+// needed for more than Info.
+func FromSpec(ctx context.Context, mac net.HardwareAddr, spec *v1alpha2.Hardware) (Info, error) {
 	hw, err := dhcp.ConvertByMac(ctx, mac, spec)
 	if err != nil {
+		if !hasInterface(spec, mac) {
+			return Info{}, fmt.Errorf("%w: %w", ErrNoInterface, err)
+		}
 		return Info{}, fmt.Errorf("failed to convert hardware data: %w", err)
 	}
 
 	return info(hw)
+}
+
+func hasInterface(spec *v1alpha2.Hardware, mac net.HardwareAddr) bool {
+	if spec == nil {
+		return false
+	}
+	for key := range spec.Spec.NetworkInterfaces {
+		if strings.EqualFold(string(key), mac.String()) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetByIP uses the BackendReader to get the hardware data by IP address and

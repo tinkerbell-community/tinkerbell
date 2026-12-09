@@ -8,18 +8,16 @@ import (
 	"net/http"
 	"path"
 	"strconv"
-	"strings"
 
 	"github.com/go-logr/logr"
 
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
+	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
 )
 
 // ArchiveName is the file name the Handler serves.
 const ArchiveName = "bootstrap.cpio"
-
-var errNetbootNotAllowed = errors.New("netboot is not allowed for this hardware: netboot.disabled is true in the Hardware record (netboot.allowPXE is false in v1alpha1)")
 
 // BackendReader is the interface for getting hardware data from a backend.
 type BackendReader interface {
@@ -60,7 +58,7 @@ func (h *Handler) HandlerFunc() http.HandlerFunc {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			if errors.Is(err, errNetbootNotAllowed) {
+			if errors.Is(err, hardware.ErrNetbootNotAllowed) {
 				log.Info("netboot not allowed for this hardware, netboot is disabled", "mac", ha.String())
 				http.Error(w, err.Error(), http.StatusForbidden)
 				return
@@ -95,9 +93,15 @@ func (h *Handler) archiveFor(ctx context.Context, mac net.HardwareAddr) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	// Same gate as the iPXE script: the files often carry credentials.
-	if !netbootAllowed(spec, mac) {
-		return nil, errNetbootNotAllowed
+	// Same gate as the iPXE script, the hardware resolver's: the files often
+	// carry credentials. Hardware without an interface with this MAC address
+	// may not netboot either.
+	info, err := hardware.FromSpec(ctx, mac, spec)
+	switch {
+	case errors.Is(err, hardware.ErrNoInterface), err == nil && !info.AllowNetboot:
+		return nil, hardware.ErrNetbootNotAllowed
+	case err != nil:
+		return nil, err
 	}
 
 	files, err := Files(spec)
@@ -106,20 +110,6 @@ func (h *Handler) archiveFor(ctx context.Context, mac net.HardwareAddr) ([]byte,
 	}
 
 	return Archive(files, ModTime(spec))
-}
-
-// netbootAllowed reports whether the interface with mac may netboot: unless its
-// netboot.disabled is true. Hardware without that interface may not.
-func netbootAllowed(hw *v1alpha2.Hardware, mac net.HardwareAddr) bool {
-	if hw == nil {
-		return false
-	}
-	for m, i := range hw.Spec.NetworkInterfaces {
-		if strings.EqualFold(string(m), mac.String()) {
-			return i.Netboot == nil || i.Netboot.Disabled == nil || !*i.Netboot.Disabled
-		}
-	}
-	return false
 }
 
 // hardwareNotFound reports whether err is a backend's not-found error.

@@ -2,16 +2,20 @@ package bootstrap
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"testing"
 
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
+	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
 	"github.com/tinkerbell/tinkerbell/smee/internal/paritytest"
 )
 
-// v1alpha1Files and v1alpha1NetbootAllowed are Files and netbootAllowed as they
+// v1alpha1Files and v1alpha1NetbootAllowed are Files and the netboot gate as they
 // were when Smee read v1alpha1 Hardware.
 func v1alpha1Files(hw *v1alpha1.Hardware) ([]File, error) {
 	if hw == nil || hw.Spec.Metadata == nil {
@@ -68,10 +72,24 @@ func TestArchiveParity(t *testing.T) {
 				t.Errorf("archive differs: %d bytes, want %d", len(got), len(want))
 			}
 			for _, mac := range f.MACs() {
-				if got, want := netbootAllowed(v2, mac), v1alpha1NetbootAllowed(f.Hardware, mac); got != want {
+				if got, want := netbootAllowed(t, v2, mac), v1alpha1NetbootAllowed(f.Hardware, mac); got != want {
 					t.Errorf("%v: netboot allowed = %v, want %v", mac, got, want)
 				}
 			}
 		})
 	}
+}
+
+// netbootAllowed is the gate archiveFor applies: the hardware resolver's
+// Info.AllowNetboot, and no netboot for an interface the Hardware does not have.
+func netbootAllowed(t *testing.T, hw *v1alpha2.Hardware, mac net.HardwareAddr) bool {
+	t.Helper()
+	info, err := hardware.FromSpec(context.Background(), mac, hw)
+	if errors.Is(err, hardware.ErrNoInterface) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.AllowNetboot
 }

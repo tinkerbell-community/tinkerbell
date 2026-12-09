@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/go-logr/logr"
+	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
 )
 
 // ErrNetbootNotAllowed marks a request that was declined solely because the
@@ -28,7 +29,7 @@ import (
 // routes; if none of them serve the request, the Router returns this instead of
 // os.ErrNotExist, and the transports turn it into 403 Forbidden (HTTP) or a
 // TFTP error whose message names the cause.
-var ErrNetbootNotAllowed = errors.New("netboot is not allowed for this hardware: netboot.disabled is true in the Hardware record (netboot.allowPXE is false in v1alpha1)")
+var ErrNetbootNotAllowed = hardware.ErrNetbootNotAllowed
 
 // NetbootNotAllowedForMAC and NetbootNotAllowedForIP wrap ErrNetbootNotAllowed with the identity the
 // route matched on, so the message the client is shown (TFTP puts it in the

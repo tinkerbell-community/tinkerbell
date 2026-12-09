@@ -200,3 +200,30 @@ func (m *mockBackend) FilterHardware(ctx context.Context, opts data.HardwareFilt
 	}
 	return paritytest.ToV1Alpha2(hw)
 }
+
+// FromSpec decides AllowNetboot for the interface with the MAC address, and
+// tells a Hardware without that interface from one that does not convert.
+func TestFromSpec(t *testing.T) {
+	const mac = "aa:bb:cc:dd:ee:ff"
+	spec := func(allow bool) *v1alpha2.Hardware {
+		hw, err := paritytest.ToV1Alpha2(validHardware(mac, "192.168.1.10", allow, "", "", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hw
+	}
+	hwMAC, _ := net.ParseMAC(mac)
+	other, _ := net.ParseMAC("00:00:00:00:00:01")
+
+	for _, allow := range []bool{true, false} {
+		info, err := FromSpec(context.Background(), hwMAC, spec(allow))
+		if err != nil || info.AllowNetboot != allow {
+			t.Errorf("allowPXE %v: FromSpec = %v, %v; want AllowNetboot %v", allow, info.AllowNetboot, err, allow)
+		}
+	}
+	for name, hw := range map[string]*v1alpha2.Hardware{"another MAC": spec(true), "no Hardware": nil} {
+		if _, err := FromSpec(context.Background(), other, hw); !errors.Is(err, ErrNoInterface) {
+			t.Errorf("%s: FromSpec error = %v, want ErrNoInterface", name, err)
+		}
+	}
+}
