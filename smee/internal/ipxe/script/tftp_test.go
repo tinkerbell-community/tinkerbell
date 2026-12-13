@@ -11,17 +11,19 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
-	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
 	"github.com/tinkerbell/tinkerbell/smee/internal/ipxe/binary"
 )
 
+// errNotHandled is what serveTFTP returns for a plain decline.
+var errNotHandled = errors.New("not handled")
+
 // serveTFTP runs the template route the way the Router does and folds its
 // answer into one error: nil when served, the decline's error (or
-// handler.ErrNotFound for a plain decline) when not.
+// errNotHandled for a plain decline) when not.
 func serveTFTP(h Handler, filename string, w io.ReaderFrom) error {
 	handled, err := h.TFTPRoute().TryServe(context.Background(), binary.Request{Filename: filename, Base: path.Base(filename)}, w)
 	if !handled && err == nil {
-		return handler.ErrNotFound
+		return errNotHandled
 	}
 	return err
 }
@@ -31,7 +33,7 @@ func TestTemplateRoute_Declines(t *testing.T) {
 		Logger: logr.Discard(),
 	}
 
-	// Requests this handler doesn't own return ErrNotFound so the router
+	// Requests this handler doesn't own are not handled, so the router
 	// falls through to the next route (eg. on-disk asset serving).
 	tests := []struct {
 		name     string
@@ -58,8 +60,8 @@ func TestTemplateRoute_Declines(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := serveTFTP(h, tt.filename, nil)
-			if !errors.Is(err, handler.ErrNotFound) {
-				t.Errorf("expected ErrNotFound for filename %s, got: %v", tt.filename, err)
+			if !errors.Is(err, errNotHandled) {
+				t.Errorf("expected the route not to handle filename %s, got: %v", tt.filename, err)
 			}
 		})
 	}

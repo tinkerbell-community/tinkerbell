@@ -3,32 +3,140 @@ package binary
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/pin/tftp/v3"
+	"github.com/tinkerbell/tinkerbell/pkg/listener"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
-// TFTP dispatches TFTP read requests through its configured Router.
-// The transport (listening, timeouts, block size, write rejection) is provided
-// by pkg/tftp/server; register HandleRead on that server's mux.
+const (
+	// DefaultTFTPTimeout is the transfer timeout used when TFTP.Timeout is not set.
+	DefaultTFTPTimeout = 5 * time.Second
+	// DefaultTFTPBlockSize is the block size used when TFTP.BlockSize is not set.
+	DefaultTFTPBlockSize = 512
+)
+
+// TFTP config settings.
 type TFTP struct {
-	Log logr.Logger
+	Log                  logr.Logger
+	EnableTFTPSinglePort bool
+	Addr                 netip.AddrPort
+	// Timeout is the transfer timeout; DefaultTFTPTimeout when not set.
+	Timeout time.Duration
+	// BlockSize is the block size; DefaultTFTPBlockSize when not set.
+	BlockSize int
+	// Anticipate is the number of blocks sent ahead of the client's ACKs.
+	// (Experimental)
+	Anticipate uint
 	// Router dispatches each TFTP read request through its configured
 	// Routes in order. The caller is responsible for constructing the
 	// Router with the routes it wants to enable.
 	Router Router
 }
 
-// HandleRead handles TFTP GET requests. The function signature satisfies both
-// the tftp.Server.readHandler parameter type and pkg/tftp's handler.HandlerFunc.
+// ListenAndServe serves TFTP read requests on Addr through the Router until ctx
+// is cancelled. It returns nil once the server has shut down after ctx ended,
+// and an error if it cannot listen or stops on its own.
+func (h *TFTP) ListenAndServe(ctx context.Context) error {
+	timeout, blockSize := h.Timeout, h.BlockSize
+	if timeout <= 0 {
+		timeout = DefaultTFTPTimeout
+	}
+	if blockSize <= 0 {
+		blockSize = DefaultTFTPBlockSize
+	}
+
+	conn, err := listener.UDP(h.Addr)
+	if err != nil {
+		return err
+	}
+	// pin/tftp closes the socket on Shutdown, except when Shutdown runs before
+	// Serve has taken the socket.
+	defer func() { _ = conn.Close() }()
+
+	h.Log.Info("starting TFTP server",
+		"addr", h.Addr.String(), "singlePort", h.EnableTFTPSinglePort,
+		"blockSize", blockSize, "timeout", timeout.String(), "anticipate", h.Anticipate)
+
+	ts := tftp.NewServer(h.HandleRead, h.HandleWrite)
+	ts.SetTimeout(timeout)
+	ts.SetBlockSize(blockSize)
+	ts.SetAnticipate(h.Anticipate)
+	ts.SetHook(transferLog{log: h.Log})
+	if h.EnableTFTPSinglePort {
+		ts.EnableSinglePort()
+	}
+
+	served := make(chan error, 1)
+	go func() { served <- ts.Serve(conn) }()
+
+	select {
+	case <-ctx.Done():
+		ts.Shutdown()
+		// Serve returns once Shutdown completes; wait for it so the socket is
+		// released before returning. Shutting down was the point, so an error
+		// from it is only worth a debug log.
+		if err := <-served; err != nil {
+			h.Log.V(1).Info("TFTP server returned an error while shutting down", "error", err)
+		}
+		return nil
+	case err := <-served:
+		if err != nil {
+			return fmt.Errorf("TFTP server error: %w", err)
+		}
+		return nil
+	}
+}
+
+// HandleWrite handles TFTP PUT requests. It will always return an error. This library does not support PUT.
+func (h TFTP) HandleWrite(filename string, wt io.WriterTo) error {
+	err := fmt.Errorf("access_violation: %w", os.ErrPermission)
+	client := net.UDPAddr{}
+	if rpi, ok := wt.(tftp.OutgoingTransfer); ok {
+		client = rpi.RemoteAddr()
+	}
+	h.Log.Error(err, "TFTP write request rejected", "client", client, "event", "put", "filename", filename)
+
+	return err
+}
+
+// transferLog is a tftp.Hook that logs the statistics of each transfer.
+type transferLog struct {
+	log logr.Logger
+}
+
+func transferFields(s *tftp.TransferStats) []any {
+	return []any{
+		"filename", s.Filename,
+		"remoteAddr", s.RemoteAddr.String(),
+		"duration", s.Duration.String(),
+		"datagramsSent", s.DatagramsSent,
+		"datagramsAcked", s.DatagramsAcked,
+		"mode", s.Mode,
+		"tid", s.Tid,
+	}
+}
+
+func (t transferLog) OnSuccess(s tftp.TransferStats) {
+	t.log.Info("TFTP transfer successful", transferFields(&s)...)
+}
+
+func (t transferLog) OnFailure(s tftp.TransferStats, err error) {
+	t.log.Error(err, "TFTP transfer failed", transferFields(&s)...)
+}
+
+// HandleRead handles TFTP GET requests. The function signature satisfies the tftp.Server.readHandler parameter type.
 func (h TFTP) HandleRead(filename string, rf io.ReaderFrom) error {
 	client := net.UDPAddr{}
 	if rpi, ok := rf.(tftp.OutgoingTransfer); ok {

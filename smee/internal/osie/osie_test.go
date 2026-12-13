@@ -2,16 +2,18 @@ package osie
 
 import (
 	"bytes"
-	"errors"
+	"context"
+	"io"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr/funcr"
 	"github.com/go-logr/logr/testr"
-	"github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
+	"github.com/tinkerbell/tinkerbell/smee/internal/ipxe/binary"
 )
 
 func TestNewConfigDefaults(t *testing.T) {
@@ -62,18 +64,14 @@ func TestHandleServesFiles(t *testing.T) {
 	}
 }
 
-func TestTFTPHandlerNotNil(t *testing.T) {
-	log := testr.New(t)
-	c := NewConfig()
-	h := c.TFTPHandler(log)
-	if h == nil {
-		t.Error("expected non-nil TFTP handler")
-	}
+// serve runs route on filename the way the binary.Router does.
+func serve(route binary.Route, filename string, w io.ReaderFrom) (bool, error) {
+	return route.TryServe(context.Background(), binary.Request{Filename: filename, Base: path.Base(filename)}, w)
 }
 
-// The TFTP handler serves only files inside ImagePath. A path that leaves it, also into a sibling
-// directory whose name starts with ImagePath's, or through a symlink, is refused.
-func TestTFTPHandlerStaysInImagePath(t *testing.T) {
+// The TFTP route serves only files inside ImagePath. A path that leaves it, also into a sibling
+// directory whose name starts with ImagePath's, or through a symlink, is not served.
+func TestTFTPRouteStaysInImagePath(t *testing.T) {
 	parent := t.TempDir()
 	images := filepath.Join(parent, "images")
 	for _, dir := range []string{images, filepath.Join(parent, "images-evil")} {
@@ -81,19 +79,19 @@ func TestTFTPHandlerStaysInImagePath(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for path, content := range map[string]string{
+	for file, content := range map[string]string{
 		filepath.Join(images, "vmlinuz-x86_64"):        "kernel",
 		filepath.Join(parent, "images-evil", "secret"): "secret",
 		filepath.Join(parent, "outside"):               "outside",
 	} {
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.Symlink(filepath.Join(parent, "outside"), filepath.Join(images, "link")); err != nil {
 		t.Fatal(err)
 	}
-	h := NewConfig(WithImagePath(images)).TFTPHandler(testr.New(t))
+	route := NewConfig(WithImagePath(images)).TFTPRoute(testr.New(t))
 
 	tests := map[string]string{
 		"a file in ImagePath":                     "vmlinuz-x86_64",
@@ -106,50 +104,50 @@ func TestTFTPHandlerStaysInImagePath(t *testing.T) {
 	for name, filename := range tests {
 		t.Run(name, func(t *testing.T) {
 			var got bytes.Buffer
-			err := h.ServeTFTP(filename, &got)
+			handled, err := serve(route, filename, &got)
 			if filepath.Base(filename) == "vmlinuz-x86_64" {
-				if err != nil || got.String() != "kernel" {
-					t.Errorf("ServeTFTP(%q) = %q, %v; want the kernel", filename, got.String(), err)
+				if !handled || err != nil || got.String() != "kernel" {
+					t.Errorf("TryServe(%q) = %v, %v, served %q; want the kernel", filename, handled, err, got.String())
 				}
 				return
 			}
-			if err == nil || got.Len() != 0 {
-				t.Errorf("ServeTFTP(%q) = %q, %v; want an error and nothing served", filename, got.String(), err)
+			if handled && err == nil || got.Len() != 0 {
+				t.Errorf("TryServe(%q) = %v, %v, served %q; want nothing served", filename, handled, err, got.String())
 			}
 		})
 	}
 }
 
-// A file that is not in ImagePath is reported as handler.ErrNotFound, so the Router goes on to the next route,
-// and a Raspberry Pi serial number prefix is stripped like a MAC address.
-func TestTFTPHandlerNotFoundAndSerialPrefix(t *testing.T) {
+// A file that is not in ImagePath is not handled, so the Router goes on to the next route, and a
+// Raspberry Pi serial number prefix is stripped like a MAC address.
+func TestTFTPRouteNotFoundAndSerialPrefix(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "initramfs-aarch64"), []byte("initrd"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := NewConfig(WithImagePath(dir)).TFTPHandler(testr.New(t))
+	route := NewConfig(WithImagePath(dir)).TFTPRoute(testr.New(t))
 
 	var got bytes.Buffer
-	if err := h.ServeTFTP("abcdef01/initramfs-aarch64", &got); err != nil || got.String() != "initrd" {
-		t.Errorf("ServeTFTP with a serial prefix = %q, %v; want the initrd", got.String(), err)
+	if handled, err := serve(route, "abcdef01/initramfs-aarch64", &got); !handled || err != nil || got.String() != "initrd" {
+		t.Errorf("TryServe with a serial prefix = %v, %v, served %q; want the initrd", handled, err, got.String())
 	}
-	if err := h.ServeTFTP("missing", &got); !errors.Is(err, handler.ErrNotFound) {
-		t.Errorf("ServeTFTP(missing) = %v, want handler.ErrNotFound", err)
+	if handled, err := serve(route, "missing", &got); handled || err != nil {
+		t.Errorf("TryServe(missing) = %v, %v; want not handled and no error", handled, err)
 	}
 }
 
 // A missing or unreadable image directory is an operator error: it is logged as one when the TFTP
-// handler is built, since each request then only logs a quiet "not found".
-func TestTFTPHandlerReportsAnUnreadableImageDirectory(t *testing.T) {
+// route is built, since each request then only logs a quiet "not found".
+func TestTFTPRouteReportsAnUnreadableImageDirectory(t *testing.T) {
 	var errs []string
 	log := funcr.New(func(_, args string) { errs = append(errs, args) }, funcr.Options{})
-	NewConfig(WithImagePath(filepath.Join(t.TempDir(), "missing"))).TFTPHandler(log)
+	NewConfig(WithImagePath(filepath.Join(t.TempDir(), "missing"))).TFTPRoute(log)
 	if len(errs) != 1 || !strings.Contains(errs[0], "OSIE image directory") {
 		t.Errorf("logged %q, want one error about the OSIE image directory", errs)
 	}
 
 	errs = nil
-	NewConfig(WithImagePath(t.TempDir())).TFTPHandler(log)
+	NewConfig(WithImagePath(t.TempDir())).TFTPRoute(log)
 	if len(errs) != 0 {
 		t.Errorf("logged %q for a readable image directory, want nothing", errs)
 	}

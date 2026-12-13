@@ -28,8 +28,6 @@ import (
 	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"github.com/tinkerbell/tinkerbell/pkg/listener"
-	tftphandler "github.com/tinkerbell/tinkerbell/pkg/tftp/handler"
-	tftpserver "github.com/tinkerbell/tinkerbell/pkg/tftp/server"
 	"github.com/tinkerbell/tinkerbell/smee/internal/bootstrap"
 	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp"
 	v6 "github.com/tinkerbell/tinkerbell/smee/internal/dhcp/dhcpv6"
@@ -635,9 +633,8 @@ func (c *Config) newScriptHandler(log logr.Logger) script.Handler {
 	return jh
 }
 
-// TFTPHandler returns the TFTP read handler serving all of Smee's TFTP
-// content. Requests are dispatched through a binary.Router chain; order
-// matters, first claim wins:
+// TFTPRoutes returns the routes serving all of Smee's TFTP content, in the
+// order a binary.Router tries them; first claim wins:
 //
 //  1. embedded iPXE binaries (when the iPXE binary server is enabled)
 //  2. per-Hardware pxelinux.cfg (PXELINUX.Config from the Hardware CRD)
@@ -646,9 +643,7 @@ func (c *Config) newScriptHandler(log logr.Logger) script.Handler {
 //     (when the iPXE script server is enabled)
 //  5. OSIE images from OSIE.ImagePath (when the OSIE service is enabled)
 //  6. extra assets from TFTP.AssetDir (when set)
-//
-// Returns nil when no route is enabled.
-func (c *Config) TFTPHandler(log logr.Logger) tftphandler.Handler {
+func (c *Config) TFTPRoutes(log logr.Logger) []binary.Route {
 	resolver := hardware.BackendResolver{Backend: c.Backend}
 
 	// The RPi firmware route serves from the asset dir; fall back to the OSIE
@@ -670,18 +665,17 @@ func (c *Config) TFTPHandler(log logr.Logger) tftphandler.Handler {
 		jh := c.newScriptHandler(log.WithName("script"))
 		routes = append(routes, jh.TFTPRoute())
 	}
-	if h := c.OSIETFTPHandler(log.WithName("osie")); h != nil {
-		routes = append(routes, binary.HandlerRoute{RouteName: "osie-asset", Handler: h})
+	if c.OSIE.Enabled {
+		oc := osie.NewConfig(
+			osie.WithURLPrefix(c.OSIE.URLPrefix),
+			osie.WithImagePath(c.OSIE.ImagePath),
+		)
+		routes = append(routes, oc.TFTPRoute(log.WithName("osie")))
 	}
 	if c.TFTP.AssetDir != "" {
 		routes = append(routes, binary.DiskAssetRoute{Log: log, Dir: c.TFTP.AssetDir})
 	}
-	if len(routes) == 0 {
-		return nil
-	}
-
-	t := binary.TFTP{Log: log, Router: binary.Router{Log: log, Routes: routes}}
-	return tftphandler.HandlerFunc(t.HandleRead)
+	return routes
 }
 
 // osieURL returns the effective OSIE download URL for iPXE scripts.
@@ -792,19 +786,6 @@ func (c *Config) OSIEHandler() (http.Handler, error) {
 		osie.WithImagePath(c.OSIE.ImagePath),
 	)
 	return oc.Handle()
-}
-
-// OSIETFTPHandler returns a TFTP handler that serves OSIE files.
-// Returns nil if the OSIE service is disabled.
-func (c *Config) OSIETFTPHandler(log logr.Logger) tftphandler.Handler {
-	if !c.OSIE.Enabled {
-		return nil
-	}
-	oc := osie.NewConfig(
-		osie.WithURLPrefix(c.OSIE.URLPrefix),
-		osie.WithImagePath(c.OSIE.ImagePath),
-	)
-	return oc.TFTPHandler(log)
 }
 
 // Start will run Smee non-HTTP services (DHCP, TFTP, syslog).
@@ -920,29 +901,22 @@ func (c *Config) services(log logr.Logger) ([]service, error) {
 			return nil, errors.New("TFTP is enabled but no address family is served")
 		}
 		tftpLog := log.WithName("tftp")
-		if h := c.TFTPHandler(tftpLog); h == nil {
-			tftpLog.Info("no tftp routes enabled; not starting tftp server")
-		} else {
-			for _, addrPort := range addrs {
-				// The pkg/tftp transport adds the transfer hook and anticipate
-				// window; the route chain in TFTPHandler decides what is served.
-				mux := tftpserver.NewServeMux()
-				mux.SetLogger(tftpLog)
-				mux.SetDefaultHandler(h)
-				srv := &tftpserver.Config{
-					Anticipate:       c.TFTP.Anticipate,
-					BlockSize:        c.TFTP.BlockSize,
-					EnableSinglePort: c.TFTP.SinglePort,
-					Timeout:          c.TFTP.Timeout,
-				}
-				services = append(services, service{
-					name:  "tftp server",
-					logKV: []any{"bindAddr", addrPort.String()},
-					run: func(ctx context.Context) error {
-						return srv.Serve(ctx, tftpLog, addrPort.String(), mux)
-					},
-				})
+		router := binary.Router{Log: tftpLog, Routes: c.TFTPRoutes(tftpLog)}
+		for _, addrPort := range addrs {
+			srv := &binary.TFTP{
+				Log:                  tftpLog,
+				EnableTFTPSinglePort: c.TFTP.SinglePort,
+				Addr:                 addrPort,
+				Timeout:              c.TFTP.Timeout,
+				BlockSize:            c.TFTP.BlockSize,
+				Anticipate:           c.TFTP.Anticipate,
+				Router:               router,
 			}
+			services = append(services, service{
+				name:  "tftp server",
+				logKV: []any{"bindAddr", addrPort.String()},
+				run:   srv.ListenAndServe,
+			})
 		}
 	}
 
