@@ -27,6 +27,18 @@ func TestRewriteTemplatePaths(t *testing.T) {
 		{"index that stays valid", `{{ index .hardware.spec.vars "k" }}`, `{{ index .hardware.spec.vars "k" }}`, 0},
 		{"no equivalent", `{{ .hardware.spec.bmc.connection.insecureTLS }}`, `{{ .hardware.spec.bmc.connection.insecureTLS }}`, 1},
 		{"reference namespace", `{{ .hardware.spec.references.cfg.namespace }}`, `{{ .hardware.spec.references.cfg.namespace }}`, 1},
+		{"root used as a whole", `{{ toYaml .hardware }}{{ with .workflow }}{{ .spec.globals.templateMap.x }}{{ end }}`, `{{ toYaml .hardware }}{{ with .workflow }}{{ .spec.globals.templateMap.x }}{{ end }}`, 2},
+		{"dig", `{{ dig "spec" "instance" "userdata" "" .hardware }}`, `{{ dig "spec" "instance" "userData" "" .hardware }}`, 0},
+		{"dig into more keys", `{{ dig "spec" "agentID" "" .hardware }}`, `{{ dig "spec" "agent" "id" "" .hardware }}`, 0},
+		{"dig into fewer keys", `{{ dig "spec" "globals" "templateMap" "device_1" "" .workflow }}`, `{{ dig "spec" "vars" "device_1" "" .workflow }}`, 0},
+		{"dig below a chain", `{{ dig "connection" "host" "" .hardware.spec.bmc }}`, `{{ dig "host" "" .hardware.spec.bmc }}`, 0},
+		{"dig on a moved chain", `{{ dig "host" "" .hardware.spec.bmc.connection }}`, `{{ dig "host" "" .hardware.spec.bmc }}`, 0},
+		{"dig on the root variable", `{{ dig "spec" "arch" "x" $.hardware }}`, `{{ dig "spec" "platform" "arch" "x" $.hardware }}`, 0},
+		{"dig that stays valid", `{{ dig "spec" "instance" "lookupID" "" .hardware }}`, `{{ dig "spec" "instance" "lookupID" "" .hardware }}`, 0},
+		{"dig on other data", `{{ $x := .y }}{{ dig "a" "b" "" $x }}`, `{{ $x := .y }}{{ dig "a" "b" "" $x }}`, 0},
+		{"dig with a key that is not literal", `{{ $k := "arch" }}{{ dig "spec" $k "" .hardware }}`, `{{ $k := "arch" }}{{ dig "spec" $k "" .hardware }}`, 1},
+		{"dig without an equivalent", `{{ dig "spec" "bmc" "connection" "insecureTLS" false .hardware }}`, `{{ dig "spec" "bmc" "connection" "insecureTLS" false .hardware }}`, 1},
+		{"dig whose keys would vanish", `{{ dig "connection" "" .hardware.spec.bmc }}`, `{{ dig "connection" "" .hardware.spec.bmc }}`, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

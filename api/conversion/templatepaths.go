@@ -2,7 +2,9 @@ package conversion
 
 import (
 	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template/parse"
 )
@@ -171,8 +173,9 @@ func IsTemplate(text string) bool {
 // RewriteTemplatePaths rewrites the template paths in text that name fields the move to upstream's shape
 // renamed, as listed in HW 3.6 and WF 2.3: .workflow.spec.globals.templateMap.x is .workflow.spec.vars.x,
 // .hardware.spec.arch is .hardware.spec.platform.arch, and so on. It reads text as a Go template and
-// rewrites the field chains it finds in actions, so text outside actions is never touched. A path it
-// cannot follow (used with index, range, with or a variable, whose fields moved) or that has no
+// rewrites the field chains it finds in actions, and the literal keys of sprig's dig on template data
+// (dig "spec" "instance" "userdata" "" .hardware), so text outside actions is never touched. A path it
+// cannot follow (used whole, with index, range, with or a variable, whose fields moved) or that has no
 // equivalent is left as it is and reported. Text that is not a valid template is returned as it was,
 // reported once.
 //
@@ -238,6 +241,9 @@ func (w *pathWalker) walk(n parse.Node) {
 			w.walk(c)
 		}
 	case *parse.CommandNode:
+		if w.dig(n) {
+			return
+		}
 		for _, a := range n.Args {
 			w.walk(a)
 		}
@@ -267,7 +273,7 @@ func (w *pathWalker) branch(b *parse.BranchNode) {
 // chain handles one field chain: ident is the chain's segments, and prefix what precedes its first dot in
 // the source.
 func (w *pathWalker) chain(pos int, ident []string, prefix string) {
-	if len(ident) < 2 || (ident[0] != "hardware" && ident[0] != "workflow") {
+	if len(ident) == 0 || (ident[0] != "hardware" && ident[0] != "workflow") {
 		return
 	}
 	shown := prefix + "." + strings.Join(ident, ".")
@@ -291,4 +297,95 @@ func (w *pathWalker) chain(pos int, ident []string, prefix string) {
 	case moved:
 		w.edits = append(w.edits, textEdit{pos: pos, end: pos + len(shown), text: prefix + "." + ident[0] + "." + strings.Join(to, ".")})
 	}
+}
+
+// dig handles a call of sprig's dig on template data: dig "spec" "instance" "userdata" "" .hardware reads
+// the path .hardware.spec.instance.userdata, so its literal keys are rewritten as that path's segments are,
+// and the data argument's own chain as any other chain. It reports whether cmd is such a call; any other
+// command is walked as usual.
+func (w *pathWalker) dig(cmd *parse.CommandNode) bool {
+	// dig, at least one key, the default, and the data.
+	if len(cmd.Args) < 4 {
+		return false
+	}
+	if id, ok := cmd.Args[0].(*parse.IdentifierNode); !ok || id.Ident != "dig" {
+		return false
+	}
+	var (
+		ident  []string
+		prefix string
+		pos    int
+	)
+	switch d := cmd.Args[len(cmd.Args)-1].(type) {
+	case *parse.FieldNode:
+		ident, pos = d.Ident, int(d.Pos)
+	case *parse.VariableNode:
+		if len(d.Ident) < 2 || d.Ident[0] != "$" {
+			return false
+		}
+		ident, prefix, pos = d.Ident[1:], "$", int(d.Pos)
+	default:
+		return false
+	}
+	if ident[0] != "hardware" && ident[0] != "workflow" {
+		return false
+	}
+	keys := cmd.Args[1 : len(cmd.Args)-2]
+	w.walk(cmd.Args[len(cmd.Args)-2])
+
+	var (
+		lits []string
+		strs []*parse.StringNode
+	)
+	for _, k := range keys {
+		s, ok := k.(*parse.StringNode)
+		if !ok {
+			// The path depends on data, so it is only known as far as the chain.
+			for _, k := range keys {
+				w.walk(k)
+			}
+			w.chain(pos, ident, prefix)
+			return true
+		}
+		lits = append(lits, s.Text)
+		strs = append(strs, s)
+	}
+
+	full := append(slices.Clone(ident[1:]), lits...)
+	shown := prefix + "." + ident[0] + "." + strings.Join(full, ".")
+	to, moved, problem := rewritePath(ident[0], full)
+	switch {
+	case problem != "":
+		w.addf(shown, "%s", problem)
+		return true
+	case !moved:
+		return true
+	}
+
+	chainTo, chainMoved, _ := rewritePath(ident[0], ident[1:])
+	if !chainMoved {
+		chainTo = ident[1:]
+	}
+	if len(to) <= len(chainTo) || !slices.Equal(to[:len(chainTo)], chainTo) {
+		w.addf(shown, "is read with dig, whose keys cannot name its new path %s.%s.%s", prefix, ident[0], strings.Join(to, "."))
+		return true
+	}
+	newKeys := to[len(chainTo):]
+	if !slices.Equal(newKeys, lits) {
+		first, last := strs[0], strs[len(strs)-1]
+		start, end := int(first.Pos), int(last.Pos)+len(last.Quoted)
+		if end > len(w.src) || w.src[start:start+len(first.Quoted)] != first.Quoted || w.src[int(last.Pos):end] != last.Quoted {
+			w.addf(shown, "could not be located in the template")
+			return true
+		}
+		quoted := make([]string, len(newKeys))
+		for i, k := range newKeys {
+			quoted[i] = strconv.Quote(k)
+		}
+		w.edits = append(w.edits, textEdit{pos: start, end: end, text: strings.Join(quoted, " ")})
+	}
+	if chainMoved {
+		w.chain(pos, ident, prefix)
+	}
+	return true
 }
