@@ -3,8 +3,9 @@
 package legacy
 
 import (
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"net/http"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type Connection struct {
