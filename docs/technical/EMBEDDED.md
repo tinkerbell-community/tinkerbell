@@ -9,15 +9,16 @@ The following embedded services are available:
 
 ## Building Tinkerbell with embedded services
 
-Embedded builds use the `embedded` Go build tag. The release flow builds them with GoReleaser as the `tinkerbell-embedded` binary and as the `-embedded` container image tags (for example `ghcr.io/tinkerbell-community/tinkerbell:latest-embedded`). To build one yourself:
+To build Tinkerbell with all embedded services, you need to set the `GO_TAGS` Make variable to `embedded`. For example:
 
 ```bash
-# This builds the Tinkerbell, Tinkerbell embedded and Tink Agent binaries for both amd64 and arm64.
-# The built binaries are located in dist/, for example dist/tinkerbell-embedded_linux_amd64_v1/tinkerbell-embedded
-make build
+# This builds Tinkerbell with all embedded services using the Host architecture.
+# The built binary is located here: out/tinkerbell
+make build GO_TAGS=embedded
 
-# This builds only the embedded binary for the host architecture.
-go build -tags embedded -o out/tinkerbell-embedded ./cmd/tinkerbell
+# This builds Tinkerbell with all embedded services for both amd64 and arm64 architectures.
+# The built binaries are located here: out/tinkerbell-linux-amd64, out/tinkerbell-linux-arm64
+make cross-compile GO_TAGS=embedded
 
 # Run the Tinkerbell service with all embedded services using the `go run` command.
 sudo -E go run -tags=embedded ./cmd/tinkerbell
@@ -121,7 +122,7 @@ The following is a working example of running Tinkerbell with all embedded servi
 # The Kubernetes API server certificates are generated in ./tinkerbell-pki on first start.
 export TINKERBELL_ETCD_SERVERS=http://localhost:2379
 export TINKERBELL_LOGGING_FORMAT=json
-export TINKERBELL_IPXE_HTTP_SCRIPT_EXTRA_KERNEL_ARGS=tink_worker_image=ghcr.io/tinkerbell-community/tink-agent:latest
+export TINKERBELL_IPXE_HTTP_SCRIPT_EXTRA_KERNEL_ARGS=tink_worker_image=ghcr.io/tinkerbell/tink-agent:latest
 export OSIE_NGINX_PORT=32768
 export TINKERBELL_IPXE_HTTP_SCRIPT_OSIE_URL=http://"${HOST_IP:-$(hostname -I | awk '{print $1}')}":"${OSIE_NGINX_PORT}"
 # Smee appends -<arch> to these names.
@@ -140,7 +141,7 @@ docker run -d --name image-server -p "${OSIE_NGINX_PORT}":80 -v "${PWD}"/captain
 
 # Run Tinkerbell
 # sudo is needed as ports for things like TFTP and DHCP are by default privileged ports.
-sudo -E ./out/tinkerbell-embedded
+sudo -E ./tinkerbell-embedded-linux-amd64
 
 # In a different terminal, use the kubeconfig generated on first start.
 # It is only readable by its owner, root when Tinkerbell is run with sudo.

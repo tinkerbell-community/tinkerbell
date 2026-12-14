@@ -4,9 +4,7 @@ modules:
   - path: pkg/proto
 lint:
   use:
-    - MINIMAL
-  except:
-    - PACKAGE_DIRECTORY_MATCH
+    - STANDARD
 breaking:
   use:
     - FILE
