@@ -11,7 +11,6 @@ import (
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	bmcv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
-	"github.com/tinkerbell/tinkerbell/crd"
 	"github.com/tinkerbell/tinkerbell/pkg/kubeapi"
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -235,11 +234,8 @@ func ternary[T any](condition bool, valueIfTrue, valueIfFalse T) T {
 	return valueIfFalse
 }
 
-// applyCacheOptions restricts the cache to namespaces, when there are any, and leaves the migration backup
-// Secrets out of it: the backend reads BMC credentials Secrets through the cached client, while the CRD
-// migration writes one Secret per object, each with the object's full JSON.
+// applyCacheOptions restricts the cache to namespaces, when there are any.
 func applyCacheOptions(o *cache.Options, namespaces []string) {
-	crd.SkipBackupSecrets(o)
 	if len(namespaces) > 0 {
 		o.DefaultNamespaces = make(map[string]cache.Config, len(namespaces))
 		for _, ns := range namespaces {

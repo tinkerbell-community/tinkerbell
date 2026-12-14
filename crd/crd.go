@@ -4,7 +4,6 @@ import (
 	"context"
 	"embed"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/avast/retry-go/v4"
 	"github.com/go-logr/logr"
-	"github.com/tinkerbell/tinkerbell/api/conversion"
 	apiv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	v1 "k8s.io/apiextensions-apiserver/pkg/client/applyconfiguration/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
@@ -50,12 +48,6 @@ type Tinkerbell struct {
 	webhook    *ConversionWebhook
 	// removeDeprecated enables RemoveDeprecated; see WithDeprecatedCRDRemoval.
 	removeDeprecated bool
-	// AllowLossy lets the migration of stored objects to upstream's v1alpha2 shape (MigrateShape) drop what has no
-	// place in the new shape, instead of failing; see WithLossyMigration.
-	AllowLossy bool
-	// backupNamespace is the namespace of the Secrets that hold the backups of MigrateShape; see
-	// WithBackupNamespace.
-	backupNamespace string
 	// kube reads and patches the objects RemoveDeprecated checks. It is created
 	// from the rest config when deprecated CRD removal is enabled.
 	kube client.Client
@@ -68,6 +60,8 @@ const (
 	GroupBMC = "bmc.tinkerbell.org"
 
 	fieldManager = "Tinkerbell CLI"
+	// migrationFieldManager writes the objects MigrateStorage rewrites.
+	migrationFieldManager = "tinkerbell-storage-migration"
 
 	// storageMigrationWait bounds how long MigrateStorage keeps retrying an
 	// object type whose objects it cannot read or rewrite. Reading them needs the
@@ -77,7 +71,7 @@ const (
 )
 
 // AvailableVersions lists all supported CRD API versions.
-var AvailableVersions = []string{"v1alpha1", versionV1Alpha2}
+var AvailableVersions = []string{"v1alpha1", "v1alpha2"}
 
 // TinkerbellDefaults contains every Tinkerbell CRD, as installed: kinds that
 // exist in both API versions are served in both and stored as v1alpha2, with
@@ -180,26 +174,6 @@ func WithDeprecatedCRDRemoval() ConfigOption {
 	}
 }
 
-// WithLossyMigration lets MigrateShape write an object whose stored shape has fields that upstream's v1alpha2
-// shape cannot hold (a credentials Secret in another namespace, an interface without a valid MAC, ...). The
-// dropped paths are noted in the annotation tinkerbell.org/migration-dropped and a Warning Event is recorded.
-// Without it, the migration fails, lists every such object and changes nothing.
-func WithLossyMigration() ConfigOption {
-	return func(t *Tinkerbell) {
-		t.AllowLossy = true
-	}
-}
-
-// WithBackupNamespace sets the namespace in which MigrateShape keeps its backup Secrets: Tinkerbell's own, where
-// the chart grants Secret create, get and update, and nowhere else. Every backup lives there, whatever the
-// namespace of the object it holds, and the backup says which object that was (see backup). Without it
-// MigrateShape fails, before it writes anything, when an object needs a backup.
-func WithBackupNamespace(namespace string) ConfigOption {
-	return func(t *Tinkerbell) {
-		t.backupNamespace = namespace
-	}
-}
-
 // logrWarningHandler adapts a logr.Logger to the rest.WarningHandler interface.
 type logrWarningHandler struct {
 	logger logr.Logger
@@ -268,10 +242,7 @@ func (t *Tinkerbell) objectClients() error {
 }
 
 // MigrateAndReady installs or upgrades the CRDs, waits for them to be
-// established, and then rewrites existing objects into the storage version and
-// into upstream's v1alpha2 shape (MigrateShape). Until the objects have that
-// shape the CRDs of Hardware, Workflows, Tasks, Policies and bmc Jobs are
-// bridges that accept any v1alpha2 spec and status.
+// established, and then rewrites existing objects into the storage version.
 // With WithDeprecatedCRDRemoval, it then removes the CRDs of the kinds that only
 // exist in v1alpha1 whose objects have all moved to v1alpha2.
 func (t Tinkerbell) MigrateAndReady(ctx context.Context) error {
@@ -283,9 +254,6 @@ func (t Tinkerbell) MigrateAndReady(ctx context.Context) error {
 	}
 	if err := t.MigrateStorage(ctx); err != nil {
 		return err
-	}
-	if err := t.MigrateShape(ctx); err != nil {
-		return fmt.Errorf("moving the stored objects to upstream's v1alpha2 shape: %w", err)
 	}
 	if t.removeDeprecated {
 		return t.RemoveDeprecated(ctx)
@@ -303,11 +271,7 @@ func (t Tinkerbell) Migrate(ctx context.Context) error {
 			}
 			continue
 		}
-		mode, err := t.crdModeOf(ctx, name)
-		if err != nil {
-			return err
-		}
-		if err := t.installCRD(ctx, name, raw, mode); err != nil {
+		if err := t.installCRD(ctx, raw); err != nil {
 			return err
 		}
 	}
@@ -315,10 +279,8 @@ func (t Tinkerbell) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// installCRD applies the CRD raw: it is created, or updated when applying fails. For the CRDs whose objects change
-// shape (see MigrateShape), mode says whether it is the bridge or the strict CRD, which then carries the
-// annotation tinkerbell.org/storage-schema.
-func (t Tinkerbell) installCRD(ctx context.Context, name string, raw []byte, mode crdMode) error {
+// installCRD applies the CRD raw: it is created, or updated when applying fails.
+func (t Tinkerbell) installCRD(ctx context.Context, raw []byte) error {
 	decoder := yaml.NewDecodingSerializer(unstructured.UnstructuredJSONScheme)
 	obj := &unstructured.Unstructured{}
 	if _, _, err := decoder.Decode(raw, nil, obj); err != nil {
@@ -326,11 +288,6 @@ func (t Tinkerbell) installCRD(ctx context.Context, name string, raw []byte, mod
 	}
 	if err := t.setConversion(obj); err != nil {
 		return err
-	}
-	if isShapeCRD(name) {
-		if err := setShapeSchema(obj, mode); err != nil {
-			return fmt.Errorf("failed to prepare CRD %s: %w", name, err)
-		}
 	}
 
 	// Try apply, if that fails, try create. Apply only works if the CRD already exists.
@@ -462,7 +419,6 @@ func (t Tinkerbell) rewrite(ctx context.Context, c *apiv1.CustomResourceDefiniti
 			item := &list.Items[i]
 			if err := retry.Do(func() error {
 				ri := res.Namespace(item.GetNamespace())
-				stampShape(c, item)
 				_, err := ri.Update(ctx, item, metav1.UpdateOptions{FieldManager: migrationFieldManager})
 				if err == nil || isNotFound(err) {
 					return nil
@@ -490,35 +446,6 @@ func (t Tinkerbell) rewrite(ctx context.Context, c *apiv1.CustomResourceDefiniti
 		}
 		opts.Continue = list.GetContinue()
 	}
-}
-
-// stampShape marks an object of a CRD whose objects change shape (MigrateShape) as having upstream's shape, when
-// it was read through the conversion webhook from v1alpha1: the webhook produces upstream's shape, and always
-// leaves its v1alpha1 stash with the current schema. A CRD whose earlier storage migration was interrupted lists
-// v1alpha1 while some objects are already stored in the fork's earlier v1alpha2 shape; those have no such stash
-// and are left for MigrateShape.
-func stampShape(c *apiv1.CustomResourceDefinition, item *unstructured.Unstructured) {
-	if !isShapeCRD(c.Name) || !slices.Contains(c.Status.StoredVersions, "v1alpha1") || !convertedByWebhook(item) {
-		return
-	}
-	ann := item.GetAnnotations()
-	if ann == nil {
-		ann = map[string]string{}
-	}
-	ann[AnnotationAPIShape] = shapeCurrent
-	item.SetAnnotations(ann)
-}
-
-// convertedByWebhook reports whether item carries the v1alpha1 stash this release's conversion writes.
-func convertedByWebhook(item *unstructured.Unstructured) bool {
-	v, ok := item.GetAnnotations()[conversion.AnnotationV1Alpha1]
-	if !ok {
-		return false
-	}
-	var head struct {
-		Schema string `json:"schema"`
-	}
-	return json.Unmarshal([]byte(v), &head) == nil && head.Schema == conversion.StashSchema
 }
 
 func (t Tinkerbell) setStoredVersions(ctx context.Context, name, version string) error {
@@ -605,7 +532,7 @@ func (t Tinkerbell) update(ctx context.Context, obj *unstructured.Unstructured) 
 	crdef.ResourceVersion = existingCRD.ResourceVersion
 	crdef.UID = existingCRD.UID
 	crdef.CreationTimestamp = existingCRD.CreationTimestamp
-	// Keep what others annotated, such as the schema the stored objects have.
+	// Keep what others annotated.
 	for k, v := range existingCRD.Annotations {
 		if _, ok := crdef.Annotations[k]; !ok {
 			if crdef.Annotations == nil {

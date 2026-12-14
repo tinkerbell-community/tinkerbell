@@ -170,8 +170,8 @@ func IsTemplate(text string) bool {
 	return err == nil
 }
 
-// RewriteTemplatePaths rewrites the template paths in text that name fields the move to upstream's shape
-// renamed, as listed in HW 3.6 and WF 2.3: .workflow.spec.globals.templateMap.x is .workflow.spec.vars.x,
+// RewriteTemplatePaths rewrites the template paths in text that name fields the move from the fork's earlier
+// v1alpha2 shape to upstream's renamed, as listed in HW 3.6 and WF 2.3: .workflow.spec.globals.templateMap.x is .workflow.spec.vars.x,
 // .hardware.spec.arch is .hardware.spec.platform.arch, and so on. It reads text as a Go template and
 // rewrites the field chains it finds in actions, and the literal keys of sprig's dig on template data
 // (dig "spec" "instance" "userdata" "" .hardware), so text outside actions is never touched. A path it
@@ -179,9 +179,8 @@ func IsTemplate(text string) bool {
 // equivalent is left as it is and reported. Text that is not a valid template is returned as it was,
 // reported once.
 //
-// The storage migration rewrites stored Task, Workflow, Policy and Hardware text with it; clients that keep
-// template text of their own (Cluster API Provider Tinkerbell's inline Tasks) rewrite it before they create
-// objects from it.
+// Clients that keep template text of their own, written against the earlier paths (Cluster API Provider
+// Tinkerbell's inline Tasks), rewrite it before they create objects from it.
 func RewriteTemplatePaths(text string) (string, []TemplatePathProblem, error) {
 	if !strings.Contains(text, "{{") {
 		return text, nil, nil
