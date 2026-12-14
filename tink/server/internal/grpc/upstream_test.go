@@ -120,15 +120,16 @@ func upstreamHandler(b Backend) *Handler {
 	return &Handler{Logger: logr.Discard(), Backend: b, NowFunc: func() time.Time { return testNow }}
 }
 
-// actionReport is an Agent's report of an Action's state.
-func actionReport(workflow, agent, task, action string, state proto.ActionStatusRequest_StateType) *proto.ActionStatusRequest {
+// actionReport is an Agent's report that an Action of the task 01JTASKULIDTASK00000000000 of the Workflow
+// tinkerbell/node-1-install succeeded.
+func actionReport(agent, action string) *proto.ActionStatusRequest {
 	return &proto.ActionStatusRequest{
-		WorkflowId:        toPtr(workflow),
+		WorkflowId:        toPtr("tinkerbell/node-1-install"),
 		AgentId:           toPtr(agent),
-		TaskId:            toPtr(task),
+		TaskId:            toPtr("01JTASKULIDTASK00000000000"),
 		ActionId:          toPtr(action),
 		ActionName:        toPtr("stream"),
-		ActionState:       toPtr(state),
+		ActionState:       toPtr(proto.ActionStatusRequest_SUCCESS),
 		ExecutionStart:    timestamppb.New(testNow.Add(-30 * time.Second)),
 		ExecutionStop:     timestamppb.New(testNow),
 		ExecutionDuration: toPtr("30s"),
@@ -164,13 +165,12 @@ func succeeded(wf *v1alpha2.Workflow) metav1.ConditionStatus {
 func TestReportByULIDsAfterMigration(t *testing.T) {
 	const (
 		agent  = "00:11:22:33:44:55"
-		taskID = "01JTASKULIDTASK00000000000"
 		action = "01JTASKULIDACTION000000000"
 	)
 	b := newFakeBackend(readFixture(t, "workflow-running.upstream.json"))
 	h := upstreamHandler(b)
 
-	if _, err := h.ReportActionStatus(context.Background(), actionReport("tinkerbell/node-1-install", agent, taskID, action, proto.ActionStatusRequest_SUCCESS)); err != nil {
+	if _, err := h.ReportActionStatus(context.Background(), actionReport(agent, action)); err != nil {
 		t.Fatalf("ReportActionStatus: %v", err)
 	}
 	wf := b.workflow("tinkerbell", "node-1-install")
@@ -189,7 +189,7 @@ func TestReportByULIDsAfterMigration(t *testing.T) {
 
 	// The Agent retries a report whose answer it lost: it is accepted, and changes nothing.
 	before := wf.DeepCopy()
-	if _, err := h.ReportActionStatus(context.Background(), actionReport("tinkerbell/node-1-install", agent, taskID, action, proto.ActionStatusRequest_SUCCESS)); err != nil {
+	if _, err := h.ReportActionStatus(context.Background(), actionReport(agent, action)); err != nil {
 		t.Fatalf("retried ReportActionStatus: %v", err)
 	}
 	if after := b.workflow("tinkerbell", "node-1-install"); !apiequal(before.Status, after.Status) {
@@ -197,12 +197,12 @@ func TestReportByULIDsAfterMigration(t *testing.T) {
 	}
 
 	// An unknown ULID is not the Agent's Action.
-	_, err := h.ReportActionStatus(context.Background(), actionReport("tinkerbell/node-1-install", agent, taskID, "01JNOSUCHACTION00000000000", proto.ActionStatusRequest_SUCCESS))
+	_, err := h.ReportActionStatus(context.Background(), actionReport(agent, "01JNOSUCHACTION00000000000"))
 	if status.Code(err) != codes.NotFound {
 		t.Errorf("unknown action: err = %v, want NotFound", err)
 	}
 	// Another Agent's report is not either.
-	_, err = h.ReportActionStatus(context.Background(), actionReport("tinkerbell/node-1-install", "aa:aa:aa:aa:aa:aa", taskID, action, proto.ActionStatusRequest_SUCCESS))
+	_, err = h.ReportActionStatus(context.Background(), actionReport("aa:aa:aa:aa:aa:aa", action))
 	if status.Code(err) != codes.NotFound {
 		t.Errorf("another Agent: err = %v, want NotFound", err)
 	}
