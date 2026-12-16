@@ -186,10 +186,6 @@ The CRDs from v0.6.2 have been updated in v0.19.x. There is no action required f
 > [!Note]
 > To disable automatic CRD migrations, use the flag `--set "deployment.envs.globals.enableCRDMigrations=false"` during deployment. If disabled, you must manually update CRDs (not covered in this guide).
 
-## Upgrading from the last fork release (v0.28.x)
-
-The first start moves every stored Hardware, Workflow, Task, Policy and bmc Job to upstream's `v1alpha2` shape and takes a backup Secret of each in the release namespace (`kubectl get secret -n <namespace> -l tinkerbell.org/migration-backup=2`). The chart grants Secret `create`, `get` and `update` in that namespace only, through a Role that exists while `enableCRDMigrations` is true. Scale every client that writes these objects to zero first (Cluster API Provider Tinkerbell, the BMC discovery controller, Flux or Argo CD syncs, Terraform), keep `deployment.replicas: 1` and the default rolling update (`maxSurge: 0`), and wait for the pod to become ready. An object that cannot be moved without losing data stops the migration and is listed in the log; `--set deployment.envs.globals.migrationAllowLossy=true` (`TINKERBELL_MIGRATION_ALLOW_LOSSY`) lets it proceed and notes what it dropped. The procedure, the backups and how to roll back are in [Moving from v1alpha1 to v1alpha2](../../docs/technical/v1alpha2/MIGRATION.md).
-
 ## Additional Resources
 
 - [Tinkerbell Documentation](https://tinkerbell.org)

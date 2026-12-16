@@ -111,10 +111,9 @@ func capture(t *testing.T, hw *v1alpha2.Hardware, lookupID string, ips []string)
 	return out
 }
 
-// TestNoCloudFromUpstreamShape compares what Tootles serves for the fixtures, after migration to
-// upstream's v1alpha2 shape, with what the fork served for them before (golden files captured from
-// 8c090ce5). The *.upstream.json fixtures are kept equal to the migration of the old-shape fixtures
-// by crd/internal/migrate/tootles_fixture_test.go. UPDATE_TOOTLES_GOLDEN=1 rewrites the golden files.
+// TestNoCloudFromUpstreamShape compares what Tootles serves for the fixtures (*.upstream.json, in
+// upstream's v1alpha2 shape) with what the fork served for them before (golden files captured from
+// 8c090ce5). UPDATE_TOOTLES_GOLDEN=1 rewrites the golden files.
 func TestNoCloudFromUpstreamShape(t *testing.T) {
 	for _, tc := range goldenCases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -43,19 +43,12 @@ type GlobalConfig struct {
 	// in v1alpha1 once their objects have moved to v1alpha2. It needs
 	// EnableCRDMigrations.
 	EnableDeprecatedCRDRemoval bool
-	// MigrationAllowLossy lets the CRD migration drop the parts of stored
-	// objects that have no place in upstream's v1alpha2 shape. It needs
-	// EnableCRDMigrations.
-	MigrationAllowLossy bool
-	// MigrationBackupNamespace is the namespace the CRD migration writes its
-	// backup Secrets in. Empty means the pod's namespace, else "default".
-	MigrationBackupNamespace string
-	MemlimitRatio            float64
-	EmbeddedGlobalConfig     EmbeddedGlobalConfig
-	BackendKubeOptions       BackendKubeOptions
-	ConversionWebhook        ConversionWebhookConfig
-	TLS                      TLSConfig
-	PrintVersion             bool
+	MemlimitRatio              float64
+	EmbeddedGlobalConfig       EmbeddedGlobalConfig
+	BackendKubeOptions         BackendKubeOptions
+	ConversionWebhook          ConversionWebhookConfig
+	TLS                        TLSConfig
+	PrintVersion               bool
 }
 
 type EmbeddedGlobalConfig struct {
@@ -132,8 +125,6 @@ func RegisterGlobal(fs *Set, gc *GlobalConfig) {
 	fs.Register(EnableUI, ffval.NewValueDefault(&gc.EnableUI, gc.EnableUI))
 	fs.Register(EnableCRDMigrations, ffval.NewValueDefault(&gc.EnableCRDMigrations, gc.EnableCRDMigrations))
 	fs.Register(EnableDeprecatedCRDRemoval, ffval.NewValueDefault(&gc.EnableDeprecatedCRDRemoval, gc.EnableDeprecatedCRDRemoval))
-	fs.Register(MigrationAllowLossy, ffval.NewValueDefault(&gc.MigrationAllowLossy, gc.MigrationAllowLossy))
-	fs.Register(MigrationBackupNamespace, ffval.NewValueDefault(&gc.MigrationBackupNamespace, gc.MigrationBackupNamespace))
 	fs.Register(LogLevelConfig, ffval.NewValueDefault(&gc.LogLevel, gc.LogLevel))
 	fs.Register(OTELEndpoint, ffval.NewValueDefault(&gc.OTELEndpoint, gc.OTELEndpoint))
 	fs.Register(OTELInsecure, ffval.NewValueDefault(&gc.OTELInsecure, gc.OTELInsecure))
@@ -321,16 +312,6 @@ var EnableCRDMigrations = Config{
 var EnableDeprecatedCRDRemoval = Config{
 	Name:  "enable-deprecated-crd-removal",
 	Usage: "with --enable-crd-migrations, remove the CRDs of the kinds that only exist in v1alpha1 (Template, WorkflowRuleSet, bmc Machine and Task) once their objects have moved to v1alpha2; clients that still create those kinds must move to v1alpha2 first",
-}
-
-var MigrationAllowLossy = Config{
-	Name:  "migration-allow-lossy",
-	Usage: "with --enable-crd-migrations, let the move of stored objects to upstream's v1alpha2 shape drop what has no place in it (a credentials Secret in another namespace, an interface without a valid MAC, ...), noting the dropped paths in the annotation tinkerbell.org/migration-dropped; without it the migration fails and lists the objects; it does not override an object whose backup does not fit in a Secret",
-}
-
-var MigrationBackupNamespace = Config{
-	Name:  "migration-backup-namespace",
-	Usage: "with --enable-crd-migrations, the namespace the move of stored objects to upstream's v1alpha2 shape writes its backup Secrets in (one per object); default: the namespace of Tinkerbell's pod, or default outside a pod; Tinkerbell needs to create, get and update Secrets there",
 }
 
 var ConversionWebhookBindAddr = Config{

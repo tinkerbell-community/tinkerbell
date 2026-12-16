@@ -25,7 +25,7 @@ import (
 // StashSchema is the version of the stash JSON. A stash without it was written before the fork took
 // upstream's v1alpha2 shape: its spec has the old fields and cannot be decoded into the new types, so it
 // is ignored (never restored) and the object converts from its own fields alone. Conversions write the
-// current schema, and the storage migration rewrites the stashes it finds.
+// current schema.
 const StashSchema = "2"
 
 const (

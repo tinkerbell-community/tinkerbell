@@ -3,6 +3,7 @@ package conversion
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -337,5 +338,18 @@ func TestWorkflowRuleSetToPolicySplitsOR(t *testing.T) {
 	}
 	if !jsonEqual(t, `{"cpu":{"totalCores":[8]}}`, string(rules[0].AttributesPattern.Raw)) || !jsonEqual(t, `{"memory":{"totalBytes":[1024]}}`, string(rules[1].AttributesPattern.Raw)) {
 		t.Errorf("patterns: %s %s", rules[0].AttributesPattern.Raw, rules[1].AttributesPattern.Raw)
+	}
+}
+
+func TestProviderNameToV1Alpha2(t *testing.T) {
+	got, ok := ProviderNameToV1Alpha2("IPMI")
+	if !ok || !slices.Equal(got, []bmcv2.ProviderName{bmcv2.ProviderNameIPMITool, bmcv2.ProviderNameIPMI}) {
+		t.Fatalf("ipmi = %v, %v", got, ok)
+	}
+	if got, ok := ProviderNameToV1Alpha2("gofish"); !ok || !slices.Equal(got, []bmcv2.ProviderName{bmcv2.ProviderNameRedfish}) {
+		t.Fatalf("gofish = %v, %v", got, ok)
+	}
+	if _, ok := ProviderNameToV1Alpha2("nope"); ok {
+		t.Fatal("unknown provider name was accepted")
 	}
 }

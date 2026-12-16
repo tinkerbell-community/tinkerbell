@@ -426,6 +426,17 @@ func sameNamespace(what, ns, name, want string, check bool) error {
 
 // providerNames are the v1alpha1 provider names, lower case, as v1alpha2 spells them. bmclib registers
 // two IPMI providers, and v1alpha1's "ipmi" names both.
+// ProviderNameToV1Alpha2 returns the v1alpha2 provider names of a v1alpha1 provider name (case
+// insensitive), and false for a name v1alpha2 does not know. One name can be several providers: "ipmi"
+// is both bmclib IPMI providers.
+func ProviderNameToV1Alpha2(name string) ([]bmcv2.ProviderName, bool) {
+	names, ok := providerNames[strings.ToLower(name)]
+	if !ok {
+		return nil, false
+	}
+	return append([]bmcv2.ProviderName(nil), names...), true
+}
+
 var providerNames = map[string][]bmcv2.ProviderName{
 	"ipmi":          {bmcv2.ProviderNameIPMITool, bmcv2.ProviderNameIPMI},
 	"ipmitool":      {bmcv2.ProviderNameIPMITool},

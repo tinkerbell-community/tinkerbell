@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -50,12 +49,6 @@ type Backend interface {
 	HardwareFilterer
 	HardwareUpdater
 	HardwareInBandAttributesApplier
-	StorageSchemaReader
-}
-
-// StorageSchemaReader reports whether the shape migration has completed.
-type StorageSchemaReader interface {
-	StorageSchemaCurrent(ctx context.Context) (bool, error)
 }
 
 type WorkflowCreator interface {
@@ -108,13 +101,6 @@ type Handler struct {
 	Backend          Backend
 	NowFunc          func() time.Time
 	AutoCapabilities AutoCapabilities
-	// RequireStorageSchema makes the handlers answer Unavailable until the CRDs carry the annotation
-	// tinkerbell.org/storage-schema "2". Set it only when this process runs the CRD migrations, which are
-	// what set the annotation; otherwise nothing would ever set it and the gate would never open.
-	RequireStorageSchema bool
-
-	// schemaCurrent is set once the backend reported the shape migration completed, which it never undoes.
-	schemaCurrent atomic.Bool
 
 	proto.UnimplementedWorkflowServiceServer
 }
@@ -141,27 +127,6 @@ func (h *Handler) now() metav1.Time {
 	return metav1.Now()
 }
 
-// requireCurrentSchema returns an Unavailable status until the shape migration has completed: the CRDs
-// carry the annotation tinkerbell.org/storage-schema "2". Until then the Workflows in storage may still
-// have the earlier shape, which the handlers neither read nor write. The Agent retries with backoff.
-// The gate applies only when RequireStorageSchema is set, that is when this process runs the migrations.
-func (h *Handler) requireCurrentSchema(ctx context.Context) error {
-	if !h.RequireStorageSchema || h.schemaCurrent.Load() {
-		return nil
-	}
-	current, err := h.Backend.StorageSchemaCurrent(ctx)
-	if err != nil {
-		journal.Log(ctx, "error reading the storage schema", "error", err)
-		return errors.Join(ErrBackendRead, status.Errorf(codes.Unavailable, "error reading the storage schema: %v", err))
-	}
-	if !current {
-		journal.Log(ctx, "the shape migration has not completed")
-		return status.Error(codes.Unavailable, "the storage migration has not completed")
-	}
-	h.schemaCurrent.Store(true)
-	return nil
-}
-
 func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*proto.ActionResponse, error) {
 	select {
 	case <-ctx.Done():
@@ -177,9 +142,6 @@ func (h *Handler) GetAction(ctx context.Context, req *proto.ActionRequest) (*pro
 	if req.GetAgentId() == "" {
 		journal.Log(ctx, "invalid Agent ID")
 		return nil, status.Errorf(codes.InvalidArgument, "invalid Agent ID")
-	}
-	if err := h.requireCurrentSchema(ctx); err != nil {
-		return nil, err
 	}
 
 	attrs := convert(req.GetAgentAttributes())
@@ -569,9 +531,6 @@ func (h *Handler) ReportActionStatus(ctx context.Context, req *proto.ActionStatu
 	if req.GetActionId() == "" {
 		return nil, status.Errorf(codes.InvalidArgument, errInvalidActionName)
 	}
-	if err := h.requireCurrentSchema(ctx); err != nil {
-		return nil, err
-	}
 	// 2. Get the workflow
 	wf, err := h.Backend.ReadWorkflow(ctx, name, namespace)
 	if err != nil {
@@ -581,7 +540,7 @@ func (h *Handler) ReportActionStatus(ctx context.Context, req *proto.ActionStatu
 		return nil, errors.Join(ErrBackendRead, status.Errorf(codes.Internal, "error getting workflow: %v", err))
 	}
 	// 3. Find the Action in the workflow from the request: by the ULIDs of its task and itself, the ones
-	// the Agent was given, which the storage migration keeps.
+	// the Agent was given.
 	for ti := range wf.Status.Tasks {
 		task := &wf.Status.Tasks[ti]
 		if string(task.ID) != req.GetTaskId() || task.AgentID != req.GetAgentId() {

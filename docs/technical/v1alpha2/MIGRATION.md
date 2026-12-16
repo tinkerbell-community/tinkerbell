@@ -3,72 +3,28 @@
 Tinkerbell stores its objects as `v1alpha2`, upstream's `v1alpha2` types plus the few fork
 extensions listed in [FORK_EXTENSIONS.md](FORK_EXTENSIONS.md), and still serves `v1alpha1`, so
 existing clients (Cluster API Provider Tinkerbell, the BMC discovery controller, manifests, scripts)
-keep working while they move to `v1alpha2`. This document describes how to upgrade from the last
-release that stored the fork's earlier `v1alpha2` shape, how the two versions map, and what does not
-carry over.
+keep working while they move to `v1alpha2`. This document describes what happens on upgrade, how the
+two versions map, and what does not carry over.
 
-## Upgrading from the last fork release (v0.28.x)
+## Upgrading from a release that stored the fork's earlier v1alpha2
 
-This release takes upstream's `v1alpha2` types (Tinkerbell PR #797) and moves the objects stored in
-the cluster to them at startup. It is one release, with no period in which both shapes are served:
-the `v1alpha2` shape of the earlier fork releases is not readable by this one, and the other way
-round. `v1alpha1` clients are not affected, apart from [the changes below](#behavior-that-changes).
-Clients that read or write `v1alpha2` have to change in the same release; see
-[Changes in other repositories](#changes-in-other-repositories-made-in-the-same-release).
+Fork releases v0.27.x and v0.28.x stored an earlier `v1alpha2` shape. v0.29.x moved those objects
+to upstream's shape at startup; later releases no longer do, and cannot read the earlier shape.
+Upgrade such a cluster to v0.29.x first, following that release's MIGRATION.md, wait until its pod
+is ready and every Hardware, Workflow, Task, Policy and bmc Job CRD carries the annotation
+`tinkerbell.org/storage-schema: "2"`, and only then upgrade to this release. The paths that changed
+between the two shapes are listed in [Fields that moved](#fields-that-moved).
 
-### Procedure
+The annotations `tinkerbell.org/storage-schema`, `tinkerbell.org/api-shape` and
+`tinkerbell.org/migration-dropped` that v0.29.x left on CRDs and objects are no longer read. The
+backup Secrets it wrote (label `tinkerbell.org/migration-backup=2`, in Tinkerbell's namespace) are
+not read either; delete them once you will not roll back to v0.28.x:
 
-1. **Read [Behavior that changes](#behavior-that-changes)**, and take your usual backup of the
-   cluster (etcd or Velero). Tinkerbell backs up what it rewrites (see [Backups](#backups)), but only
-   inside the cluster.
-2. **Scale every writer of Tinkerbell objects to zero**: Cluster API Provider Tinkerbell (CAPT),
-   the BMC discovery controller, and whatever else creates or updates Hardware, Workflows, Tasks,
-   Policies, bmc Jobs or bmc Machines. Suspend Flux or Argo CD syncs of those objects, and hold
-   Terraform applies that manage them. Leave the Tink Agents running: a running Workflow keeps
-   running, and the Agents retry their reports until the new pod is ready.
-   A writer left running is not safe. An object a client writes in the new shape while the migration
-   runs is recognised, because its spec fits only upstream's shape, and is marked as moved without
-   being rewritten; one written after the migration listed the objects makes it refuse the strict
-   CRDs until the next start. A `v1alpha1` client cannot read an object that has not moved yet (see
-   step 4), so its updates fail. CAPT older than the release that matches this one writes the old
-   shape, which the strict CRDs reject.
-3. **Upgrade the chart with one replica.** The chart's `deployment.replicas` is 1 and its rolling
-   update stops the old pod before it starts the new one (`maxSurge: 0`, `maxUnavailable: 1`); keep
-   both if you override them (see [Upgrading the chart](#upgrading-the-chart)). Never run two
-   Tinkerbell pods during this step. Leave `deployment.envs.globals.enableCRDMigrations` at its
-   default, `true`. Set `deployment.envs.globals.migrationAllowLossy: true` only after reading
-   [What blocks the migration](#what-blocks-the-migration).
-4. **Wait for the pod to become ready.** It becomes ready only when the migration is finished.
-   Follow it in the log (`migrated stored objects to upstream's v1alpha2 shape`, one line per kind).
-   Until then the Tink server answers `Unavailable` to Agents, which retry, and the Hardware,
-   Workflow, Task, Policy and bmc Job CRDs accept anything in their `v1alpha2` spec and status.
-   Objects not yet moved cannot be read as `v1alpha1`; the webhook converts only the new shape.
-   If the pod restarts, the migration continues where it stopped. It takes about five API requests
-   per stored object, at up to 100 per second; the chart's startup probe allows 30 minutes
-   (`deployment.probes.startup.failureThreshold: 360` at 5 seconds), enough for about 30,000
-   objects. Raise it for a larger fleet, or the pod is restarted before the migration finishes.
-5. **Check the result**:
+```sh
+kubectl delete secret -n <tinkerbell namespace> -l tinkerbell.org/migration-backup=2
+```
 
-   ```sh
-   kubectl get crd hardware.tinkerbell.org workflows.tinkerbell.org tasks.tinkerbell.org \
-     policies.tinkerbell.org jobs.bmc.tinkerbell.org \
-     -o custom-columns='NAME:.metadata.name,SCHEMA:.metadata.annotations.tinkerbell\.org/storage-schema'
-   kubectl get hardware,workflows,tasks,policies -A \
-     -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,SHAPE:.metadata.annotations.tinkerbell\.org/api-shape'
-   kubectl get hardware,workflows,tasks,policies,jobs.bmc.tinkerbell.org -A -o yaml | grep -c 'migration-dropped'
-   ```
-
-   Every CRD says `2`, every object `2`, and the last count is `0` unless you used
-   `migrationAllowLossy`; then see [The dropped paths](#the-dropped-paths).
-6. **Start the writers again**, each at the release that matches this one (see
-   [Changes in other repositories](#changes-in-other-repositories-made-in-the-same-release)), CAPT last.
-7. **Force one server-side-apply sync** in Flux or Argo CD, and one Terraform apply with the new
-   modules. The migration wrote the migrated fields with the field manager
-   `tinkerbell-storage-migration`, and a manager that still owns the old paths conflicts with it
-   until it applies once in the new shape.
-8. **Delete the backups** when you will not roll back (see [Backups](#backups)).
-
-### What the migration does
+## What happens on upgrade
 
 With `--enable-crd-migrations` (the Helm chart's default), Tinkerbell does the following at startup,
 before any controller or server starts:
@@ -81,53 +37,29 @@ before any controller or server starts:
 3. It installs or updates the CRDs. Hardware, Workflow and bmc Job serve both versions and
    store `v1alpha2`; the API server reaches the webhook through the
    `--conversion-webhook-service-*` Service, or `--conversion-webhook-url` when it cannot
-   reach Services. A CRD of Hardware, Workflow, Task, Policy or bmc Job that does not carry the
-   annotation `tinkerbell.org/storage-schema: "2"` is first installed as a bridge: its `v1alpha2`
-   `spec` and `status` accept anything, so that objects of either shape can be written.
+   reach Services.
 4. It rewrites every Hardware, Workflow and Job so it is stored as `v1alpha2`, then sets the
    CRDs' `status.storedVersions` to `v1alpha2`. Reading the objects stored as `v1alpha1` needs
    the webhook, so the pod becomes ready only after this step, and the chart's webhook Service
    publishes the pod before it is ready (`publishNotReadyAddresses`). Until the API server
    reaches the webhook, Tinkerbell retries the rewrite for up to five minutes. Releases before
    v0.28.2 lacked both, so their pod could not finish this step behind the Service and
-   restarted until it was replaced: upgrade from v0.26 or earlier straight to v0.28.2 or later.
-   A release that is stuck this way is fixed by upgrading it to v0.28.2 or later. Do not roll
-   back to v0.26: it cannot read objects whose CRDs already point at the webhook.
-5. It moves the stored Tasks, Policies, Hardware, Workflows and bmc Jobs from the fork's earlier
-   `v1alpha2` shape to upstream's (`MigrateShape`):
-   1. It writes a backup Secret for every object, in Tinkerbell's namespace (see [Backups](#backups)).
-   2. It installs the bridge CRDs and waits until the API server serves them.
-   3. It converts every object in memory. If one cannot be converted without losing data, it stops
-      before writing anything (see [What blocks the migration](#what-blocks-the-migration)). An
-      object whose spec fits upstream's shape and not the earlier one (a client wrote it while the
-      CRDs were the bridge) is not converted: step 4 only marks it `tinkerbell.org/api-shape: "2"`.
-   4. It writes the objects, in pages of 250, in the order Tasks, Policies, Hardware, Workflows, Jobs,
-      with the field manager `tinkerbell-storage-migration`. An object with a status takes three
-      writes (the annotation `tinkerbell.org/api-shape: 2-pending` with the new spec, the new
-      status, then the annotation `2`), so an interruption between them is finished from the
-      backup on the next start. Finished Jobs are deleted instead of rewritten. In-flight Workflows
-      keep their task and action IDs, their Agent IDs, their start time (so the deadline does not
-      move) and the names of their boot Jobs.
-   5. It checks that every object of those kinds carries `tinkerbell.org/api-shape: "2"`, applies the
-      strict CRDs, and annotates them `tinkerbell.org/storage-schema: "2"`. Task, Workflow and Policy
-      template text is rewritten to the new paths (`.workflow.spec.globals.templateMap.x` becomes
-      `.workflow.spec.vars.x`, `.hardware.spec.arch` becomes `.hardware.spec.platform.arch`, ...).
-6. It translates the kinds that only exist in `v1alpha1` (see below) and keeps translating
+   restarted until it was replaced. Do not roll back to v0.26 or earlier: it cannot read
+   objects whose CRDs already point at the webhook.
+5. It translates the kinds that only exist in `v1alpha1` (see below) and keeps translating
    them while they exist: the Tink controller translates Templates and rule sets, Rufio
-   translates bmc Machines.
-7. With `--enable-deprecated-crd-removal`, it removes the CRDs of those kinds once their
+   translates bmc Machines and bmc Tasks.
+6. With `--enable-deprecated-crd-removal`, it removes the CRDs of those kinds once their
    objects have moved (see [Removing the v1alpha1-only CRDs](#removing-the-v1alpha1-only-crds)).
 
-Running it again does nothing. With `--enable-crd-migrations`, the Tink server answers `Unavailable`
-to every Agent call until the Workflow, Hardware and Policy CRDs carry the `storage-schema`
-annotation, so an Agent that reports into the window retries instead of failing. Without it (the
-default with `--backend-kube-namespace`, whose namespaced credential cannot write or read CRDs) the
-Tink server does not look at the CRDs, and the webhook still runs, for CRDs managed elsewhere: point
-their `spec.conversion` at it. Tinkerbell reads upstream's `v1alpha2`, so CRDs managed elsewhere
-must be updated to these versions (`crd/bases`), and their stored objects moved, before Tinkerbell
-is upgraded; with the old CRDs it does not start. To move the objects, start this release once with
-`--enable-crd-migrations` and a credential that can write the CRDs, and Secrets in the backup
-namespace, then go back to the namespaced setup. A new installation has nothing to move.
+Running it again does nothing. Without `--enable-crd-migrations` (the default with
+`--backend-kube-namespace`, whose namespaced credential cannot write CRDs) the webhook still runs,
+for CRDs managed elsewhere: point their `spec.conversion` at it. Tinkerbell reads upstream's
+`v1alpha2`, so CRDs managed elsewhere must be updated to these versions (`crd/bases`), and their
+stored objects moved, before Tinkerbell is upgraded; with the old `v1alpha1`-only CRDs it does not
+start. To move the objects, start this release once with `--enable-crd-migrations` and a credential
+that can write the CRDs, then go back to the namespaced setup. A new installation has nothing to
+move.
 
 All `v1alpha1` versions are deprecated; clients get a warning naming the replacement.
 
@@ -139,8 +71,6 @@ on, the chart's rolling update stops the old pod before it starts the new one (`
 `maxUnavailable: 1`), so a plain `helm upgrade` to it works on any release, also on a single
 node, where the chart's required pod anti-affinity kept the new pod of the earlier default, which
 surged, from ever being scheduled. Keep those two settings if you override `deployment.strategy`.
-
-The shape migration needs exactly one Tinkerbell pod, the new one: a second pod of the earlier release would write the old shape into objects that are being rewritten, and stop the strict CRDs from being applied.
 
 With chart v0.28.4 or earlier on a single node, use `Recreate` instead. A release installed by
 chart v0.28.1 or earlier cannot be switched to `Recreate` by Helm alone: the Deployment keeps the
@@ -157,119 +87,6 @@ From chart v0.28.2 on, the chart sets `rollingUpdate` itself, so Helm switches b
 After that patch, `kubectl-patch` owns the strategy type, so Helm 4, which applies on the server,
 refuses to change it back with a conflict: keep `--set deployment.strategy.type=Recreate`, or add
 `--force-conflicts` to the `helm upgrade` that returns to the default.
-
-### Backups
-
-Before it rewrites an object, the migration stores the object as it was, as JSON, in a Secret in
-**Tinkerbell's own namespace** (the release namespace, which Tinkerbell reads from its pod), whatever
-the namespace of the object. The chart grants Secret `create`, `get` and `update` in that namespace
-only (a namespaced Role, `<release>-tinkerbell-migration-backup`, present while
-`enableCRDMigrations` is true), and no Secret write anywhere else. Outside a pod (the embedded image
-in Docker, or a run from a workstation) the backups go in the namespace
-`--migration-backup-namespace` names, else in `default`; the flag also overrides the pod's namespace,
-which the chart's Role does not cover. Tinkerbell's own caches leave the backup Secrets out.
-
-- name `tinkerbell-migration-backup-<uid of the object>` (UIDs are unique in the cluster), label
-  `tinkerbell.org/migration-backup=2`;
-- where the object was, in labels you can select on: `tinkerbell.org/migration-backup-kind`,
-  `tinkerbell.org/migration-backup-group` and `tinkerbell.org/migration-backup-source-namespace`;
-- and in annotations: `tinkerbell.org/migration-backup-source-namespace`, `-source-name`,
-  `-source-api-version`, `-source-kind` and `-source-uid` (all prefixed `tinkerbell.org/migration-backup`),
-  and `tinkerbell.org/migration-backup-of`, which says the same in one line;
-- key `object.json`, or `object.json.gz` (gzip) when the JSON is over 900 KiB, since a Secret holds
-  at most 1 MiB. An object that does not fit even compressed stops the migration before any write,
-  with an error naming it. `migrationAllowLossy` does not override this: shrink the object first.
-
-A backup of an object that is not migrated yet is refreshed on every run; once an object is half
-migrated its backup is kept. Tinkerbell never deletes backups, and they hold whole objects,
-including `userData`, so treat them as sensitive: whoever can read Secrets in Tinkerbell's namespace
-can read them.
-
-List them, or read one:
-
-```sh
-kubectl get secret -n <tinkerbell namespace> -l tinkerbell.org/migration-backup=2
-kubectl get secret -n <tinkerbell namespace> -l tinkerbell.org/migration-backup=2,tinkerbell.org/migration-backup-kind=Workflow
-kubectl -n <tinkerbell namespace> get secret tinkerbell-migration-backup-<uid> -o yaml   # the annotations name the source
-kubectl -n <tinkerbell namespace> get secret tinkerbell-migration-backup-<uid> -o jsonpath='{.data.object\.json}' | base64 -d | jq
-```
-
-**Delete them** when all of these hold: the pod is ready, every CRD carries
-`tinkerbell.org/storage-schema: "2"`, the writers and your consumers run at the matching release,
-and you will not roll back:
-
-```sh
-kubectl delete secret -n <tinkerbell namespace> -l tinkerbell.org/migration-backup=2
-```
-
-**Rolling back** means restoring the objects from the backups and running the previous release. It
-is not automatic, and it has not been exercised against a live cluster; do it on a copy of the
-cluster first if you can.
-
-1. Scale the writers and Tinkerbell to zero.
-2. Apply the CRDs of the previous release (its `crd/bases`, server-side with `--force-conflicts`).
-   They do not carry `tinkerbell.org/storage-schema`, but a server-side apply leaves the annotation
-   the migration set, so remove it, or a later upgrade skips the migration and never becomes ready:
-   `kubectl annotate crd hardware.tinkerbell.org workflows.tinkerbell.org tasks.tinkerbell.org policies.tinkerbell.org jobs.bmc.tinkerbell.org tinkerbell.org/storage-schema-`.
-3. For each backup, replace the object by its stored JSON, without `metadata.resourceVersion`, then
-   its status: `kubectl replace -f object.json`, then `kubectl replace --subresource=status -f object.json`.
-   The object's namespace and name are in the stored JSON and in the annotations
-   `tinkerbell.org/migration-backup-source-namespace` and `-source-name` of the backup Secret (the Secret
-   itself is in Tinkerbell's namespace, not the object's); `kubectl replace` uses the namespace in the JSON.
-   The objects keep their UIDs, so owner references stay valid. Objects created after the migration
-   have no backup; delete them or convert them by hand. Finished Jobs the migration deleted are not
-   restored by this (and need not be).
-4. `helm rollback` to the previous chart, with one replica.
-
-### What blocks the migration
-
-The migration stops, before it writes any object, when it finds an object it cannot move without
-losing data, and logs and returns an error listing them, each with the path and the reason. The pod
-does not become ready, and the CRDs stay the bridge until you fix it. What is reported:
-
-- a credentials or HMAC Secret, a Task, a Hardware or a reference in another namespace than the
-  object (a `v1alpha2` reference has no namespace, D3);
-- Hardware values that have no valid `v1alpha2` form: an IP address without a usable prefix length,
-  a gateway outside its subnet, hostnames as name servers or NTP servers, a second VLAN or one
-  outside 1 to 4094, a second host name for the other address family, a relative or non-http(s) OSIE
-  or ISO URL, an iPXE script that does not start with `#!ipxe` or has both a script and a URL, a
-  Raspberry Pi serial that is not 8 or 16 hex digits, a half-set TFTP server and boot file pair, an
-  architecture upstream does not know, BIOS on arm, SSH keys beyond 32 or outside 1 to 16384
-  characters, a reference key that is not an identifier;
-- a bmc `preferredOrder` entry with no `v1alpha2` provider name, and a Job operation with no
-  `v1alpha2` equivalent (a power status) or beyond 32 operations;
-- a Workflow task handed to an Agent other than its Hardware's (D9: upstream has no override, so it
-  would run on the Hardware's Agent), and a task with neither;
-- a Policy rule whose pattern has no equivalent over upstream's attributes, or that creates Workflows
-  in another namespace than its Policy;
-- template text that names a path the rewrite cannot locate. Hardware text that is not a Go template
-  (cloud-init Jinja, `{{ v1['local-hostname'] }}`, for example) is kept as it is and blocks nothing:
-  it was never rendered as one.
-
-Fix the object (or delete it) and the next start continues. While blocked the pod restarts with
-Kubernetes' crash-loop back-off, up to five minutes between starts; delete the pod after the fix to
-start again at once.
-
-Starting with `--migration-allow-lossy` (Helm: `deployment.envs.globals.migrationAllowLossy: true`;
-environment `TINKERBELL_MIGRATION_ALLOW_LOSSY`) migrates those objects anyway, without the part that has
-no place in the new shape. It does not override a backup that does not fit in a Secret. Silently
-pruning a `credentialsSecretRef` makes a BMC unreachable, so use the flag per release, look at what
-was dropped, and turn it off again.
-
-#### The dropped paths
-
-An object migrated with the flag carries the annotation `tinkerbell.org/migration-dropped`, a
-comma-separated list of the dropped paths (paths only, not their values), and the migration
-records a Warning Event `MigrationDroppedFields` on it. The dropped values are still in the
-backup Secret. Look for them with:
-
-```sh
-kubectl get events -A --field-selector reason=MigrationDroppedFields
-kubectl get hardware,workflows,tasks,policies -A -o yaml | grep 'tinkerbell.org/migration-dropped'
-```
-
-The top-level BMC connection `port` is not reported: it was never read, and the migration drops it
-without a warning (see below).
 
 ## Templated Hardware
 
@@ -299,7 +116,7 @@ Each conversion records, in an annotation on the object it produces, what the ta
 cannot represent (`conversion.tinkerbell.org/v1alpha1` on `v1alpha2` objects,
 `conversion.tinkerbell.org/v1alpha2` on `v1alpha1` objects). An object that is not changed in
 between converts back exactly as it was. When it is changed, the change wins and the data only
-the other version can hold is kept. A stash written by an earlier release (it holds the earlier
+the other version can hold is kept. A stash written by a release before v0.29 (it holds the earlier
 `v1alpha2` shape) is ignored, not restored. Do not edit these annotations.
 
 ### Hardware
@@ -430,9 +247,10 @@ allows one provider more than the v1alpha1 list did).
 
 ### Fields that moved
 
-Clients that wrote the fork's earlier `v1alpha2` shape (Terraform, scripts, Flux or Argo manifests,
-`kubectl apply -f` files, Tasks and Workflows with template text) have to write these paths now.
-The strict CRDs reject, or prune, the old ones.
+Clients that wrote the `v1alpha2` shape of fork releases v0.27.x and v0.28.x (Terraform, scripts,
+Flux or Argo manifests, `kubectl apply -f` files, Tasks and Workflows with template text) have to
+write these paths now. The CRDs reject, or prune, the old ones. Template text written against the
+old paths can be rewritten with `conversion.RewriteTemplatePaths` of the `api` module.
 
 | Earlier `v1alpha2` (fork)                                   | Now                                                        |
 | ----------------------------------------------------------- | ---------------------------------------------------------- |
@@ -465,10 +283,6 @@ The strict CRDs reject, or prune, the old ones.
 | Policy `spec.rules.workflowAutoCreation[]` (one rule, a list of patterns), `spec.rules.referenceAccess` | `spec.workflowAutoCreation.rules[]`: one named rule per pattern, with `priority` and one `attributesPattern`, and `spec.referenceAccess.rules[]`; see [Auto enrollment](../AUTO_ENROLLMENT.md) |
 | Policy pattern `networkInterfaces.mac`, `cpu.processors`, `chassis.serial` | `networkInterfaces.ports.mac`, `cpu.sockets`, `chassis.serialNumber` (upstream's attribute names) |
 | Job `spec.hardwareRef.namespace`, `operations[].powerAction` | `hardwareRef` by name only; `power: On\|Off\|GracefulShutdown\|PowerCycle\|ForceRestart` |
-
-The migration rewrites stored objects, and the text of stored Tasks, Workflows and Policies, to the
-new paths, but it cannot rewrite what is applied again from outside. See
-[Changes in other repositories](#changes-in-other-repositories-made-in-the-same-release).
 
 ## Translated kinds
 
@@ -579,12 +393,11 @@ Everywhere:
 
 - **The top-level BMC connection `port` is dropped** (D17). Rufio and SecondStar never read it, only
   the providers' own ports (`providerOptions.redfish.port`, `ipmiTool.port`, `intelAMT.port`), and
-  upstream has no such field. A migrated Hardware keeps no copy, the migration does not report it as
-  lossy, and a v1alpha1 Machine keeps its own. SecondStar's IPMI port is `providerOptions.ipmiTool.port`,
+  upstream has no such field. A converted Hardware keeps no copy, and a v1alpha1 Machine keeps its own. SecondStar's IPMI port is `providerOptions.ipmiTool.port`,
   default 623.
 - **`insecureTLS` is `tls.verificationDisabled`** (D1). `insecureTLS: false` or unset becomes no `tls`, and
   unset `tls` follows Rufio's `--rufio-verify-bmc-tls` flag, which is off by default: a BMC with a
-  self-signed certificate keeps working after the migration. Only an explicit
+  self-signed certificate keeps working after the upgrade. Only an explicit
   `verificationDisabled: false` forces verification whatever the flag says. See
   [BMC TLS](../rufio/BMC_TLS.md).
 - **Firmware defaults to UEFI.** `platform.firmware` unset means UEFI (`bmc.bootMode`, which it replaces,
@@ -593,18 +406,16 @@ Everywhere:
   as `v1alpha2` without `platform` now boots UEFI. A bmc Job's boot device with `efiBoot: false` is
   `BIOS`, and one with no mode follows the Hardware's firmware, else UEFI.
 - **An unset DHCPv4 lease time is 7 days** (604800 seconds, upstream's default). It was 86400. Hardware
-  that set a lease time, and every migrated Hardware (which stored 86400 explicitly), keep it.
-- **Host name and VLAN are per interface** (`ipam.hostname`, `ipam.vlanID`), not per address family. Where an
-  interface had different IPv4 and IPv6 host names, the IPv4 one is used for both, so a DHCPv6 or
-  Tootles request from the IPv6 address gets the IPv4 name; the migration reports the other. A second
-  VLAN on an interface is dropped (reported). DHCPv6 data carries them only when the interface has
+  that set a lease time keeps it.
+- **Host name and VLAN are per interface** (`ipam.hostname`, `ipam.vlanID`), not per address family, so a
+  DHCPv6 or Tootles request from the IPv6 address gets the interface's one name. DHCPv6 data carries them only when the interface has
   `ipam.ipv6`. Name server and NTP lists are one address family each: DHCPv4 option 42 no longer
   carries IPv6 NTP servers.
 - **Cross-namespace references and Secrets are refused** (D3). A `credentialsSecretRef`, an HMAC Secret
   reference, a `hardwareRef` or `taskRef`, and a `references` entry name an object in the namespace
-  of the object that holds the reference, and nothing else; an object that names another
-  namespace blocks the migration (see [What blocks the migration](#what-blocks-the-migration)). A
-  cluster-scoped object can no longer be a reference. `hardwareRef` and `taskRef` are names.
+  of the object that holds the reference, and nothing else. A `v1alpha1` reference to another namespace
+  is kept only in the conversion annotation, and a bmc Machine or Task whose Secret is in another
+  namespace is not translated (see [Translated kinds](#translated-kinds)). A cluster-scoped object can no longer be a reference. `hardwareRef` and `taskRef` are names.
 - **`spec.bmc.jobs.disabled: true` fails every bmc Job on that Hardware's BMC**, as upstream documents it:
   Jobs that refer to the Hardware and, in its namespace, Jobs that reach its BMC host through a
   connection of their own or a Machine (including the Jobs of bmc Tasks). A Job
@@ -623,9 +434,7 @@ Everywhere:
 
 - **`spec.disabled` is the annotation `tinkerbell.org/disabled`.** Its value is the reason, and it
   holds a Workflow only when it is not empty. A v1alpha1 client that sets `disabled` still sets
-  it. A Workflow's spec cannot be edited after it is created (a migrated Workflow keeps its
-  spec as it was). `spec.disabled` was ignored once a Workflow had started, and the migration
-  drops it for such Workflows. A hand-set empty annotation shows as disabled in the v1alpha1 view
+  it. A Workflow's spec cannot be edited after it is created. A hand-set empty annotation shows as disabled in the v1alpha1 view
   but holds nothing.
 - **`spec.workflows.disabled: true` on a Hardware holds every Workflow that references it**
   (`spec.tasks[].target.hardwareRef`) and has not started, boot operations included, as upstream
@@ -634,8 +443,7 @@ Everywhere:
   `tinkerbell.org/disabled` annotation's reason is shown.
 - **The Workflow's global timeout runs from `status.startTime`**, the first boot operation or the
   Agent's pickup, so the time the boot takes counts against it; it used to start with the first action.
-  A migrated Workflow keeps its deadline (`startTime` is the old `globalExecutionStop` minus the
-  timeout). A timeout of 0 or unset means no deadline (a compat Template's `global_timeout: 0` used
+  A timeout of 0 or unset means no deadline (a compat Template's `global_timeout: 0` used
   to time out at once; it is kept in the annotation `tinkerbell.org/v1alpha1-global-timeout`).
   While a Workflow cannot render, the clock runs from its creation.
 - **Rendering failures are retried** (D11): the condition `TemplateRenderedSuccess` is False with the error,
@@ -644,20 +452,12 @@ Everywhere:
   is not retried: it fails with `RenderFailed`, since the Agent does not support them (D13).
   A Task that renders no Actions succeeds at once and skips its boot.
 - **Task `vars` overlay the Workflow's `vars`** while that task renders (D10); see [templating](templating.md).
-- **Migrated Policy rules** are named `<policy>-<rule>-<pattern>`, one per pattern, and get the priority
-  of their pattern count, so every migrated rule outranks every WorkflowRuleSet (priority 0), whatever
-  the number of patterns either matches; before, the two competed, and a WorkflowRuleSet won ties.
-  Rules whose `config.namespace` is another namespace, or whose Task is in another namespace, are not
-  migrated (the fork skipped them too). `referenceAccess` keeps only the rules upstream can state
-  exactly; the fork never enforced it.
 - **Policy and RuleSet selection** follows [Auto enrollment](../AUTO_ENROLLMENT.md): highest priority,
   then namespace and name, with most matched patterns deciding only among WorkflowRuleSets. A Policy
   rule matches the Agent's attributes in upstream's shape (`networkInterfaces.ports.mac`).
 - **Agents without Hardware** are listed in `spec.agents` with `authentication: {enrollment: {}}`, and
   tasks target them with `target.agentID` (D8). A task that names an Agent other than its Hardware's
   runs on the Hardware's Agent (D9); CAPT patches the Hardware's `agent.id` instead of overriding it per task.
-- **The Tink server answers `Unavailable`** to Agents until the migration is complete, so an Agent that
-  reports while the pod is migrating or not ready retries instead of failing.
 - **The v1alpha1 view shows an action `RUNNING` as soon as it has been served**, and `SUCCESS` (not `POST`)
   after the last action of a Workflow without post-boot operations. Serving an Action writes the
   Workflow's status every time, re-serves included (one status write per poll).
@@ -699,42 +499,6 @@ Tootles also serves the cloud-init NoCloud datasource now (`/nocloud/...`), from
 `instance` `metaData`, `userData`, `vendorData` and `networkConfig`. Without `networkConfig`, it
 builds the network-config from the static addresses of `networkInterfaces`, Hardware created
 through v1alpha1 included; see [Ports and endpoints](../PORTS_AND_ENDPOINTS.md).
-
-## Changes in other repositories, made in the same release
-
-These clients read or write the `v1alpha2` shape of the earlier releases. The cluster stores that shape
-until the migration runs, so they change in the same release as the migration, not before, and their old
-versions must not run while it does (step 2 of the [procedure](#procedure)).
-
-- **`talosmeta`**, in `sidero-community/actions` (canonical) and `tinkerbell-community/actions`
-  (`pkg/hardware/v1alpha2`). It read the IPAM `prefix` and the per-family `vlanID` as strings. Upstream has
-  an integer `prefix` and one integer `ipam.vlanID` per interface, so the old build fails to parse a
-  migrated Hardware and would lose the VLAN. Release it before the Tasks that use it run again.
-- **Terraform**, `tfc/cluster-bootstrap/modules/node/modules/hardware/main.tf` (and its copy in
-  `cluster-bootstrap-capi-migration`). It writes `bmc.connection`, `bmc.bootMode`, `agentID`, `arch`,
-  `instance.lookupID` and `instance.userdata`; write `bmc` (`host`, `credentialsSecretRef`, `tls`,
-  `providerSelection`), `platform.firmware`, `agent.id`, `platform.arch`, `instance.lookupID` and
-  `instance.userData` instead (see [Fields that moved](#fields-that-moved)). The strict CRD rejects the old
-  fields, and every apply would otherwise fight the migration.
-- **`tfc/cluster/modules/cluster/templates/task-talos-install.yaml`** reads `spec.instance.userdata` and
-  `spec.arch`; they are `.hardware.spec.instance.userData` and `.hardware.spec.platform.arch`. The migration
-  rewrites the text of the stored Task, but Terraform would apply the old text again.
-- **The runtime-extensions Workflow gate** (`feat/workflow-gate-v1alpha2`) reads `tasks[].hardware.hardwareRef`,
-  which is `tasks[].target.hardwareRef`.
-- **Cluster API Provider Tinkerbell**, main and `feat/metal3-parity`. Remediation builds Rufio Jobs with
-  `powerAction` (now `power`); retries, deprovisioning and the outcome metrics read
-  `status.metadata.workflow.state` (now the `Succeeded` condition and `status.tasks[]`); `spec.deprovision`
-  embeds Tinkerbell Task types, so CAPT carries its own copies of the task and boot types it embeds in
-  `TinkerbellMachine` and converts them when it creates objects (D14). Its Workflows target
-  Hardware with `target.hardwareRef`, and it patches the Hardware's `agent.id` where it used a different
-  `lookupID` (D9). A CAPT built on the old shape cannot create objects while the strict CRDs are in place: keep it at zero
-  until the release built on this release's `api` module. The CAPT port has its own plan.
-- **The BMC discovery controller** writes `v1alpha1` Machines and Hardware, which are served as before; it
-  has to stay at zero during the migration like the rest. A stale conversion annotation it holds from the
-  earlier shape is ignored.
-
-Anything that applies Tinkerbell objects from outside the cluster (Flux, Argo CD, `kubectl apply -f` of
-saved manifests) has to move to the paths in [Fields that moved](#fields-that-moved) too.
 
 ## Changes to v1alpha2 made here
 

@@ -437,14 +437,8 @@ func executeWithOutput(ctx context.Context, cancel context.CancelFunc, args []st
 		}
 		if globals.EnableCRDMigrations {
 			crdOpts := []crd.ConfigOption{crd.WithLogger(cliLog), crd.WithRestConfig(backendNoIndexes.ClientConfig), crd.WithConversionWebhook(webhook)}
-			// The backups of the migration live in Tinkerbell's own namespace, the only one the chart lets it write Secrets in.
-			backupNS := migrationBackupNamespace(globals.MigrationBackupNamespace, podNS)
-			crdOpts = append(crdOpts, crd.WithBackupNamespace(backupNS))
 			if globals.EnableDeprecatedCRDRemoval {
 				crdOpts = append(crdOpts, crd.WithDeprecatedCRDRemoval())
-			}
-			if globals.MigrationAllowLossy {
-				crdOpts = append(crdOpts, crd.WithLossyMigration())
 			}
 			tb, err := crd.NewTinkerbell(crdOpts...)
 			if err != nil {
@@ -470,8 +464,6 @@ func executeWithOutput(ctx context.Context, cancel context.CancelFunc, args []st
 		s.Config.Backend = b.RenderedReader()
 		h.Config.SetBackendFromFilterer(b.RenderedReader())
 		ts.Config.SetBackends(b)
-		// Only the CRD migrations set the storage-schema annotation the Tink server waits for.
-		ts.Config.RequireStorageSchema = globals.EnableCRDMigrations
 		tc.Config.Client = b.ClientConfig
 		tc.Config.ReferenceResolver = b
 		rc.Config.Client = b.ClientConfig

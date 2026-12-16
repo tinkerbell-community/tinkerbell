@@ -133,42 +133,6 @@ subjects:
     name: {{ include "tinkerbell.serviceAccountName" . }}
     namespace: {{ include "tinkerbell.namespace" . }}
 {{- end }}
-{{- if .Values.deployment.envs.globals.enableCRDMigrations }}
----
-# Migration backup Role — always namespaced, whatever rbac.type is. The storage migration backs up
-# every object it rewrites in a Secret (tinkerbell-migration-backup-<uid>) in Tinkerbell's own
-# namespace, never in the object's, so this is the only place Tinkerbell can write Secrets for it:
-# there is no cluster-wide Secret write. Tinkerbell never deletes the backups (see
-# docs/technical/v1alpha2/MIGRATION.md); a Secret is created, read back to resume an interrupted
-# migration, and updated when the backup of an object that is not migrated yet is refreshed.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ include "tinkerbell.fullname" . }}-migration-backup
-  namespace: {{ include "tinkerbell.namespace" . }}
-  labels:
-    {{- include "tinkerbell.labels" . | nindent 4 }}
-rules:
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["create", "get", "update"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ include "tinkerbell.fullname" . }}-migration-backup
-  namespace: {{ include "tinkerbell.namespace" . }}
-  labels:
-    {{- include "tinkerbell.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ include "tinkerbell.fullname" . }}-migration-backup
-subjects:
-  - kind: ServiceAccount
-    name: {{ include "tinkerbell.serviceAccountName" . }}
-    namespace: {{ include "tinkerbell.namespace" . }}
-{{- end }}
 ---
 # Conversion webhook Role — always namespaced. Tinkerbell keeps the CRD conversion
 # webhook's CA and serving certificate in a Secret it creates and renews.

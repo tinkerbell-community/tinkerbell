@@ -195,9 +195,8 @@ func asJSONMap(t *testing.T, b []byte) map[string]any {
 	return m
 }
 
-// TestDHCPv4OfferFromUpstreamShape serves hardware-bmc.json after migrate.Hardware (testdata/hardware-bmc.upstream.json,
-// kept equal by crd/internal/migrate TestSmeeFixtureIsMigratedHardwareBMC) and compares the DHCPv4 offers, the
-// DHCP and netboot data, the hardware info and the iPXE script with what the fork served for the same
+// TestDHCPv4OfferFromUpstreamShape serves hardware-bmc.json in upstream's shape (testdata/hardware-bmc.upstream.json)
+// and compares the DHCPv4 offers, the DHCP and netboot data, the hardware info and the iPXE script with what the fork served for the same
 // Hardware before the port (testdata/hardware-bmc.golden.json, captured at 8c090ce5).
 func TestDHCPv4OfferFromUpstreamShape(t *testing.T) {
 	golden, err := os.ReadFile("testdata/hardware-bmc.golden.json")

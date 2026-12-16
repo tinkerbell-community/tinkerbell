@@ -11,11 +11,8 @@ import (
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
-	"github.com/tinkerbell/tinkerbell/crd"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -217,28 +214,12 @@ func TestBackendWatchesHardwareAndWorkflowsOnlyAsV1Alpha2(t *testing.T) {
 	}
 }
 
-// TestClusterCacheSkipsMigrationBackups verifies the Secrets the backend reads through its cached client
-// (BMC credentials) exclude the migration backups, with and without a namespace restriction.
-func TestClusterCacheSkipsMigrationBackups(t *testing.T) {
+// TestClusterCacheNamespaces verifies the backend's cache watches only the namespaces it is restricted to.
+func TestClusterCacheNamespaces(t *testing.T) {
 	for name, namespaces := range map[string][]string{"all namespaces": nil, "restricted": {"tink"}} {
 		t.Run(name, func(t *testing.T) {
 			var o cluster.Options
 			applyCacheOptions(&o.Cache, namespaces)
-			var sel labels.Selector
-			for obj, b := range o.Cache.ByObject {
-				if _, ok := obj.(*corev1.Secret); ok {
-					sel = b.Label
-				}
-			}
-			if sel == nil {
-				t.Fatal("no label selector for Secrets")
-			}
-			if !sel.Matches(labels.Set{"app": "bmc"}) || !sel.Matches(labels.Set{}) {
-				t.Error("a credentials Secret must be cached")
-			}
-			if sel.Matches(labels.Set{crd.LabelMigrationBackup: "2"}) {
-				t.Error("a migration backup Secret must not be cached")
-			}
 			if len(o.Cache.DefaultNamespaces) != len(namespaces) {
 				t.Errorf("DefaultNamespaces = %v, want %v", o.Cache.DefaultNamespaces, namespaces)
 			}

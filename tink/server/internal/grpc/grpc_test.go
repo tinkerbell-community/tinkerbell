@@ -543,16 +543,9 @@ type mockBackendReadWriter struct {
 	updatedHardware *v1alpha2.Hardware // captures the hardware passed to UpdateHardware
 	updateOpts      data.UpdateOptions // captures the options passed to UpdateHardware
 
-	appliedInBand *inventory.Attributes // captures the attrs passed to ApplyHardwareInBandAttributes
-	// schemaStale makes StorageSchemaCurrent report the shape migration has not completed.
-	schemaStale bool
-
-	readHardwareCalls int // counts calls to ReadHardware, to catch redundant re-reads
+	appliedInBand     *inventory.Attributes // captures the attrs passed to ApplyHardwareInBandAttributes
+	readHardwareCalls int                   // counts calls to ReadHardware, to catch redundant re-reads
 	hardwareFilter    data.HardwareFilter
-}
-
-func (m *mockBackendReadWriter) StorageSchemaCurrent(context.Context) (bool, error) {
-	return !m.schemaStale, nil
 }
 
 func (m *mockBackendReadWriter) ReadWorkflow(_ context.Context, _ string, _ string) (*v1alpha2.Workflow, error) {

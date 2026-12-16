@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/tinkerbell/tinkerbell/crd"
 	"github.com/tinkerbell/tinkerbell/rufio/internal/controller"
 	"k8s.io/client-go/rest"
 	controllerruntime "sigs.k8s.io/controller-runtime"
@@ -149,12 +148,9 @@ func (c *Config) Start(ctx context.Context, log logr.Logger) error {
 	return mgr.Start(ctx)
 }
 
-// cacheOptions returns the cache options of Rufio's manager: the namespaces it watches, when restricted,
-// and no Secret that holds a migration backup. Rufio reads BMC credentials from Secrets; the CRD
-// migration writes one Secret per object, each with the object's full JSON, which Rufio never reads.
+// cacheOptions returns the cache options of Rufio's manager: the namespaces it watches, when restricted.
 func cacheOptions(namespaces []string) cache.Options {
 	opts := cache.Options{}
-	crd.SkipBackupSecrets(&opts)
 	if len(namespaces) > 0 {
 		opts.DefaultNamespaces = make(map[string]cache.Config, len(namespaces))
 		for _, ns := range namespaces {

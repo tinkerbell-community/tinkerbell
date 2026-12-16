@@ -34,17 +34,14 @@ var testNow = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 // fakeBackend serves Workflows and Hardware from memory, with the indexes of pkg/backend/kube.
 type fakeBackend struct {
-	// schemaStale makes StorageSchemaCurrent report that the shape migration has not completed.
-	schemaStale bool
-	schemaErr   error
 	// writeErr is what UpdateWorkflow returns, without storing the Workflow.
 	writeErr  error
 	workflows map[types.NamespacedName]*v1alpha2.Workflow
 	hardware  *v1alpha2.Hardware
 
-	schemaReads, reads, lists, writes int
-	listed                            []data.WorkflowFilter
-	appliedInBand                     *v1alpha2.Attributes
+	reads, lists, writes int
+	listed               []data.WorkflowFilter
+	appliedInBand        *v1alpha2.Attributes
 }
 
 func newFakeBackend(wfs ...*v1alpha2.Workflow) *fakeBackend {
@@ -57,11 +54,6 @@ func newFakeBackend(wfs ...*v1alpha2.Workflow) *fakeBackend {
 
 func (b *fakeBackend) workflow(namespace, name string) *v1alpha2.Workflow {
 	return b.workflows[types.NamespacedName{Namespace: namespace, Name: name}]
-}
-
-func (b *fakeBackend) StorageSchemaCurrent(context.Context) (bool, error) {
-	b.schemaReads++
-	return !b.schemaStale, b.schemaErr
 }
 
 func (b *fakeBackend) ReadWorkflow(_ context.Context, name, namespace string) (*v1alpha2.Workflow, error) {
@@ -125,18 +117,19 @@ func (b *fakeBackend) ApplyHardwareInBandAttributes(_ context.Context, _, _ stri
 }
 
 func upstreamHandler(b Backend) *Handler {
-	return &Handler{Logger: logr.Discard(), Backend: b, NowFunc: func() time.Time { return testNow }, RequireStorageSchema: true}
+	return &Handler{Logger: logr.Discard(), Backend: b, NowFunc: func() time.Time { return testNow }}
 }
 
-// actionReport is an Agent's report of an Action's state.
-func actionReport(workflow, agent, task, action string, state proto.ActionStatusRequest_StateType) *proto.ActionStatusRequest {
+// actionReport is an Agent's report that an Action of the task 01JTASKULIDTASK00000000000 of the Workflow
+// tinkerbell/node-1-install succeeded.
+func actionReport(agent, action string) *proto.ActionStatusRequest {
 	return &proto.ActionStatusRequest{
-		WorkflowId:        toPtr(workflow),
+		WorkflowId:        toPtr("tinkerbell/node-1-install"),
 		AgentId:           toPtr(agent),
-		TaskId:            toPtr(task),
+		TaskId:            toPtr("01JTASKULIDTASK00000000000"),
 		ActionId:          toPtr(action),
 		ActionName:        toPtr("stream"),
-		ActionState:       toPtr(state),
+		ActionState:       toPtr(proto.ActionStatusRequest_SUCCESS),
 		ExecutionStart:    timestamppb.New(testNow.Add(-30 * time.Second)),
 		ExecutionStop:     timestamppb.New(testNow),
 		ExecutionDuration: toPtr("30s"),
@@ -165,20 +158,19 @@ func succeeded(wf *v1alpha2.Workflow) metav1.ConditionStatus {
 	return c.Status
 }
 
-// TestReportByULIDsAfterMigration runs a Workflow the storage migration rewrote (migrate.Workflow of
-// crd/internal/legacy/testdata/workflow-running.json, kept equal by crd/internal/migrate) through the
-// ReportActionStatus handler: the Agent's next report carries the task and action ULIDs it was given
-// before the upgrade, and it must update the migrated action and advance the Workflow.
+// TestReportByULIDsAfterMigration runs a running Workflow in upstream's shape (as the move from the fork's
+// earlier v1alpha2 shape wrote it) through the ReportActionStatus handler: the Agent's next report carries
+// the task and action ULIDs it was given before the upgrade, and it must update the action and advance the
+// Workflow.
 func TestReportByULIDsAfterMigration(t *testing.T) {
 	const (
 		agent  = "00:11:22:33:44:55"
-		taskID = "01JTASKULIDTASK00000000000"
 		action = "01JTASKULIDACTION000000000"
 	)
 	b := newFakeBackend(readFixture(t, "workflow-running.upstream.json"))
 	h := upstreamHandler(b)
 
-	if _, err := h.ReportActionStatus(context.Background(), actionReport("tinkerbell/node-1-install", agent, taskID, action, proto.ActionStatusRequest_SUCCESS)); err != nil {
+	if _, err := h.ReportActionStatus(context.Background(), actionReport(agent, action)); err != nil {
 		t.Fatalf("ReportActionStatus: %v", err)
 	}
 	wf := b.workflow("tinkerbell", "node-1-install")
@@ -197,7 +189,7 @@ func TestReportByULIDsAfterMigration(t *testing.T) {
 
 	// The Agent retries a report whose answer it lost: it is accepted, and changes nothing.
 	before := wf.DeepCopy()
-	if _, err := h.ReportActionStatus(context.Background(), actionReport("tinkerbell/node-1-install", agent, taskID, action, proto.ActionStatusRequest_SUCCESS)); err != nil {
+	if _, err := h.ReportActionStatus(context.Background(), actionReport(agent, action)); err != nil {
 		t.Fatalf("retried ReportActionStatus: %v", err)
 	}
 	if after := b.workflow("tinkerbell", "node-1-install"); !apiequal(before.Status, after.Status) {
@@ -205,12 +197,12 @@ func TestReportByULIDsAfterMigration(t *testing.T) {
 	}
 
 	// An unknown ULID is not the Agent's Action.
-	_, err := h.ReportActionStatus(context.Background(), actionReport("tinkerbell/node-1-install", agent, taskID, "01JNOSUCHACTION00000000000", proto.ActionStatusRequest_SUCCESS))
+	_, err := h.ReportActionStatus(context.Background(), actionReport(agent, "01JNOSUCHACTION00000000000"))
 	if status.Code(err) != codes.NotFound {
 		t.Errorf("unknown action: err = %v, want NotFound", err)
 	}
 	// Another Agent's report is not either.
-	_, err = h.ReportActionStatus(context.Background(), actionReport("tinkerbell/node-1-install", "aa:aa:aa:aa:aa:aa", taskID, action, proto.ActionStatusRequest_SUCCESS))
+	_, err = h.ReportActionStatus(context.Background(), actionReport("aa:aa:aa:aa:aa:aa", action))
 	if status.Code(err) != codes.NotFound {
 		t.Errorf("another Agent: err = %v, want NotFound", err)
 	}
@@ -356,69 +348,6 @@ func TestAwaitsAgentForHardwareTarget(t *testing.T) {
 				t.Errorf("enrolled = %v, want %v", enrolled, tt.wantEnroll)
 			}
 		})
-	}
-}
-
-// TestUnavailableBeforeShapeMigration verifies the handlers answer Unavailable, touching nothing, while the
-// CRDs do not carry tinkerbell.org/storage-schema "2": the Agent retries with backoff until the migration
-// has completed, and no Workflow in the earlier shape is read or written.
-func TestUnavailableBeforeShapeMigration(t *testing.T) {
-	wf := workflowOf("wf", hardwareTask())
-	wf.Status.Tasks[0].AgentID = "agent-1"
-	wf.Status.Tasks[0].Actions = []v1alpha2.ActionStatus{rendered()}
-
-	for name, mutate := range map[string]func(*fakeBackend){
-		"migration pending":  func(b *fakeBackend) { b.schemaStale = true },
-		"CRD cannot be read": func(b *fakeBackend) { b.schemaErr = errors.New("forbidden") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			b := newFakeBackend(wf)
-			mutate(b)
-			h := upstreamHandler(b)
-
-			_, err := h.GetAction(context.Background(), &proto.ActionRequest{AgentId: toPtr("agent-1")})
-			if status.Code(err) != codes.Unavailable {
-				t.Errorf("GetAction: err = %v, want Unavailable", err)
-			}
-			_, err = h.ReportActionStatus(context.Background(), actionReport("default/wf", "agent-1", "task-install", "action-stream", proto.ActionStatusRequest_RUNNING))
-			if status.Code(err) != codes.Unavailable {
-				t.Errorf("ReportActionStatus: err = %v, want Unavailable", err)
-			}
-			if b.reads+b.lists+b.writes != 0 {
-				t.Errorf("reads %d, lists %d, writes %d; want none before the migration completed", b.reads, b.lists, b.writes)
-			}
-		})
-	}
-
-	// Once the migration completed, the Agent is served.
-	b := newFakeBackend(wf)
-	if _, err := upstreamHandler(b).GetAction(context.Background(), &proto.ActionRequest{AgentId: toPtr("agent-1")}); err != nil {
-		t.Errorf("GetAction after the migration: %v", err)
-	}
-}
-
-// TestNoSchemaGateWithoutMigrations verifies a Tink server that does not run the CRD migrations (the
-// default in a single namespace, or CRDs applied from crd/bases) never reads the CRDs: nothing there would
-// ever set tinkerbell.org/storage-schema, and namespaced RBAC may not read CRDs.
-func TestNoSchemaGateWithoutMigrations(t *testing.T) {
-	wf := workflowOf("wf", hardwareTask())
-	wf.Status.Tasks[0].AgentID = "agent-1"
-	wf.Status.Tasks[0].Actions = []v1alpha2.ActionStatus{rendered()}
-
-	b := newFakeBackend(wf)
-	b.schemaStale = true
-	b.schemaErr = errors.New("forbidden")
-	h := upstreamHandler(b)
-	h.RequireStorageSchema = false
-
-	if _, err := h.GetAction(context.Background(), &proto.ActionRequest{AgentId: toPtr("agent-1")}); err != nil {
-		t.Fatalf("GetAction without the gate: %v", err)
-	}
-	if _, err := h.ReportActionStatus(context.Background(), actionReport("default/wf", "agent-1", "task-install", "action-stream", proto.ActionStatusRequest_RUNNING)); err != nil {
-		t.Fatalf("ReportActionStatus without the gate: %v", err)
-	}
-	if b.schemaReads != 0 {
-		t.Errorf("schema reads = %d, want 0", b.schemaReads)
 	}
 }
 

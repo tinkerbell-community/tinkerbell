@@ -139,6 +139,13 @@ var bootDevices = map[bmcv1.BootDevice]bmcv2.BootDevice{
 // v1alpha2 operation does one thing, so an action with several fields becomes
 // several operations, in the order Rufio applies them. What has no v1alpha2
 // operation (a power "status", an unknown boot device) is left out.
+// ActionsToV1Alpha2Operations converts v1alpha1 BMC actions to v1alpha2 operations, one action
+// possibly becoming several operations (see JobToV1Alpha2). An action or a part of one that has no
+// v1alpha2 operation (a power "status", an unknown boot device) is left out.
+func ActionsToV1Alpha2Operations(actions []bmcv1.Action) []bmcv2.Operation {
+	return actionsToOperations(actions)
+}
+
 func actionsToOperations(actions []bmcv1.Action) []bmcv2.Operation {
 	var out []bmcv2.Operation
 	for _, a := range actions {
