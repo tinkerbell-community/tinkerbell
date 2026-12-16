@@ -564,6 +564,14 @@ func TestIsRaspberryPI(t *testing.T) {
 			mac:  net.HardwareAddr{0xb8, 0x27, 0xeb, 0x00, 0x00, 0x00},
 			want: true,
 		},
+		"raspberry pi, 2C:CF:67": {
+			mac:  net.HardwareAddr{0x2c, 0xcf, 0x67, 0x00, 0x00, 0x00},
+			want: true,
+		},
+		"raspberry pi, 88:A2:9E": {
+			mac:  net.HardwareAddr{0x88, 0xa2, 0x9e, 0x00, 0x00, 0x00},
+			want: true,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

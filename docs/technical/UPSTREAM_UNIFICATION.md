@@ -119,7 +119,8 @@ Removed, because the fork's deployments reach the DHCP segment through an interf
   longer describe the tree.
 - The TFTP anticipate setting, two unused constants and `automaxprocs` (Go sizes GOMAXPROCS from the cgroup itself).
 
-Kept: in-process OSIE serving over HTTP (U32) and Smee reading v1alpha2 Hardware.
+Kept: in-process OSIE serving over HTTP (U32), Smee reading v1alpha2 Hardware, and the two later Raspberry Pi MAC
+prefixes (`2C:CF:67`, `88:A2:9E`) in `isRaspberryPI`, which upstream's list lacks.
 
 ## Kept as they are
 

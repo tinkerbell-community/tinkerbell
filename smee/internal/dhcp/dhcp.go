@@ -161,6 +161,10 @@ func isRaspberryPI(mac net.HardwareAddr) bool {
 		{0xe4, 0x5f, 0x01}, // E4:5F:01
 		{0x28, 0xcd, 0xc1}, // 28:CD:C1
 		{0xd8, 0x3a, 0xdd}, // D8:3A:DD
+		// Fork: two later registrations that upstream's list lacks; Raspberry Pi 5
+		// boards ship with them.
+		{0x2c, 0xcf, 0x67}, // 2C:CF:67
+		{0x88, 0xa2, 0x9e}, // 88:A2:9E
 	}
 	for _, prefix := range prefixes {
 		if bytes.HasPrefix(mac, prefix) {
