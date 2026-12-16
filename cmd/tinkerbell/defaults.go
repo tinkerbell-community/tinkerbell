@@ -15,6 +15,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/cmd/tinkerbell/flag"
 	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	ntip "github.com/tinkerbell/tinkerbell/pkg/flag/netip"
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -99,21 +100,33 @@ func autoDetectPublicIPv4() (netip.Addr, error) {
 // autoDetectPublicIpv4WithDefaultGateway finds the network interface with a default gateway
 // and returns the first net.IP address of the first interface that has a default gateway.
 func autoDetectPublicIpv4WithDefaultGateway() (netip.Addr, error) {
-	links, err := defaultRouteLinks(unix.AF_INET)
+	// Get the list of routes from netlink
+	routes, err := netlink.RouteList(nil, unix.AF_INET)
 	if err != nil {
-		return netip.Addr{}, err
+		return netip.Addr{}, fmt.Errorf("failed to list routes: %v", err)
 	}
-	for _, iface := range links {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			return netip.Addr{}, fmt.Errorf("failed to get addresses for interface %v: %v", iface.Name, err)
-		}
 
-		// Return the first valid IP address found
-		for _, addr := range addrs {
-			if ipNet, ok := addr.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
-				if ipNet.IP.To4() != nil {
-					return netip.AddrFrom4([4]byte(ipNet.IP.To4())), nil
+	// Find the route with a default gateway (Dst == nil)
+	for _, route := range routes {
+		if route.Dst == nil || route.Dst.IP.Equal(net.IPv4(0, 0, 0, 0)) && route.Gw != nil {
+			// Get the interface associated with this route
+			iface, err := net.InterfaceByIndex(route.LinkIndex)
+			if err != nil {
+				return netip.Addr{}, fmt.Errorf("failed to get interface by index: %v", err)
+			}
+
+			// Get the addresses assigned to this interface
+			addrs, err := iface.Addrs()
+			if err != nil {
+				return netip.Addr{}, fmt.Errorf("failed to get addresses for interface %v: %v", iface.Name, err)
+			}
+
+			// Return the first valid IP address found
+			for _, addr := range addrs {
+				if ipNet, ok := addr.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
+					if ipNet.IP.To4() != nil {
+						return netip.AddrFrom4([4]byte(ipNet.IP.To4())), nil
+					}
 				}
 			}
 		}
@@ -185,11 +198,21 @@ func autoDetectPublicIPv6() (netip.Addr, error) {
 // autoDetectPublicIPv6WithDefaultGateway finds the network interface with an IPv6 default gateway
 // and returns the first global unicast IPv6 address of the first interface that has a default gateway.
 func autoDetectPublicIPv6WithDefaultGateway() (netip.Addr, error) {
-	links, err := defaultRouteLinks(unix.AF_INET6)
+	routes, err := netlink.RouteList(nil, unix.AF_INET6)
 	if err != nil {
-		return netip.Addr{}, err
+		return netip.Addr{}, fmt.Errorf("failed to list IPv6 routes: %v", err)
 	}
-	for _, iface := range links {
+
+	for _, route := range routes {
+		if route.Dst != nil || route.Gw == nil {
+			continue
+		}
+
+		iface, err := net.InterfaceByIndex(route.LinkIndex)
+		if err != nil {
+			return netip.Addr{}, fmt.Errorf("failed to get interface by index: %v", err)
+		}
+
 		addrs, err := iface.Addrs()
 		if err != nil {
 			return netip.Addr{}, fmt.Errorf("failed to get addresses for interface %v: %v", iface.Name, err)

@@ -482,8 +482,7 @@ func executeWithOutput(ctx context.Context, cancel context.CancelFunc, args []st
 		}
 		s.Config.Backend = b.RenderedReader()
 		// Wire DHCP leader election to the kube backend so only a single Smee
-		// instance serves DHCP. It also decides how the DHCP conduit is named and
-		// how long it lives; see conduitIfaceName.
+		// instance serves DHCP.
 		s.Config.Client = b.ClientConfig
 		h.Config.SetBackendFromFilterer(b.RenderedReader())
 		ts.Config.SetBackends(b)
@@ -540,41 +539,6 @@ func executeWithOutput(ctx context.Context, cancel context.CancelFunc, args []st
 		}
 		ll := ternary((s.LogLevel != 0), s.LogLevel, globals.LogLevel)
 		smeeLog := getLogger(ll).WithName("smee")
-
-		if s.ConduitEnabled {
-			// Leader election decides whether the conduit is a singleton owned by
-			// whichever instance holds the Lease, or one interface per replica.
-			leaderElected := s.Config.EnableLeaderElection && s.Config.Client != nil
-			ifaceName, err := conduitIfaceName(leaderElected)
-			if err != nil {
-				return fmt.Errorf("naming the dhcp conduit: %w", err)
-			}
-			// Tied to the DHCP server's lifetime rather than the process's, so that
-			// under leader election the conduit is created on acquiring the Lease
-			// and removed on losing it. An instance standing by then holds no
-			// interface on the physical network at all.
-			s.Config.DHCP.BindInterfaceProvider = func(log logr.Logger) (string, func(), error) {
-				cleanup, err := setupConduit(log, s.ConduitType, s.ConduitInterface, ifaceName)
-				if err != nil {
-					return "", nil, fmt.Errorf("setting up the dhcp conduit: %w", err)
-				}
-
-				return ifaceName, cleanup, nil
-			}
-		} else if s.Config.DHCP.BindInterface == "" {
-			// Bind DHCP to the container's primary interface so the kernel has a
-			// valid (non-loopback) source address when sending 255.255.255.255
-			// broadcast replies. Without an explicit interface, cm.IfIndex in the
-			// response may point to an interface with no routable IP, causing
-			// sendmsg to return EINVAL.
-			iface, err := defaultRouteInterface()
-			if err != nil {
-				smeeLog.Error(err, "failed to detect primary container interface for DHCP broadcast; broadcast replies may fail")
-			} else {
-				s.Config.DHCP.BindInterface = iface
-				smeeLog.Info("DHCP server bound to primary container interface", "interface", iface)
-			}
-		}
 
 		if err := s.Config.Start(ctx, smeeLog); err != nil {
 			return fmt.Errorf("failed to start smee service: %w", err)
