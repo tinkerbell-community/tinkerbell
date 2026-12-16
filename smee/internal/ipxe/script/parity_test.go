@@ -1,7 +1,6 @@
 package script
 
 import (
-	"bytes"
 	"context"
 	"net"
 	"net/http"
@@ -71,18 +70,17 @@ func parityHandlers() map[string]Handler {
 	return map[string]Handler{"defaults": base, "kernel and initrd names": names, "OSIE URL without a path": noPath}
 }
 
-// response is what a client gets for a boot script or TFTP config.
+// response is what a client gets for a boot script.
 type response struct {
 	Status int
 	Body   string
 }
 
-// TestScriptParity serves the boot scripts and generated TFTP configs of every
-// v1alpha1 fixture from its v1alpha1 form, the way Smee did before, and from its
-// v1alpha2 form, through the handlers, and compares them.
+// TestScriptParity serves the boot scripts of every v1alpha1 fixture from its
+// v1alpha1 form, the way Smee did before, and from its v1alpha2 form, through
+// the handlers, and compares them.
 func TestScriptParity(t *testing.T) {
 	initMetrics()
-	sp := trace.SpanFromContext(context.Background())
 	for hname, base := range parityHandlers() {
 		for _, f := range paritytest.Fixtures() {
 			v2 := paritytest.V1Alpha2(t, f.Hardware)
@@ -98,28 +96,6 @@ func TestScriptParity(t *testing.T) {
 						got := response{Status: rec.Code, Body: rec.Body.String()}
 						if diff := cmp.Diff(v1alpha1Script(t, h, want, script), got); diff != "" {
 							t.Errorf("%s differs (-v1alpha1 +v1alpha2):\n%s", script, diff)
-						}
-					}
-
-					for _, file := range []struct{ name, tmpl string }{
-						{"pxelinux.cfg/01-" + mac.String(), pxeTemplate},
-						{strings.ReplaceAll(mac.String(), ":", "-") + "/config.txt", rpiConfigTemplate},
-						{strings.ReplaceAll(mac.String(), ":", "-") + "/cmdline.txt", rpiCmdlineTemplate},
-					} {
-						wantBody := ""
-						if want.AllowNetboot {
-							var err error
-							if wantBody, err = h.tftpConfig(sp, want, file.tmpl); err != nil {
-								t.Fatal(err)
-							}
-						}
-						var buf bytes.Buffer
-						err := serveTFTP(h, file.name, &buf)
-						if (err != nil) == want.AllowNetboot {
-							t.Fatalf("%s: error = %v, netboot allowed = %v", file.name, err, want.AllowNetboot)
-						}
-						if diff := cmp.Diff(wantBody, buf.String()); diff != "" {
-							t.Errorf("%s differs (-v1alpha1 +v1alpha2):\n%s", file.name, diff)
 						}
 					}
 				})

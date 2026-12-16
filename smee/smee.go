@@ -533,17 +533,13 @@ func (c *Config) PXEHTTPHandler(log logr.Logger) http.Handler {
 		return nil
 	}
 	resolver := hardware.BackendResolver{Backend: c.Backend}
-	routes := []binary.Route{ // order matters here, first match wins
-		binary.PXELinuxMACRoute{Log: log, Resolver: resolver},
+	router := binary.Router{
+		Log: log,
+		Routes: []binary.Route{ // order matters here, first match wins
+			binary.PXELinuxMACRoute{Log: log, Resolver: resolver},
+			binary.DiskAssetRoute{Log: log, Dir: c.TFTP.AssetDir},
+		},
 	}
-	if c.IPXE.HTTPScriptServer.Enabled {
-		// Same template fallback as the TFTP server, so pxe-over-http clients
-		// get generated configs when the Hardware CRD doesn't define one.
-		jh := c.newScriptHandler(log.WithName("script"))
-		routes = append(routes, jh.TFTPRoute())
-	}
-	routes = append(routes, binary.DiskAssetRoute{Log: log, Dir: c.TFTP.AssetDir})
-	router := binary.Router{Log: log, Routes: routes}
 	return http.HandlerFunc(binary.NewHTTPHandler(log, router, c.PXEHTTP.PathPrefix).Handle)
 }
 
@@ -553,13 +549,6 @@ func (c *Config) ScriptHandler(log logr.Logger) http.Handler {
 	if !c.IPXE.HTTPScriptServer.Enabled {
 		return nil
 	}
-	jh := c.newScriptHandler(log)
-	return jh.HandlerFunc()
-}
-
-// newScriptHandler builds the shared iPXE/pxelinux script handler used by both
-// the HTTP script server and the TFTP template route.
-func (c *Config) newScriptHandler(log logr.Logger) script.Handler {
 	jh := script.Handler{
 		Logger:                log,
 		Backend:               c.Backend,
@@ -585,58 +574,13 @@ func (c *Config) newScriptHandler(log logr.Logger) script.Handler {
 		jh.BootstrapMACAddrFormat = c.IPXE.HTTPScriptServer.BootstrapMACAddrFormat
 	}
 
-	return jh
-}
-
-// TFTPRoutes returns the routes serving all of Smee's TFTP content, in the
-// order a binary.Router tries them; first claim wins:
-//
-//  1. embedded iPXE binaries (when the iPXE binary server is enabled)
-//  2. per-Hardware pxelinux.cfg (PXELINUX.Config from the Hardware CRD)
-//  3. per-Hardware Raspberry Pi netboot (RPI config.txt/cmdline.txt/firmware)
-//  4. generated pxelinux.cfg / RPi configs from built-in templates
-//     (when the iPXE script server is enabled)
-//  5. OSIE images from OSIE.ImagePath (when the OSIE service is enabled)
-//  6. extra assets from TFTP.AssetDir (when set)
-func (c *Config) TFTPRoutes(log logr.Logger) []binary.Route {
-	resolver := hardware.BackendResolver{Backend: c.Backend}
-
-	// The RPi firmware route serves from the asset dir; fall back to the OSIE
-	// image path so RPi firmware works without a separate asset directory.
-	assetDir := c.TFTP.AssetDir
-	if assetDir == "" && c.OSIE.Enabled {
-		assetDir = c.OSIE.ImagePath
-	}
-
-	var routes []binary.Route
-	if c.IPXE.HTTPBinaryServer.Enabled {
-		routes = append(routes, binary.EmbeddedIPXERoute{Log: log, Patch: []byte(c.IPXE.EmbeddedScriptPatch)})
-	}
-	routes = append(routes,
-		binary.PXELinuxMACRoute{Log: log, Resolver: resolver},
-		binary.RPiNetbootRoute{Log: log, Resolver: resolver, AssetDir: assetDir},
-	)
-	if c.IPXE.HTTPScriptServer.Enabled {
-		jh := c.newScriptHandler(log.WithName("script"))
-		routes = append(routes, jh.TFTPRoute())
-	}
-	if c.OSIE.Enabled {
-		oc := osie.NewConfig(
-			osie.WithURLPrefix(c.OSIE.URLPrefix),
-			osie.WithImagePath(c.OSIE.ImagePath),
-		)
-		routes = append(routes, oc.TFTPRoute(log.WithName("osie")))
-	}
-	if c.TFTP.AssetDir != "" {
-		routes = append(routes, binary.DiskAssetRoute{Log: log, Dir: c.TFTP.AssetDir})
-	}
-	return routes
+	return jh.HandlerFunc()
 }
 
 // osieURL returns the effective OSIE download URL for iPXE scripts.
 // When the OSIE service is enabled and the configured OSIEURL has no path,
 // the OSIE URL prefix is applied so that hw.OSIE.BaseURL overrides in
-// buildHook can inherit the correct path via url.Parse.
+// the script handler can inherit the correct path via url.Parse.
 func (c *Config) osieURL() string {
 	u := *c.IPXE.HTTPScriptServer.OSIEURL
 	if c.OSIE.Enabled && u.Path == "" && c.OSIE.URLPrefix != "" {
@@ -855,22 +799,29 @@ func (c *Config) services(log logr.Logger) ([]service, error) {
 		if len(addrs) == 0 {
 			return nil, errors.New("TFTP is enabled but no address family is served")
 		}
-		tftpLog := log.WithName("tftp")
-		router := binary.Router{Log: tftpLog, Routes: c.TFTPRoutes(tftpLog)}
+		resolver := hardware.BackendResolver{Backend: c.Backend}
 		for _, addrPort := range addrs {
-			srv := &binary.TFTP{
-				Log:                  tftpLog,
+			tftpHandler := binary.TFTP{
+				Log:                  log,
 				EnableTFTPSinglePort: c.TFTP.SinglePort,
 				Addr:                 addrPort,
 				Timeout:              c.TFTP.Timeout,
 				BlockSize:            c.TFTP.BlockSize,
 				Anticipate:           c.TFTP.Anticipate,
-				Router:               router,
+				Router: binary.Router{
+					Log: log,
+					Routes: []binary.Route{ // order matters here, first match wins
+						binary.EmbeddedIPXERoute{Log: log, Patch: []byte(c.IPXE.EmbeddedScriptPatch)},
+						binary.PXELinuxMACRoute{Log: log, Resolver: resolver},
+						binary.RPiNetbootRoute{Log: log, Resolver: resolver, AssetDir: c.TFTP.AssetDir},
+						binary.DiskAssetRoute{Log: log, Dir: c.TFTP.AssetDir},
+					},
+				},
 			}
 			services = append(services, service{
 				name:  "tftp server",
 				logKV: []any{"bindAddr", addrPort.String()},
-				run:   srv.ListenAndServe,
+				run:   tftpHandler.ListenAndServe,
 			})
 		}
 	}

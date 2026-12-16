@@ -153,7 +153,7 @@ func TestRouter(t *testing.T) {
 		// like a missing file.
 		"netboot-not-allowed decline is returned when nothing handles": {
 			routes: []*stubRoute{
-				{name: "first", err: NetbootNotAllowedForMAC(net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff})},
+				{name: "first", err: netbootNotAllowedForMAC(net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff})},
 				{name: "second"},
 			},
 			wantCalled: []bool{true, true},
@@ -164,7 +164,7 @@ func TestRouter(t *testing.T) {
 		// request wins, because a real file by that name is a real answer.
 		"later route handling wins over a netboot-not-allowed decline": {
 			routes: []*stubRoute{
-				{name: "first", err: NetbootNotAllowedForMAC(net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff})},
+				{name: "first", err: netbootNotAllowedForMAC(net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff})},
 				{name: "second", handled: true},
 			},
 			wantCalled: []bool{true, true},
@@ -267,23 +267,6 @@ func TestPXELinuxMACRoute(t *testing.T) {
 			}},
 			wantHandled: false,
 			wantErrIs:   ErrNetbootNotAllowed,
-		},
-		// net.ParseMAC takes any separator; the route served these before the
-		// path parsers were merged.
-		"colon-separated MAC, template served": {
-			filename: "pxelinux.cfg/01-" + mac.String(),
-			resolver: &fakeResolver{byMAC: map[string]hardware.Info{
-				mac.String(): {AllowNetboot: true, PXELINUX: hardware.PXELINUX{Config: "PROMPT 0\nDEFAULT linux"}},
-			}},
-			wantHandled:    true,
-			wantBytesMatch: "PROMPT 0\nDEFAULT linux",
-		},
-		"another hardware type passes through": {
-			filename: "pxelinux.cfg/06-" + dashed,
-			resolver: &fakeResolver{byMAC: map[string]hardware.Info{
-				mac.String(): {AllowNetboot: true, PXELINUX: hardware.PXELINUX{Config: "PROMPT 0\nDEFAULT linux"}},
-			}},
-			wantHandled: false,
 		},
 		"wrong length passes through": {
 			filename:    "pxelinux.cfg/01-short",

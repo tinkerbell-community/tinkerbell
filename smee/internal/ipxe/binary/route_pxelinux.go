@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
@@ -29,19 +30,29 @@ type PXELinuxMACRoute struct {
 	Resolver hardware.Resolver
 }
 
+const (
+	pxelinuxFullMACPrefix    = "pxelinux.cfg/01-"
+	pxelinuxFullMACPrefixLen = len(pxelinuxFullMACPrefix)
+	pxelinuxMACDashedLen     = len("00-00-00-00-00-00")
+	pxeLinuxFullLen          = pxelinuxFullMACPrefixLen + pxelinuxMACDashedLen
+)
+
 func (r PXELinuxMACRoute) Name() string { return "pxelinux-mac" }
 
 func (r PXELinuxMACRoute) TryServe(ctx context.Context, req Request, w io.ReaderFrom) (bool, error) {
-	// Ethernet and a 6-byte MAC address, in any form net.ParseMAC takes (u-boot
-	// and PXELINUX send it dash-separated, as option 209 announces). Other
-	// hardware types are left to the template route.
-	hwType, mac, ok := ParsePXELinuxPath(req.Filename)
-	if !ok || hwType != 1 || len(mac) != 6 {
+	if len(req.Filename) != pxeLinuxFullLen || req.Filename[:pxelinuxFullMACPrefixLen] != pxelinuxFullMACPrefix {
 		return false, nil
 	}
 
 	log := r.Log.WithValues("route", r.Name(), "filename", req.Filename)
 	span := trace.SpanFromContext(ctx)
+
+	macStr := req.Filename[pxelinuxFullMACPrefixLen:]
+	mac, err := net.ParseMAC(macStr)
+	if err != nil {
+		log.Error(err, "failed to parse MAC from pxelinux.cfg request", "macStr", macStr)
+		return false, nil
+	}
 
 	hw, err := r.Resolver.ByMAC(ctx, mac)
 	if err != nil {
@@ -66,7 +77,7 @@ func (r PXELinuxMACRoute) TryServe(ctx context.Context, req Request, w io.Reader
 	// getting an indistinguishable "file not found".
 	if !hw.AllowNetboot {
 		log.V(1).Info("hardware does not allow netboot; skipping", "mac", mac.String())
-		return false, NetbootNotAllowedForMAC(mac)
+		return false, netbootNotAllowedForMAC(mac)
 	}
 
 	if hw.PXELINUX.Config == "" {

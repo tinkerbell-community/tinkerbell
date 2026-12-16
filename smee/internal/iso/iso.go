@@ -23,13 +23,13 @@ import (
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"github.com/tinkerbell/tinkerbell/smee/internal/bootstrap"
 	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp"
-	"github.com/tinkerbell/tinkerbell/smee/internal/hardware"
 	"github.com/tinkerbell/tinkerbell/smee/internal/iso/internal"
 )
 
 const (
-	schemeHTTP  = "http"
-	schemeHTTPS = "https"
+	defaultConsoles = "console=ttyAMA0 console=ttyS0 console=tty0 console=tty1 console=ttyS1"
+	schemeHTTP      = "http"
+	schemeHTTPS     = "https"
 )
 
 // BackendReader is the interface for getting data from a backend.
@@ -292,8 +292,19 @@ func (h *Handler) roundTripWithRedirectCount(req *http.Request, redirectCount in
 				Request:    req,
 			}, nil
 		}
+		// The hardware object doesn't contain a dedicated field for consoles right now and
+		// historically the facility is used as a way to define consoles on a per Hardware basis.
+		var consoles string
+		switch {
+		case fac != "" && strings.Contains(fac, "console="):
+			consoles = fmt.Sprintf("facility=%s", fac)
+		case fac != "":
+			consoles = fmt.Sprintf("facility=%s %s", fac, defaultConsoles)
+		default:
+			consoles = defaultConsoles
+		}
 		// The patch is added to the request context so that it can be used in the Copy method.
-		req = req.WithContext(internal.WithPatch(req.Context(), []byte(h.constructPatch(facilityConsoles(fac), ha.String(), hw.DHCP))))
+		req = req.WithContext(internal.WithPatch(req.Context(), []byte(h.constructPatch(consoles, ha.String(), hw.DHCP))))
 
 		// Get the target URL (either from the hardware object or default SourceISO)
 		fromHWObject := ""
@@ -410,22 +421,6 @@ func archiveFor(spec *v1alpha2.Hardware) func() ([]byte, error) {
 			return nil, err
 		}
 		return bootstrap.Archive(files, bootstrap.ModTime(spec))
-	}
-}
-
-// facilityConsoles returns the facility and console kernel arguments. The
-// hardware object doesn't contain a dedicated field for consoles right now and
-// historically the facility is used as a way to define consoles on a per
-// Hardware basis (hardware.FacilityConsole): a facility that sets one is passed
-// as is, without the default consoles.
-func facilityConsoles(fac string) string {
-	switch {
-	case hardware.FacilityConsole(fac) != "":
-		return fmt.Sprintf("facility=%s", fac)
-	case fac != "":
-		return fmt.Sprintf("facility=%s %s", fac, hardware.ConsoleISO)
-	default:
-		return hardware.ConsoleISO
 	}
 }
 

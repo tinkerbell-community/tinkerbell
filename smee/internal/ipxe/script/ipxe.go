@@ -125,7 +125,7 @@ func (h *Handler) HandlerFunc() http.HandlerFunc {
 			hw, err := hardware.GetByMac(ctx, ha, h.Backend)
 			if err != nil && settings.staticIPXEEnabled {
 				h.Logger.Info("serving static ipxe script", "mac", ha.String(), "reasonForStaticScript", err)
-				h.serveStaticIPXEScript(w, settings, ha)
+				h.serveStaticIPXEScript(w, settings)
 				return
 			}
 			if err != nil {
@@ -146,8 +146,7 @@ func (h *Handler) HandlerFunc() http.HandlerFunc {
 			hw, err := hardware.GetByIP(ctx, ip, h.Backend)
 			if err != nil && settings.staticIPXEEnabled {
 				h.Logger.Info("serving static ipxe script", "client", r.RemoteAddr, "error", err)
-				// Only the source IP is known here, not the MAC, so the console falls back to the non-Pi default.
-				h.serveStaticIPXEScript(w, settings, nil)
+				h.serveStaticIPXEScript(w, settings)
 				return
 			}
 			if err != nil {
@@ -196,11 +195,10 @@ func (h *Handler) serveNetbootNotAllowed(w http.ResponseWriter, client string) {
 	}
 }
 
-func (h *Handler) serveStaticIPXEScript(w http.ResponseWriter, settings familySettings, mac net.HardwareAddr) {
+func (h *Handler) serveStaticIPXEScript(w http.ResponseWriter, settings familySettings) {
 	// Serve static iPXE script.
 	auto := Hook{
 		AddressFamily:     settings.addressFamily,
-		Console:           hardware.BoardConsole(mac),
 		DownloadURL:       settings.downloadURL,
 		ExtraKernelParams: settings.extraKernelParams,
 		SyslogHost:        h.PublicSyslogFQDN,
@@ -305,8 +303,7 @@ func (h *Handler) serveBootScript(ctx context.Context, w http.ResponseWriter, na
 	}
 }
 
-// buildHook constructs a Hook struct from hardware info and handler configuration.
-func (h *Handler) buildHook(span trace.Span, hw hardware.Info, settings familySettings) Hook {
+func (h *Handler) defaultScript(span trace.Span, hw hardware.Info, settings familySettings) (string, error) {
 	mac := hw.MACAddress
 	arch := hw.Arch
 	if arch == "" {
@@ -325,7 +322,7 @@ func (h *Handler) buildHook(span trace.Span, hw hardware.Info, settings familySe
 	auto := Hook{
 		AddressFamily:         settings.addressFamily,
 		Arch:                  arch,
-		Console:               hw.Console(""),
+		Console:               "",
 		DownloadURL:           settings.downloadURL,
 		ExtraKernelParams:     extraKernelParams,
 		Facility:              hw.Facility,
@@ -373,7 +370,7 @@ func (h *Handler) buildHook(span trace.Span, hw hardware.Info, settings familySe
 		auto.TraceID = span.SpanContext().TraceID().String()
 	}
 
-	return auto
+	return GenerateTemplate(auto, HookScript)
 }
 
 // osieLocation splits ref, the URL of an OSIE file, into the URL of the
@@ -407,11 +404,6 @@ func osieLocation(ref, defaultURL, defaultName string) (dir, name string) {
 func isAbsoluteURL(ref string) bool {
 	u, err := url.Parse(ref)
 	return err == nil && u.Scheme != "" && u.Host != "" && strings.Contains(ref, "://")
-}
-
-func (h *Handler) defaultScript(span trace.Span, hw hardware.Info, settings familySettings) (string, error) {
-	auto := h.buildHook(span, hw, settings)
-	return GenerateTemplate(auto, HookScript)
 }
 
 // customScript returns the custom script or chain URL if defined in the hardware data otherwise an error.

@@ -43,8 +43,8 @@ func TestPatchParity(t *testing.T) {
 				if spec == nil {
 					t.Fatal("no Hardware for the bootstrap slot")
 				}
-				want := h.constructPatch(facilityConsoles(old.Netboot.Facility), mac.String(), old.DHCP)
-				if got := h.constructPatch(facilityConsoles(fac), mac.String(), hw.DHCP); got != want {
+				want := h.constructPatch("facility="+old.Netboot.Facility, mac.String(), old.DHCP)
+				if got := h.constructPatch("facility="+fac, mac.String(), hw.DHCP); got != want {
 					t.Errorf("patch differs:\nv1alpha1: %s\nv1alpha2: %s", want, got)
 				}
 				wantISO, gotISO := "", ""

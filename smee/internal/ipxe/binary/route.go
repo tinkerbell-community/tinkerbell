@@ -31,14 +31,14 @@ import (
 // TFTP error whose message names the cause.
 var ErrNetbootNotAllowed = hardware.ErrNetbootNotAllowed
 
-// NetbootNotAllowedForMAC and NetbootNotAllowedForIP wrap ErrNetbootNotAllowed with the identity the
+// netbootNotAllowedForMAC/IP wrap ErrNetbootNotAllowed with the identity the
 // route matched on, so the message the client is shown (TFTP puts it in the
 // ERROR packet, HTTP in the 403 body) names the Hardware to go look at.
-func NetbootNotAllowedForMAC(mac net.HardwareAddr) error {
+func netbootNotAllowedForMAC(mac net.HardwareAddr) error {
 	return fmt.Errorf("%w (mac: %v)", ErrNetbootNotAllowed, mac)
 }
 
-func NetbootNotAllowedForIP(ip net.IP) error {
+func netbootNotAllowedForIP(ip net.IP) error {
 	return fmt.Errorf("%w (ip: %v)", ErrNetbootNotAllowed, ip)
 }
 

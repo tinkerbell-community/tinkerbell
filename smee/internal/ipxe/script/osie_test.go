@@ -94,22 +94,3 @@ func TestDefaultScriptOSIEURLs(t *testing.T) {
 		})
 	}
 }
-
-func TestTFTPFileName(t *testing.T) {
-	tests := map[string]struct {
-		fileURL, name, want string
-	}{
-		"v1alpha1 name":         {name: "vmlinuz-${arch}", want: "vmlinuz-aarch64"},
-		"unset":                 {want: ""},
-		"relative URL":          {fileURL: "captain/vmlinuz-${arch}", name: "ignored", want: "captain/vmlinuz-aarch64"},
-		"absolute URL":          {fileURL: "http://osie/images/vmlinuz-${arch}?x=1", want: "vmlinuz-aarch64"},
-		"absolute URL, no file": {fileURL: "http://osie/", want: ""},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			if got := tftpFileName(tt.fileURL, tt.name, "aarch64"); got != tt.want {
-				t.Fatalf("tftpFileName(%q, %q) = %q, want %q", tt.fileURL, tt.name, got, tt.want)
-			}
-		})
-	}
-}
