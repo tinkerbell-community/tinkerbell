@@ -172,7 +172,6 @@ spec:
             capabilities:
               add:
                 # NET_RAW is required for the DHCP server to send broadcast replies.
-                # DHCP serving is gated by leader election (see dhcp.enableLeaderElection).
                 - NET_RAW
           volumeMounts:
           - name: captain-artifacts

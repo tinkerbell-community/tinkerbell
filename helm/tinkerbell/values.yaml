@@ -125,12 +125,6 @@ deployment:
       syslogIP: ""
       tftpIP: ""
       tftpPort: 69
-      # Leader election ensures only a single Smee instance serves DHCP at a time.
-      # Two servers answering one broadcast domain race each other, and a client
-      # acts on whichever reply arrives first.
-      # Requires the kube backend; ignored for file/none backends.
-      enableLeaderElection: true
-      leaderElectionNamespace: '{{ include "tinkerbell.namespace" . }}'
     smee:
       logLevel: 0
     ipxe:

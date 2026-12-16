@@ -49,17 +49,6 @@ A DHCP client that has no address yet broadcasts to 255.255.255.255, and a limit
 
 Point an `ip helper-address` on the provisioning VLAN at Smee. The relay rewrites each request as routable unicast with `giaddr` set, and Smee answers it through the ordinary pod network. Nothing below needs to be enabled, the pod needs no added capabilities, and the CNI datapath is used throughout. Prefer this where the network equipment allows it.
 
-### Leader election
-
-Leader election gates DHCP serving so that only one instance answers at a time:
-
-```bash
---dhcp-enable-leader-election=true          # TINKERBELL_DHCP_ENABLE_LEADER_ELECTION
---dhcp-leader-election-namespace=tink       # TINKERBELL_DHCP_LEADER_ELECTION_NAMESPACE
-```
-
-It requires the kube backend and is ignored for the file and none backends. Losing the Lease stops the DHCP server and returns that instance to standby; it is not treated as fatal, because DHCP is the only leader-elected service in the binary.
-
 ### Binding to an existing interface
 
 Where no relay is available, give the pod an interface on the segment — a Multus ipvlan or macvlan `NetworkAttachmentDefinition`, for example — and name it:
@@ -67,6 +56,8 @@ Where no relay is available, give the pod an interface on the segment — a Mult
 ```bash
 --dhcp-bind-interface=net1
 ```
+
+Every replica serves DHCP on its own interface. The replies are built from the same Hardware and the same flags, so a client that takes any of them boots the same way.
 
 ## Interoperability with other DHCP servers
 

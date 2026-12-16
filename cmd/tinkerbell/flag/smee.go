@@ -201,10 +201,6 @@ func RegisterSmeeFlags(fs *Set, sc *SmeeConfig) {
 	// PXE-over-HTTP flags
 	fs.Register(PXEHTTPEnabled, ffval.NewValueDefault(&sc.Config.PXEHTTP.Enabled, sc.Config.PXEHTTP.Enabled))
 	fs.Register(PXEHTTPPathPrefix, ffval.NewValueDefault(&sc.Config.PXEHTTP.PathPrefix, sc.Config.PXEHTTP.PathPrefix))
-
-	// DHCP Leader Election Flags
-	fs.Register(DHCPEnableLeaderElection, ffval.NewValueDefault(&sc.Config.EnableLeaderElection, sc.Config.EnableLeaderElection))
-	fs.Register(DHCPLeaderElectionNamespace, ffval.NewValueDefault(&sc.Config.LeaderElectionNamespace, sc.Config.LeaderElectionNamespace))
 }
 
 // Convert CLI specific fields to smee.Config fields.
@@ -722,14 +718,4 @@ var SmeeLogLevel = Config{
 var DHCPEnableNetbootOptions = Config{
 	Name:  "dhcp-enable-netboot-options",
 	Usage: "[dhcp] enable sending netboot DHCP options",
-}
-
-var DHCPEnableLeaderElection = Config{
-	Name:  "dhcp-enable-leader-election",
-	Usage: "[dhcp] gate DHCP serving behind Kubernetes leader election so only a single instance serves DHCP (requires the kube backend; ignored otherwise)",
-}
-
-var DHCPLeaderElectionNamespace = Config{
-	Name:  "dhcp-leader-election-namespace",
-	Usage: "[dhcp] namespace in which the DHCP leader election Lease will be created",
 }

@@ -344,10 +344,6 @@ func executeWithOutput(ctx context.Context, cancel context.CancelFunc, args []st
 		return ok && f.IsSet()
 	}, inCluster(), podNS)
 
-	// Smee DHCP leader election. The Lease goes where the controllers' Leases
-	// go: a backend namespace, where a namespaced credential has permissions.
-	s.Config.LeaderElectionNamespace = leaderElectionNamespace(inCluster(), s.Config.EnableLeaderElection, s.Config.LeaderElectionNamespace, primaryNamespace(globals.BackendKubeNamespaces, podNS))
-
 	// Tink Controller
 	if err := tc.Convert(metadataEndpoint(globals, len(s.Config.TLS.Certs) > 0)); err != nil {
 		return err
@@ -481,9 +477,6 @@ func executeWithOutput(ctx context.Context, cancel context.CancelFunc, args []st
 			return startupErr(fmt.Errorf("failed to create kube backend: %w", err))
 		}
 		s.Config.Backend = b.RenderedReader()
-		// Wire DHCP leader election to the kube backend so only a single Smee
-		// instance serves DHCP.
-		s.Config.Client = b.ClientConfig
 		h.Config.SetBackendFromFilterer(b.RenderedReader())
 		ts.Config.SetBackends(b)
 		// Only the CRD migrations set the storage-schema annotation the Tink server waits for.
