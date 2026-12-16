@@ -56,7 +56,6 @@ func TestTFTPListenAndServe(t *testing.T) {
 				Log:                  testr.New(t),
 				Addr:                 addr,
 				EnableTFTPSinglePort: singlePort,
-				Anticipate:           1,
 				Router:               Router{Log: logr.Discard(), Routes: []Route{fileRoute{filename: "snp.efi", content: "ipxe"}}},
 			}
 			ctx, cancel := context.WithCancel(context.Background())

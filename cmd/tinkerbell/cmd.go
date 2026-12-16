@@ -29,7 +29,6 @@ import (
 	"github.com/tinkerbell/tinkerbell/tink/server"
 	"github.com/tinkerbell/tinkerbell/tootles"
 	"github.com/tinkerbell/tinkerbell/ui"
-	"go.uber.org/automaxprocs/maxprocs"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/credentials"
 	"k8s.io/client-go/rest"
@@ -67,7 +66,6 @@ func executeWithOutput(ctx context.Context, cancel context.CancelFunc, args []st
 		HTTPPortV6:           defaultHTTPPort,
 		HTTPSPort:            defaultHTTPSPort,
 		HTTPSPortV6:          defaultHTTPSPort,
-		MaxprocsEnable:       true,
 		MemlimitRatio:        0.9,
 		EmbeddedGlobalConfig: flag.EmbeddedGlobalConfig{
 			EnableKubeAPIServer: (embeddedApiserverExecute != nil),
@@ -241,13 +239,6 @@ func executeWithOutput(ctx context.Context, cancel context.CancelFunc, args []st
 	rest.SetDefaultWarningHandler(k8sAPIWarningLogger{log: log.WithName("kube-api-warning")})
 
 	// Configure Go runtime tuning before service startup.
-	if globals.MaxprocsEnable {
-		if _, err := maxprocs.Set(maxprocs.Logger(func(f string, a ...any) {
-			log.WithName("automaxprocs").Info(fmt.Sprintf(f, a...))
-		})); err != nil {
-			log.WithName("automaxprocs").Error(err, "failed to set GOMAXPROCS automatically")
-		}
-	}
 	if globals.MemlimitRatio > 0 {
 		if _, err := memlimit.SetGoMemLimitWithOpts(
 			memlimit.WithRatio(globals.MemlimitRatio),

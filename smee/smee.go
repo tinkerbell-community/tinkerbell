@@ -79,7 +79,6 @@ const (
 	// Defaults consumers can use.
 	DefaultTFTPAssetDir      = ""
 	DefaultPXEHTTPPathPrefix = "/tftp/"
-	DefaultTFFTPAnticipate   = uint(1)
 	DefaultTFFTPPort         = 69
 	DefaultTFFTPBlockSize    = 512
 	DefaultTFFTPSinglePort   = true
@@ -87,9 +86,6 @@ const (
 	DefaultDHCPPort          = 67
 	DefaultSyslogPort        = 514
 	DefaultTinkServerPort    = 42113
-
-	IPXEBinaryPattern = `\.(efi|kpxe|pxe)$`
-	IPXEScriptPattern = `(^pxelinux\.cfg/|(config|cmdline)\.txt$)`
 
 	IPXEBinaryURI = "/ipxe/binary/"
 	IPXEScriptURI = "/ipxe/script/"
@@ -212,8 +208,6 @@ type TFTP struct {
 	BlockSize int
 	// SinglePort configures whether to use single-port TFTP mode.
 	SinglePort bool
-	// Anticipate is the number of packets to send before the first ACK. (Experimental)
-	Anticipate uint
 	// Timeout is the timeout for each serving each TFTP request.
 	Timeout time.Duration
 	// Enabled is a flag to enable or disable the TFTP server.
@@ -489,7 +483,6 @@ func NewConfig(c Config) *Config {
 			BlockSize:  DefaultTFFTPBlockSize,
 			SinglePort: DefaultTFFTPSinglePort,
 			Timeout:    DefaultTFFTPTimeout,
-			Anticipate: DefaultTFFTPAnticipate,
 			Enabled:    true,
 		},
 		TinkServer: TinkServer{},
@@ -807,7 +800,6 @@ func (c *Config) services(log logr.Logger) ([]service, error) {
 				Addr:                 addrPort,
 				Timeout:              c.TFTP.Timeout,
 				BlockSize:            c.TFTP.BlockSize,
-				Anticipate:           c.TFTP.Anticipate,
 				Router: binary.Router{
 					Log: log,
 					Routes: []binary.Route{ // order matters here, first match wins

@@ -50,7 +50,6 @@ type GlobalConfig struct {
 	// MigrationBackupNamespace is the namespace the CRD migration writes its
 	// backup Secrets in. Empty means the pod's namespace, else "default".
 	MigrationBackupNamespace string
-	MaxprocsEnable           bool
 	MemlimitRatio            float64
 	EmbeddedGlobalConfig     EmbeddedGlobalConfig
 	BackendKubeOptions       BackendKubeOptions
@@ -151,7 +150,6 @@ func RegisterGlobal(fs *Set, gc *GlobalConfig) {
 	fs.Register(DisableHTTPToHTTPSRedirect, ffval.NewValueDefault(&gc.TLS.DisableHTTPToHTTPSRedirect, gc.TLS.DisableHTTPToHTTPSRedirect))
 	fs.Register(TrustedProxies, &ntip.PrefixList{PrefixList: &gc.TrustedProxies})
 	fs.Register(PrintVersion, ffval.NewValueDefault(&gc.PrintVersion, gc.PrintVersion))
-	fs.Register(MaxprocsEnable, ffval.NewValueDefault(&gc.MaxprocsEnable, gc.MaxprocsEnable))
 	fs.Register(MemlimitRatio, ffval.NewValueDefault(&gc.MemlimitRatio, gc.MemlimitRatio))
 }
 
@@ -399,11 +397,6 @@ var HTTPSPort = Config{
 var PrintVersion = Config{
 	Name:  "version",
 	Usage: "print the version and exit",
-}
-
-var MaxprocsEnable = Config{
-	Name:  "maxprocs-enable",
-	Usage: "automatically set GOMAXPROCS to match Linux container CPU quota via automaxprocs",
 }
 
 var MemlimitRatio = Config{

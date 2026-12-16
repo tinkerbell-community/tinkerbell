@@ -84,7 +84,6 @@ deployment:
       tlsCertFile: ""
       tlsKeyFile: ""
       trustedProxies: ""
-      maxprocsEnable: true
       memlimitRatio: 0.9
     rufio:
       bmcConnectTimeout: "2m0s"

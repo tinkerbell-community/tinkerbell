@@ -36,9 +36,6 @@ type TFTP struct {
 	Timeout time.Duration
 	// BlockSize is the block size; DefaultTFTPBlockSize when not set.
 	BlockSize int
-	// Anticipate is the number of blocks sent ahead of the client's ACKs.
-	// (Experimental)
-	Anticipate uint
 	// Router dispatches each TFTP read request through its configured
 	// Routes in order. The caller is responsible for constructing the
 	// Router with the routes it wants to enable.
@@ -67,12 +64,11 @@ func (h *TFTP) ListenAndServe(ctx context.Context) error {
 
 	h.Log.Info("starting TFTP server",
 		"addr", h.Addr.String(), "singlePort", h.EnableTFTPSinglePort,
-		"blockSize", blockSize, "timeout", timeout.String(), "anticipate", h.Anticipate)
+		"blockSize", blockSize, "timeout", timeout.String())
 
 	ts := tftp.NewServer(h.HandleRead, h.HandleWrite)
 	ts.SetTimeout(timeout)
 	ts.SetBlockSize(blockSize)
-	ts.SetAnticipate(h.Anticipate)
 	ts.SetHook(transferLog{log: h.Log})
 	if h.EnableTFTPSinglePort {
 		ts.EnableSinglePort()
