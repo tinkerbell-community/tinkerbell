@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path"
 	"strings"
@@ -45,26 +46,21 @@ func numEnabled(globals *flag.GlobalConfig) int {
 	return n
 }
 
+// enabledIndexes returns the indexes the enabled components need.
 func enabledIndexes(smeeEnabled, tootlesEnabled, tinkServerEnabled, secondStarEnabled bool) map[kube.IndexType]kube.Index {
-	idxs := make(map[kube.IndexType]kube.Index, 0)
+	idxs := make(map[kube.IndexType]kube.Index)
 
 	if smeeEnabled {
-		idxs = flag.KubeIndexesSmee
+		maps.Copy(idxs, flag.KubeIndexesSmee)
 	}
 	if tootlesEnabled {
-		for k, v := range flag.KubeIndexesTootles {
-			idxs[k] = v
-		}
+		maps.Copy(idxs, flag.KubeIndexesTootles)
 	}
 	if tinkServerEnabled {
-		for k, v := range flag.KubeIndexesTinkServer {
-			idxs[k] = v
-		}
+		maps.Copy(idxs, flag.KubeIndexesTinkServer)
 	}
 	if secondStarEnabled {
-		for k, v := range flag.KubeIndexesSecondStar {
-			idxs[k] = v
-		}
+		maps.Copy(idxs, flag.KubeIndexesSecondStar)
 	}
 
 	return idxs
@@ -102,4 +98,13 @@ func inCluster() bool {
 		return true
 	}
 	return false
+}
+
+// With TLS, plain HTTP only redirects to HTTPS unless the redirect is disabled.
+func metadataEndpoint(globals *flag.GlobalConfig, tlsEnabled bool) flag.MetadataEndpoint {
+	md := flag.MetadataEndpoint{Enabled: globals.EnableTootles, PublicIP: globals.PublicIP, Scheme: flag.SchemeHTTP, Port: globals.HTTPPort}
+	if tlsEnabled && !globals.TLS.DisableHTTPToHTTPSRedirect {
+		md.Scheme, md.Port = flag.SchemeHTTPS, globals.HTTPSPort
+	}
+	return md
 }

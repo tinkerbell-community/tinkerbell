@@ -197,16 +197,14 @@ generate-proto: $(BUF_FQP) $(PROTOC_GEN_GO_GRPC_FQP) $(PROTOC_GEN_GO_FQP) ## Gen
 	$(MAKE) fmt
 
 # Kubernetes CRD generation
-.PHONY: manifests-v1alpha1
-manifests-v1alpha1: $(CONTROLLER_GEN_FQP) ## Generate v1alpha1 CRDs
-	(cd api/v1alpha1; $(CONTROLLER_GEN_FQP) crd webhook paths="./..." output:crd:artifacts:config=../../crd/bases/v1alpha1)
-
-.PHONY: manifests-v1alpha2
-manifests-v1alpha2: $(CONTROLLER_GEN_FQP) ## Generate v1alpha2 CRDs
-	(cd api/v1alpha2; $(CONTROLLER_GEN_FQP) crd webhook paths="./..." output:crd:artifacts:config=../../crd/bases/v1alpha2)
-
+# Fork: each CRD serves v1alpha1 and v1alpha2 from one file (the conversion
+# webhook converts between them), so controller-gen runs over the whole api
+# module into crd/bases. crdtrim then drops what keeps the largest CRDs under
+# the apiserver's size limit.
 .PHONY: manifests
-manifests: manifests-v1alpha1 manifests-v1alpha2 ## Generate all CRDs
+manifests: $(CONTROLLER_GEN_FQP) ## Generate all CRDs
+	(cd api; $(CONTROLLER_GEN_FQP) crd webhook paths="./..." output:crd:artifacts:config=../crd/bases)
+	go run ./script/crdtrim crd/bases/tinkerbell.org_tasks.yaml:v1alpha1 crd/bases/tinkerbell.org_hardware.yaml:v1alpha1:descriptions
 
 # controller-gen must run inside the nested api/ module: every +kubebuilder:object
 # type lives in the github.com/tinkerbell/tinkerbell/api module, which the root

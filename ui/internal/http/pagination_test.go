@@ -6,7 +6,7 @@ import (
 	webtpl "github.com/tinkerbell/tinkerbell/ui/templates"
 )
 
-func TestGetPaginatedHardware(t *testing.T) {
+func TestPaginateHardware(t *testing.T) {
 	tests := []struct {
 		name         string
 		hardware     []webtpl.Hardware
@@ -132,34 +132,34 @@ func TestGetPaginatedHardware(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := GetPaginatedHardware(tt.hardware, tt.page, tt.itemsPerPage)
+			items, pagination := paginate(tt.hardware, tt.page, tt.itemsPerPage, "/hardware", "#hardware-content")
 
-			if result.Pagination.CurrentPage != tt.wantPage {
-				t.Errorf("CurrentPage = %d, want %d", result.Pagination.CurrentPage, tt.wantPage)
+			if pagination.CurrentPage != tt.wantPage {
+				t.Errorf("CurrentPage = %d, want %d", pagination.CurrentPage, tt.wantPage)
 			}
-			if result.Pagination.TotalPages != tt.wantTotal {
-				t.Errorf("TotalPages = %d, want %d", result.Pagination.TotalPages, tt.wantTotal)
+			if pagination.TotalPages != tt.wantTotal {
+				t.Errorf("TotalPages = %d, want %d", pagination.TotalPages, tt.wantTotal)
 			}
-			if result.Pagination.StartItem != tt.wantStart {
-				t.Errorf("StartItem = %d, want %d", result.Pagination.StartItem, tt.wantStart)
+			if pagination.StartItem != tt.wantStart {
+				t.Errorf("StartItem = %d, want %d", pagination.StartItem, tt.wantStart)
 			}
-			if result.Pagination.EndItem != tt.wantEnd {
-				t.Errorf("EndItem = %d, want %d", result.Pagination.EndItem, tt.wantEnd)
+			if pagination.EndItem != tt.wantEnd {
+				t.Errorf("EndItem = %d, want %d", pagination.EndItem, tt.wantEnd)
 			}
-			if len(result.Hardware) != tt.wantCount {
-				t.Errorf("len(Hardware) = %d, want %d", len(result.Hardware), tt.wantCount)
+			if len(items) != tt.wantCount {
+				t.Errorf("len(Hardware) = %d, want %d", len(items), tt.wantCount)
 			}
-			if result.Pagination.ResourcePath != "/hardware" {
-				t.Errorf("ResourcePath = %s, want /hardware", result.Pagination.ResourcePath)
+			if pagination.ResourcePath != "/hardware" {
+				t.Errorf("ResourcePath = %s, want /hardware", pagination.ResourcePath)
 			}
-			if result.Pagination.TargetID != "#hardware-content" {
-				t.Errorf("TargetID = %s, want #hardware-content", result.Pagination.TargetID)
+			if pagination.TargetID != "#hardware-content" {
+				t.Errorf("TargetID = %s, want #hardware-content", pagination.TargetID)
 			}
 		})
 	}
 }
 
-func TestGetPaginatedWorkflows(t *testing.T) {
+func TestPaginateWorkflows(t *testing.T) {
 	tests := []struct {
 		name         string
 		workflows    []webtpl.Workflow
@@ -200,25 +200,25 @@ func TestGetPaginatedWorkflows(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := GetPaginatedWorkflows(tt.workflows, tt.page, tt.itemsPerPage)
+			items, pagination := paginate(tt.workflows, tt.page, tt.itemsPerPage, "/workflows", "#workflow-content")
 
-			if result.Pagination.CurrentPage != tt.wantPage {
-				t.Errorf("CurrentPage = %d, want %d", result.Pagination.CurrentPage, tt.wantPage)
+			if pagination.CurrentPage != tt.wantPage {
+				t.Errorf("CurrentPage = %d, want %d", pagination.CurrentPage, tt.wantPage)
 			}
-			if result.Pagination.TotalPages != tt.wantTotal {
-				t.Errorf("TotalPages = %d, want %d", result.Pagination.TotalPages, tt.wantTotal)
+			if pagination.TotalPages != tt.wantTotal {
+				t.Errorf("TotalPages = %d, want %d", pagination.TotalPages, tt.wantTotal)
 			}
-			if len(result.Workflows) != tt.wantCount {
-				t.Errorf("len(Workflows) = %d, want %d", len(result.Workflows), tt.wantCount)
+			if len(items) != tt.wantCount {
+				t.Errorf("len(Workflows) = %d, want %d", len(items), tt.wantCount)
 			}
-			if result.Pagination.ResourcePath != "/workflows" {
-				t.Errorf("ResourcePath = %s, want /workflows", result.Pagination.ResourcePath)
+			if pagination.ResourcePath != "/workflows" {
+				t.Errorf("ResourcePath = %s, want /workflows", pagination.ResourcePath)
 			}
 		})
 	}
 }
 
-func TestGetPaginatedTemplates(t *testing.T) {
+func TestPaginateTemplates(t *testing.T) {
 	tests := []struct {
 		name         string
 		templates    []webtpl.Template
@@ -250,25 +250,25 @@ func TestGetPaginatedTemplates(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := GetPaginatedTemplates(tt.templates, tt.page, tt.itemsPerPage)
+			items, pagination := paginate(tt.templates, tt.page, tt.itemsPerPage, "/templates", "#templates-content")
 
-			if result.Pagination.CurrentPage != tt.wantPage {
-				t.Errorf("CurrentPage = %d, want %d", result.Pagination.CurrentPage, tt.wantPage)
+			if pagination.CurrentPage != tt.wantPage {
+				t.Errorf("CurrentPage = %d, want %d", pagination.CurrentPage, tt.wantPage)
 			}
-			if result.Pagination.TotalPages != tt.wantTotal {
-				t.Errorf("TotalPages = %d, want %d", result.Pagination.TotalPages, tt.wantTotal)
+			if pagination.TotalPages != tt.wantTotal {
+				t.Errorf("TotalPages = %d, want %d", pagination.TotalPages, tt.wantTotal)
 			}
-			if len(result.Templates) != tt.wantCount {
-				t.Errorf("len(Templates) = %d, want %d", len(result.Templates), tt.wantCount)
+			if len(items) != tt.wantCount {
+				t.Errorf("len(Templates) = %d, want %d", len(items), tt.wantCount)
 			}
-			if result.Pagination.ResourcePath != "/templates" {
-				t.Errorf("ResourcePath = %s, want /templates", result.Pagination.ResourcePath)
+			if pagination.ResourcePath != "/templates" {
+				t.Errorf("ResourcePath = %s, want /templates", pagination.ResourcePath)
 			}
 		})
 	}
 }
 
-func TestGetPaginatedBMCMachines(t *testing.T) {
+func TestPaginateBMCMachines(t *testing.T) {
 	tests := []struct {
 		name         string
 		machines     []webtpl.BMCMachine
@@ -300,25 +300,25 @@ func TestGetPaginatedBMCMachines(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := GetPaginatedBMCMachines(tt.machines, tt.page, tt.itemsPerPage)
+			items, pagination := paginate(tt.machines, tt.page, tt.itemsPerPage, "/bmc/machines", "#bmc-machines-content")
 
-			if result.Pagination.CurrentPage != tt.wantPage {
-				t.Errorf("CurrentPage = %d, want %d", result.Pagination.CurrentPage, tt.wantPage)
+			if pagination.CurrentPage != tt.wantPage {
+				t.Errorf("CurrentPage = %d, want %d", pagination.CurrentPage, tt.wantPage)
 			}
-			if result.Pagination.TotalPages != tt.wantTotal {
-				t.Errorf("TotalPages = %d, want %d", result.Pagination.TotalPages, tt.wantTotal)
+			if pagination.TotalPages != tt.wantTotal {
+				t.Errorf("TotalPages = %d, want %d", pagination.TotalPages, tt.wantTotal)
 			}
-			if len(result.Machines) != tt.wantCount {
-				t.Errorf("len(Machines) = %d, want %d", len(result.Machines), tt.wantCount)
+			if len(items) != tt.wantCount {
+				t.Errorf("len(Machines) = %d, want %d", len(items), tt.wantCount)
 			}
-			if result.Pagination.ResourcePath != "/bmc/machines" {
-				t.Errorf("ResourcePath = %s, want /bmc/machines", result.Pagination.ResourcePath)
+			if pagination.ResourcePath != "/bmc/machines" {
+				t.Errorf("ResourcePath = %s, want /bmc/machines", pagination.ResourcePath)
 			}
 		})
 	}
 }
 
-func TestGetPaginatedBMCJobs(t *testing.T) {
+func TestPaginateBMCJobs(t *testing.T) {
 	tests := []struct {
 		name         string
 		jobs         []webtpl.BMCJob
@@ -350,25 +350,25 @@ func TestGetPaginatedBMCJobs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := GetPaginatedBMCJobs(tt.jobs, tt.page, tt.itemsPerPage)
+			items, pagination := paginate(tt.jobs, tt.page, tt.itemsPerPage, "/bmc/jobs", "#bmc-jobs-content")
 
-			if result.Pagination.CurrentPage != tt.wantPage {
-				t.Errorf("CurrentPage = %d, want %d", result.Pagination.CurrentPage, tt.wantPage)
+			if pagination.CurrentPage != tt.wantPage {
+				t.Errorf("CurrentPage = %d, want %d", pagination.CurrentPage, tt.wantPage)
 			}
-			if result.Pagination.TotalPages != tt.wantTotal {
-				t.Errorf("TotalPages = %d, want %d", result.Pagination.TotalPages, tt.wantTotal)
+			if pagination.TotalPages != tt.wantTotal {
+				t.Errorf("TotalPages = %d, want %d", pagination.TotalPages, tt.wantTotal)
 			}
-			if len(result.Jobs) != tt.wantCount {
-				t.Errorf("len(Jobs) = %d, want %d", len(result.Jobs), tt.wantCount)
+			if len(items) != tt.wantCount {
+				t.Errorf("len(Jobs) = %d, want %d", len(items), tt.wantCount)
 			}
-			if result.Pagination.ResourcePath != "/bmc/jobs" {
-				t.Errorf("ResourcePath = %s, want /bmc/jobs", result.Pagination.ResourcePath)
+			if pagination.ResourcePath != "/bmc/jobs" {
+				t.Errorf("ResourcePath = %s, want /bmc/jobs", pagination.ResourcePath)
 			}
 		})
 	}
 }
 
-func TestGetPaginatedBMCTasks(t *testing.T) {
+func TestPaginateBMCTasks(t *testing.T) {
 	tests := []struct {
 		name         string
 		tasks        []webtpl.BMCTask
@@ -400,19 +400,19 @@ func TestGetPaginatedBMCTasks(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := GetPaginatedBMCTasks(tt.tasks, tt.page, tt.itemsPerPage)
+			items, pagination := paginate(tt.tasks, tt.page, tt.itemsPerPage, "/bmc/tasks", "#bmc-tasks-content")
 
-			if result.Pagination.CurrentPage != tt.wantPage {
-				t.Errorf("CurrentPage = %d, want %d", result.Pagination.CurrentPage, tt.wantPage)
+			if pagination.CurrentPage != tt.wantPage {
+				t.Errorf("CurrentPage = %d, want %d", pagination.CurrentPage, tt.wantPage)
 			}
-			if result.Pagination.TotalPages != tt.wantTotal {
-				t.Errorf("TotalPages = %d, want %d", result.Pagination.TotalPages, tt.wantTotal)
+			if pagination.TotalPages != tt.wantTotal {
+				t.Errorf("TotalPages = %d, want %d", pagination.TotalPages, tt.wantTotal)
 			}
-			if len(result.Tasks) != tt.wantCount {
-				t.Errorf("len(Tasks) = %d, want %d", len(result.Tasks), tt.wantCount)
+			if len(items) != tt.wantCount {
+				t.Errorf("len(Tasks) = %d, want %d", len(items), tt.wantCount)
 			}
-			if result.Pagination.ResourcePath != "/bmc/tasks" {
-				t.Errorf("ResourcePath = %s, want /bmc/tasks", result.Pagination.ResourcePath)
+			if pagination.ResourcePath != "/bmc/tasks" {
+				t.Errorf("ResourcePath = %s, want /bmc/tasks", pagination.ResourcePath)
 			}
 		})
 	}

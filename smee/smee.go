@@ -25,7 +25,7 @@ import (
 	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/insomniacslk/dhcp/iana"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
+	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"github.com/tinkerbell/tinkerbell/pkg/listener"
@@ -43,6 +43,7 @@ import (
 	"github.com/tinkerbell/tinkerbell/smee/internal/ipxe/script"
 	"github.com/tinkerbell/tinkerbell/smee/internal/iso"
 	"github.com/tinkerbell/tinkerbell/smee/internal/metric"
+	"github.com/tinkerbell/tinkerbell/smee/internal/osie"
 	"github.com/tinkerbell/tinkerbell/smee/internal/syslog"
 	"golang.org/x/sync/errgroup"
 )
@@ -55,7 +56,7 @@ func MetricsRegistry() *prometheus.Registry {
 
 // BackendReader is the interface for getting data from a backend.
 type BackendReader interface {
-	FilterHardware(ctx context.Context, opts data.HardwareFilter) (*tinkerbell.Hardware, error)
+	FilterHardware(ctx context.Context, opts data.HardwareFilter) (*v1alpha2.Hardware, error)
 }
 
 type dhcpv6BootURLSource interface {
@@ -93,6 +94,7 @@ const (
 	ISOURI        = "/iso/"
 	ISOURIV6      = "/iso6/"
 	BootstrapURI  = "/bootstrap/"
+	OSIEURI       = "/images/"
 
 	// DHCPv6ServerDUIDHashPrefix scopes derived server DUIDs to Smee DHCPv6.
 	DHCPv6ServerDUIDHashPrefix = "tinkerbell:smee:dhcpv6:"
@@ -158,6 +160,8 @@ type Config struct {
 	IPXE IPXE
 	// ISO is the configuration for the ISO service.
 	ISO ISO
+	// OSIE is the configuration for the OSIE image service.
+	OSIE OSIE
 	// OTEL is the configuration for OpenTelemetry.
 	OTEL OTEL
 	// PXEHTTP is the configuration for serving pxelinux.cfg and the TFTP asset
@@ -365,6 +369,13 @@ type ISO struct {
 	StaticIPAMEnabled bool
 }
 
+// OSIE holds configuration for the OSIE image service.
+type OSIE struct {
+	Enabled   bool
+	URLPrefix string
+	ImagePath string
+}
+
 type TinkServer struct {
 	UseTLS      bool
 	InsecureTLS bool
@@ -457,6 +468,11 @@ func NewConfig(c Config) *Config {
 		Bootstrap: Bootstrap{
 			Enabled: false,
 		},
+		OSIE: OSIE{
+			Enabled:   true,
+			URLPrefix: OSIEURI,
+			ImagePath: "/var/lib/images",
+		},
 		OTEL: OTEL{
 			Endpoint:         "",
 			InsecureEndpoint: false,
@@ -539,7 +555,7 @@ func (c *Config) ScriptHandler(log logr.Logger) http.Handler {
 	jh := script.Handler{
 		Logger:                log,
 		Backend:               c.Backend,
-		OSIEURL:               c.IPXE.HTTPScriptServer.OSIEURL.String(),
+		OSIEURL:               c.osieURL(),
 		OSIEURLv6:             c.IPXE.HTTPScriptServer.OSIEURLv6.String(),
 		ExtraKernelParams:     c.IPXE.HTTPScriptServer.ExtraKernelArgs,
 		ExtraKernelParamsV6:   c.IPXE.HTTPScriptServer.ExtraKernelArgsV6,
@@ -562,6 +578,18 @@ func (c *Config) ScriptHandler(log logr.Logger) http.Handler {
 	}
 
 	return jh.HandlerFunc()
+}
+
+// osieURL returns the effective OSIE download URL for iPXE scripts.
+// When the OSIE service is enabled and the configured OSIEURL has no path,
+// the OSIE URL prefix is applied so that hw.OSIE.BaseURL overrides in
+// the script handler can inherit the correct path via url.Parse.
+func (c *Config) osieURL() string {
+	u := *c.IPXE.HTTPScriptServer.OSIEURL
+	if c.OSIE.Enabled && u.Path == "" && c.OSIE.URLPrefix != "" {
+		u.Path = c.OSIE.URLPrefix
+	}
+	return u.String()
 }
 
 // BootstrapHandler returns an http.Handler that serves per-host configuration
@@ -647,6 +675,19 @@ func (c *Config) newISOHandler(log logr.Logger, syslogHost, tinkServerGRPCAddr s
 		return nil, fmt.Errorf("failed to create iso handler: %w", err)
 	}
 	return h, nil
+}
+
+// OSIEHandler returns an http.Handler that serves OSIE files from the filesystem.
+// Returns nil, nil if the OSIE service is disabled.
+func (c *Config) OSIEHandler() (http.Handler, error) {
+	if !c.OSIE.Enabled {
+		return nil, nil
+	}
+	oc := osie.NewConfig(
+		osie.WithURLPrefix(c.OSIE.URLPrefix),
+		osie.WithImagePath(c.OSIE.ImagePath),
+	)
+	return oc.Handle()
 }
 
 // Start will run Smee non-HTTP services (DHCP, TFTP, syslog).

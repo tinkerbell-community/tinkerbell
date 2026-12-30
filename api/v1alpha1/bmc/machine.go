@@ -65,7 +65,7 @@ type ProviderOptions struct {
 	// PreferredOrder allows customizing the order that BMC providers are called.
 	// Providers added to this list will be moved to the front of the default order.
 	// Provider names are case insensitive.
-	// The default order is: ipmitool, asrockrack, gofish, intelamt, dell, supermicro, openbmc.
+	// The default order is: ipmi, asrockrack, gofish, intelamt, dell, supermicro, openbmc.
 	// +optional
 	PreferredOrder []ProviderName `json:"preferredOrder,omitempty"`
 
@@ -79,9 +79,9 @@ type ProviderOptions struct {
 	// +optional
 	IntelAMT *IntelAMTOptions `json:"intelAMT,omitempty"`
 
-	// IPMITOOL contains the options to customize the Ipmitool provider.
+	// IPMI contains the options to customize the Ipmitool provider.
 	// +optional
-	IPMITOOL *IPMITOOLOptions `json:"ipmitool,omitempty"`
+	IPMI *IPMITOOLOptions `json:"ipmi,omitempty"`
 
 	// Redfish contains the options to customize the Redfish provider.
 	// +optional
@@ -198,6 +198,7 @@ func WithMachineConditionMessage(m string) MachineSetConditionOption {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:storageversion
+// +kubebuilder:deprecatedversion:warning="bmc.tinkerbell.org Machine is deprecated; set the BMC connection in tinkerbell.org/v1alpha2 Hardware spec.bmc"
 // +kubebuilder:resource:path=machines,scope=Namespaced,categories=tinkerbell,singular=machine
 // +kubebuilder:metadata:labels=clusterctl.cluster.x-k8s.io=
 // +kubebuilder:metadata:labels=clusterctl.cluster.x-k8s.io/move=

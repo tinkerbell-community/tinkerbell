@@ -222,10 +222,12 @@ in the document as readable inputs, but are never rendered:
 | `spec.agentID` | yes | No | Lookup key (agent ID index) |
 | `spec.metadata.instance.id` | yes | No | Lookup key (instance ID index) |
 
-The built-in exclusions are declared in one `skippedHardwarePaths` list of full paths,
-independent of `protectedHardwarePaths`. A path excludes its value and subtree; `[]` selects
-array elements, as in `spec.interfaces[].dhcp.mac`. There is no regex or wildcard matching.
-Adding or removing a built-in exclusion changes one entry in this list. Only strings under
+The built-in exclusions are declared in one list of full paths per API version
+(`lockedHardwarePaths`, `lockedHardwarePathsV1Alpha2` in `pkg/backend/kube`), the same list
+that declares the protected paths below: a path that is not rendered is also one a render must
+not change. A path excludes its value and subtree; `[]` selects array elements, as in
+`spec.interfaces[].dhcp.mac`. There is no regex or wildcard matching. Adding or removing a
+built-in exclusion changes one entry in this list. Only strings under
 `spec` are eligible for rendering; other root fields remain excluded regardless of the list.
 Annotation exclusions below remain exact-match rather than using these subtree/array rules.
 
@@ -291,11 +293,12 @@ pre-render snapshot:
 - `spec.agentID` and `spec.metadata.instance.id`.
 - Each interface's `dhcp.mac` and `dhcp.ip.address`, matched by array position.
 
-The policy is declared in one `protectedHardwarePaths` list of full paths, including
+The policy is declared in the same per-version list as the exclusions above, including
 `spec.interfaces[].dhcp.mac` and `spec.interfaces[].dhcp.ip.address`. Literal field names
 are separated by dots; `[]` means iterate each array element in the original or final
-document. There is no regex or wildcard matching. Adding or removing protection changes
-one entry in this list, independently of the skip policy. This notation is internal;
+document. There is no regex or wildcard matching. Adding or removing an entry changes both
+what is skipped and what is protected; the two lists were identical, and were merged by U19
+(docs/technical/UPSTREAM_UNIFICATION.md). This notation is internal;
 annotation skip paths still require exact indexes such as `spec.interfaces[0].dhcp.mac`.
 
 A change in value or presence rejects the render with an error naming the affected path,

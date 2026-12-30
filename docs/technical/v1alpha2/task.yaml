@@ -26,6 +26,7 @@ spec:
         mount: "host"
         ipc: "host"
       privilegedModeDisabled: false
+      # Fork: 0 and 1 both mean the Action runs once; 4 runs it up to 4 times until it succeeds.
       retries: 4
       timeoutSeconds: 120
       background: false
@@ -50,6 +51,7 @@ spec:
         mount: "host"
         ipc: "host"
       privilegedModeDisabled: false
+      # Fork: 0 and 1 both mean the Action runs once; 4 runs it up to 4 times until it succeeds.
       retries: 4
       timeoutSeconds: 120
       background: false

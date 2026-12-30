@@ -6,8 +6,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/go-logr/logr"
+	"github.com/tinkerbell/tinkerbell/api/conversion"
 	bmcv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	tinkv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
+	tinkv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	bmcv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -22,10 +25,10 @@ func init() {
 
 // newTestScheme creates a scheme with all required types registered.
 func newTestScheme() *runtime.Scheme {
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = tinkv1alpha1.AddToScheme(scheme)
-	_ = bmcv1alpha1.AddToScheme(scheme)
+	scheme, err := NewScheme()
+	if err != nil {
+		panic(err)
+	}
 	return scheme
 }
 
@@ -58,7 +61,24 @@ func newTestNamespace(name string) *corev1.Namespace {
 	}
 }
 
-func newTestHardware(name, namespace, mac, ip string) *tinkv1alpha1.Hardware {
+// newTestHardware returns a Hardware created through v1alpha1, as the API
+// server stores it: converted to v1alpha2.
+func newTestHardware(name, namespace, mac, ip string) *tinkv1alpha2.Hardware {
+	return hardwareV1Alpha2(newTestHardwareV1Alpha1(name, namespace, mac, ip))
+}
+
+// hardwareV1Alpha2 converts a Hardware created through v1alpha1 as the
+// conversion webhook does.
+func hardwareV1Alpha2(hw *tinkv1alpha1.Hardware) *tinkv1alpha2.Hardware {
+	var out tinkv1alpha2.Hardware
+	if err := conversion.HardwareToV1Alpha2(hw, &out); err != nil {
+		panic(err)
+	}
+	return &out
+}
+
+// newTestHardwareV1Alpha1 returns a Hardware as a v1alpha1 client creates it.
+func newTestHardwareV1Alpha1(name, namespace, mac, ip string) *tinkv1alpha1.Hardware {
 	hw := &tinkv1alpha1.Hardware{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              name,
@@ -76,13 +96,31 @@ func newTestHardware(name, namespace, mac, ip string) *tinkv1alpha1.Hardware {
 			},
 		}
 		if ip != "" {
-			hw.Spec.Interfaces[0].DHCP.IP = &tinkv1alpha1.IP{Address: ip}
+			// v1alpha2 keeps an address only with its prefix.
+			hw.Spec.Interfaces[0].DHCP.IP = &tinkv1alpha1.IP{Address: ip, Netmask: "255.255.255.0"}
 		}
 	}
 	return hw
 }
 
-func newTestWorkflow(name, templateRef string, state tinkv1alpha1.WorkflowState) *tinkv1alpha1.Workflow {
+// newTestWorkflow returns a Workflow created through v1alpha1, as the API
+// server stores it: converted to v1alpha2.
+func newTestWorkflow(name, templateRef string, state tinkv1alpha1.WorkflowState) *tinkv1alpha2.Workflow {
+	return workflowV1Alpha2(newTestWorkflowV1Alpha1(name, templateRef, state))
+}
+
+// workflowV1Alpha2 converts a Workflow created through v1alpha1 as the
+// conversion webhook does.
+func workflowV1Alpha2(wf *tinkv1alpha1.Workflow) *tinkv1alpha2.Workflow {
+	var out tinkv1alpha2.Workflow
+	if err := conversion.WorkflowToV1Alpha2(wf, &out); err != nil {
+		panic(err)
+	}
+	return &out
+}
+
+// newTestWorkflowV1Alpha1 returns a Workflow as a v1alpha1 client creates it.
+func newTestWorkflowV1Alpha1(name, templateRef string, state tinkv1alpha1.WorkflowState) *tinkv1alpha1.Workflow {
 	return &tinkv1alpha1.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              name,
@@ -111,7 +149,7 @@ func newTestTemplate(name string, data *string) *tinkv1alpha1.Template {
 	}
 }
 
-func newTestBMCMachine(name, namespace, host string, power bmcv1alpha1.PowerState) *bmcv1alpha1.Machine {
+func newTestBMCMachine(name, namespace, host string, power bmcv1alpha1.PowerState) *bmcv1alpha1.Machine { //nolint:unparam // not a problem that namespace always receives "default".
 	return &bmcv1alpha1.Machine{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              name,
@@ -129,7 +167,24 @@ func newTestBMCMachine(name, namespace, host string, power bmcv1alpha1.PowerStat
 	}
 }
 
-func newTestBMCJob(name, namespace, machine string, conditions []bmcv1alpha1.JobCondition) *bmcv1alpha1.Job {
+// newTestBMCJob returns a bmc Job created through v1alpha1, as the API server
+// stores it: converted to v1alpha2.
+func newTestBMCJob(name, namespace, machine string, conditions []bmcv1alpha1.JobCondition) *bmcv1alpha2.Job { //nolint:unparam // not a problem that namespace always receives "default".
+	return bmcJobV1Alpha2(newTestBMCJobV1Alpha1(name, namespace, machine, conditions))
+}
+
+// bmcJobV1Alpha2 converts a bmc Job created through v1alpha1 as the
+// conversion webhook does.
+func bmcJobV1Alpha2(job *bmcv1alpha1.Job) *bmcv1alpha2.Job {
+	var out bmcv1alpha2.Job
+	if err := conversion.JobToV1Alpha2(job, &out); err != nil {
+		panic(err)
+	}
+	return &out
+}
+
+// newTestBMCJobV1Alpha1 returns a bmc Job as a v1alpha1 client creates it.
+func newTestBMCJobV1Alpha1(name, namespace, machine string, conditions []bmcv1alpha1.JobCondition) *bmcv1alpha1.Job {
 	return &bmcv1alpha1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              name,

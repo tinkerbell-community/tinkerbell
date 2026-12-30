@@ -93,9 +93,13 @@ type Action struct {
 	Image string `json:"image" yaml:"image"`
 
 	// Command defines the command to use when launching the image. It overrides the default command
-	// of the Action image. It must be a unix path to an executable program. When omitted, the image's
-	// default command/entrypoint is used.
-	// +kubebuilder:validation:Pattern=`^(/[^/ ]*)+$`
+	// (entrypoint) of the Action image. It is the path to an executable program, or a program name
+	// resolved through the image's PATH, as Docker does. When omitted, the image's default
+	// command/entrypoint is used.
+	//
+	// Fork: upstream requires an absolute path (^(/[^/ ]*)+$). Translated v1alpha1 Templates use
+	// program names such as sh, so the fork accepts any value without whitespace.
+	// +kubebuilder:validation:Pattern=`^\S+$`
 	// +optional
 	Command string `json:"command,omitempty,omitzero" yaml:"command,omitempty,omitzero"`
 
@@ -116,7 +120,8 @@ type Action struct {
 	Namespaces Namespaces `json:"namespaces,omitempty,omitzero" yaml:"namespaces,omitempty,omitzero"`
 
 	// Retries is the number of times the Action should be run until completed successfully.
-	// Zero value means no retries.
+	//
+	// Fork: zero and one both mean the Action is run once, as v1alpha1 Workflows ran it.
 	// +kubebuilder:validation:Minimum=0
 	Retries *int32 `json:"retries,omitempty,omitzero" yaml:"retries,omitempty,omitzero"`
 

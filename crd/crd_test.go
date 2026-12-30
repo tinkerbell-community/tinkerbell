@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	structuraldefaulting "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
 	structurallisttype "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/listtype"
 	apiservervalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
+	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/fake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -24,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	ktesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	k8syaml "sigs.k8s.io/yaml"
 )
 
@@ -75,7 +79,7 @@ func TestMigrateAndReady(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	m, err := NewTinkerbell(func(t *Tinkerbell) { t.Client = client })
+	m, err := NewTinkerbell(func(t *Tinkerbell) { t.Client = client }, WithConversionWebhook(ConversionWebhook{ServiceNamespace: "tink", ServiceName: "tinkerbell-conversion-webhook", ServicePort: 443, Path: "/convert"}))
 	if err != nil {
 		t.Fatalf("failed to create Tinkerbell: %v", err)
 	}
@@ -86,24 +90,66 @@ func TestMigrateAndReady(t *testing.T) {
 
 // TestCRDsPassAPIServerValidation catches CRDs that generate cleanly but that
 // the API server rejects, such as CEL rules that don't compile or exceed the
-// estimated cost budget.
+// estimated cost budget. It checks the CRDs as they are installed: one per
+// kind, with both API versions where a kind has both.
 func TestCRDsPassAPIServerValidation(t *testing.T) {
-	for version, crds := range CRDsByVersion {
-		for name, raw := range crds {
-			t.Run(version+"/"+name, func(t *testing.T) {
-				crd := &v1.CustomResourceDefinition{}
-				if err := k8syaml.UnmarshalStrict(raw, crd); err != nil {
-					t.Fatalf("failed to decode CRD: %v", err)
-				}
-				v1.SetObjectDefaults_CustomResourceDefinition(crd)
-				internal := &apiextensions.CustomResourceDefinition{}
-				if err := v1.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(crd, internal, nil); err != nil {
-					t.Fatalf("failed to convert CRD: %v", err)
-				}
-				for _, err := range validation.ValidateCustomResourceDefinition(context.Background(), internal) {
-					t.Error(err)
-				}
-			})
+	for name, raw := range TinkerbellDefaults {
+		t.Run(name, func(t *testing.T) {
+			crd := &v1.CustomResourceDefinition{}
+			if err := k8syaml.UnmarshalStrict(raw, crd); err != nil {
+				t.Fatalf("failed to decode CRD: %v", err)
+			}
+			v1.SetObjectDefaults_CustomResourceDefinition(crd)
+			internal := &apiextensions.CustomResourceDefinition{}
+			if err := v1.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(crd, internal, nil); err != nil {
+				t.Fatalf("failed to convert CRD: %v", err)
+			}
+			for _, err := range validation.ValidateCustomResourceDefinition(context.Background(), internal) {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestCRDsInstallOnEnvtest installs every CRD in a real API server, which estimates the cost of
+// every CEL rule and rejects the CRD when it is over budget. Set KUBEBUILDER_ASSETS to the
+// directory with etcd and kube-apiserver binaries; without it the test is skipped.
+func TestCRDsInstallOnEnvtest(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS is not set")
+	}
+	var crds []*v1.CustomResourceDefinition
+	for name, raw := range TinkerbellDefaults {
+		crd := &v1.CustomResourceDefinition{}
+		if err := k8syaml.UnmarshalStrict(raw, crd); err != nil {
+			t.Fatalf("failed to decode CRD %s: %v", name, err)
+		}
+		crds = append(crds, crd)
+	}
+	env := &envtest.Environment{CRDs: crds, ErrorIfCRDPathMissing: true}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatalf("the API server rejected a CRD: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Errorf("failed to stop the API server: %v", err)
+		}
+	})
+	client, err := clientset.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range TinkerbellDefaults {
+		got, err := client.ApiextensionsV1().CustomResourceDefinitions().Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Errorf("CRD %s is not installed: %v", name, err)
+			continue
+		}
+		if !slices.ContainsFunc(got.Status.Conditions, func(c v1.CustomResourceDefinitionCondition) bool {
+			return c.Type == v1.Established && c.Status == v1.ConditionTrue
+		}) {
+			t.Errorf("CRD %s is not established: %+v", name, got.Status.Conditions)
 		}
 	}
 }
@@ -154,6 +200,115 @@ func newCRUpdateValidator(t *testing.T, name string) func(obj, old map[string]an
 		}
 		celErrs, _ := celValidator.Validate(context.Background(), field.NewPath(""), s, obj, oldObj, celconfig.RuntimeCELCostBudget)
 		return append(errs, celErrs...)
+	}
+}
+
+// hardwareApplyLimit is the size of the largest object kubectl's client-side apply accepts: the
+// object is stored whole in the last-applied-configuration annotation, which is capped at 256 KiB.
+const hardwareApplyLimit = 262144
+
+// TestHardwareCRDUnderApplyLimit keeps `kubectl apply -f` working for the Hardware CRD, which
+// carries both API versions and is the largest CRD (design decision D7). When it fails, trim with
+// script/crdtrim in cmd/tinkerbell's go:generate lines.
+func TestHardwareCRDUnderApplyLimit(t *testing.T) {
+	raw, err := os.ReadFile("bases/tinkerbell.org_hardware.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= hardwareApplyLimit {
+		t.Errorf("tinkerbell.org_hardware.yaml is %d bytes, want under %d", len(raw), hardwareApplyLimit)
+	}
+}
+
+// TestForkDeltasValidate checks the fork's deviations from upstream's v1alpha2 types (see
+// docs/technical/v1alpha2/FORK_EXTENSIONS.md) in the CRDs the API server enforces.
+func TestForkDeltasValidate(t *testing.T) {
+	hardware := newCRValidator(t, "hardware.tinkerbell.org")
+	workflow := newCRValidator(t, "workflows.tinkerbell.org")
+	task := newCRValidator(t, "tasks.tinkerbell.org")
+
+	const pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	amt := func(options map[string]any) map[string]any {
+		return map[string]any{"spec": map[string]any{"bmc": map[string]any{
+			"host":            "192.0.2.1",
+			"providerOptions": map[string]any{"intelAMT": options},
+		}}}
+	}
+	agentWorkflow := func(authentication map[string]any) map[string]any {
+		return map[string]any{"spec": map[string]any{
+			"agents": []any{map[string]any{"id": "switch-1", "authentication": authentication}},
+			"tasks": []any{map[string]any{
+				"name": "entry", "taskRef": map[string]any{"name": "example"},
+				"target": map[string]any{"agentID": "switch-1"},
+			}},
+		}}
+	}
+	const key = "q4Hc8Q2rG0b1m9q2Wc7gB2sGq0bR3iX9Uo8nKp1vT0E="
+
+	tests := map[string]struct {
+		validate func(obj map[string]any) field.ErrorList
+		obj      map[string]any
+		wantErr  bool
+	}{
+		"command is a program name": {
+			validate: task,
+			obj:      map[string]any{"spec": map[string]any{"actions": []any{map[string]any{"name": "a", "image": "alpine", "command": "sh"}}}},
+		},
+		"command with a space": {
+			validate: task,
+			obj:      map[string]any{"spec": map[string]any{"actions": []any{map[string]any{"name": "a", "image": "alpine", "command": "sh -c"}}}},
+			wantErr:  true,
+		},
+		"agent that enrolled itself": {
+			validate: workflow,
+			obj:      agentWorkflow(map[string]any{"enrollment": map[string]any{}}),
+		},
+		"agent with a WireGuard key": {
+			validate: workflow,
+			obj:      agentWorkflow(map[string]any{"wireguard": map[string]any{"publicKey": key}}),
+		},
+		"agent with a key and enrollment": {
+			validate: workflow,
+			obj:      agentWorkflow(map[string]any{"wireguard": map[string]any{"publicKey": key}, "enrollment": map[string]any{}}),
+			wantErr:  true,
+		},
+		"agent with no authentication member": {
+			validate: workflow,
+			obj:      agentWorkflow(map[string]any{}),
+			wantErr:  true,
+		},
+		"ssh keys": {
+			validate: hardware,
+			obj:      map[string]any{"spec": map[string]any{"instance": map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA"}}}},
+		},
+		"empty ssh key": {
+			validate: hardware,
+			obj:      map[string]any{"spec": map[string]any{"instance": map[string]any{"sshKeys": []any{""}}}},
+			wantErr:  true,
+		},
+		"too many ssh keys": {
+			validate: hardware,
+			obj: map[string]any{"spec": map[string]any{"instance": map[string]any{"sshKeys": func() []any {
+				keys := make([]any, 33)
+				for i := range keys {
+					keys[i] = fmt.Sprintf("ssh-ed25519 AAAA%d", i)
+				}
+				return keys
+			}()}}},
+			wantErr: true,
+		},
+		"AMT pin with https":      {validate: hardware, obj: amt(map[string]any{"hostScheme": "https", "pinnedCertSHA256": pin})},
+		"AMT pin without scheme":  {validate: hardware, obj: amt(map[string]any{"pinnedCertSHA256": pin}), wantErr: true},
+		"AMT pin with http":       {validate: hardware, obj: amt(map[string]any{"hostScheme": "http", "pinnedCertSHA256": pin}), wantErr: true},
+		"AMT pin that is no hash": {validate: hardware, obj: amt(map[string]any{"hostScheme": "https", "pinnedCertSHA256": "abc"}), wantErr: true},
+		"AMT https without a pin": {validate: hardware, obj: amt(map[string]any{"hostScheme": "https"})},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if errs := tt.validate(tt.obj); (len(errs) > 0) != tt.wantErr {
+				t.Errorf("got errors %v, want error: %v", errs, tt.wantErr)
+			}
+		})
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"github.com/gin-gonic/gin"
 	bmcv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	tinkv1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
+	tinkv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/ui/templates"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,193 +22,6 @@ import (
 
 func init() {
 	gin.SetMode(gin.TestMode)
-}
-
-func TestGetHardwareInterfaces(t *testing.T) {
-	tests := []struct {
-		name     string
-		hardware tinkv1alpha1.Hardware
-		want     []templates.HardwareInterface
-	}{
-		{
-			name: "no interfaces",
-			hardware: tinkv1alpha1.Hardware{
-				Spec: tinkv1alpha1.HardwareSpec{
-					Interfaces: nil,
-				},
-			},
-			want: nil,
-		},
-		{
-			name: "single interface with MAC and IP",
-			hardware: tinkv1alpha1.Hardware{
-				Spec: tinkv1alpha1.HardwareSpec{
-					Interfaces: []tinkv1alpha1.Interface{
-						{
-							DHCP: &tinkv1alpha1.DHCP{
-								MAC: "aa:bb:cc:dd:ee:ff",
-								IP: &tinkv1alpha1.IP{
-									Address: "192.168.1.100",
-								},
-							},
-						},
-					},
-				},
-			},
-			want: []templates.HardwareInterface{
-				{MAC: "aa:bb:cc:dd:ee:ff", IP: "192.168.1.100"},
-			},
-		},
-		{
-			name: "interface with MAC only",
-			hardware: tinkv1alpha1.Hardware{
-				Spec: tinkv1alpha1.HardwareSpec{
-					Interfaces: []tinkv1alpha1.Interface{
-						{
-							DHCP: &tinkv1alpha1.DHCP{
-								MAC: "aa:bb:cc:dd:ee:ff",
-							},
-						},
-					},
-				},
-			},
-			want: []templates.HardwareInterface{
-				{MAC: "aa:bb:cc:dd:ee:ff", IP: ""},
-			},
-		},
-		{
-			name: "multiple interfaces",
-			hardware: tinkv1alpha1.Hardware{
-				Spec: tinkv1alpha1.HardwareSpec{
-					Interfaces: []tinkv1alpha1.Interface{
-						{
-							DHCP: &tinkv1alpha1.DHCP{
-								MAC: "aa:bb:cc:dd:ee:01",
-								IP: &tinkv1alpha1.IP{
-									Address: "192.168.1.101",
-								},
-							},
-						},
-						{
-							DHCP: &tinkv1alpha1.DHCP{
-								MAC: "aa:bb:cc:dd:ee:02",
-								IP: &tinkv1alpha1.IP{
-									Address: "192.168.1.102",
-								},
-							},
-						},
-					},
-				},
-			},
-			want: []templates.HardwareInterface{
-				{MAC: "aa:bb:cc:dd:ee:01", IP: "192.168.1.101"},
-				{MAC: "aa:bb:cc:dd:ee:02", IP: "192.168.1.102"},
-			},
-		},
-		{
-			name: "interface with nil DHCP",
-			hardware: tinkv1alpha1.Hardware{
-				Spec: tinkv1alpha1.HardwareSpec{
-					Interfaces: []tinkv1alpha1.Interface{
-						{
-							DHCP: nil,
-						},
-					},
-				},
-			},
-			want: nil,
-		},
-		{
-			name: "interface with empty MAC and IP skipped",
-			hardware: tinkv1alpha1.Hardware{
-				Spec: tinkv1alpha1.HardwareSpec{
-					Interfaces: []tinkv1alpha1.Interface{
-						{
-							DHCP: &tinkv1alpha1.DHCP{
-								MAC: "",
-								IP:  nil,
-							},
-						},
-					},
-				},
-			},
-			want: nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := GetHardwareInterfaces(tt.hardware)
-
-			if len(got) != len(tt.want) {
-				t.Errorf("GetHardwareInterfaces() returned %d interfaces, want %d", len(got), len(tt.want))
-				return
-			}
-
-			for i, iface := range got {
-				if iface.MAC != tt.want[i].MAC {
-					t.Errorf("Interface[%d].MAC = %s, want %s", i, iface.MAC, tt.want[i].MAC)
-				}
-				if iface.IP != tt.want[i].IP {
-					t.Errorf("Interface[%d].IP = %s, want %s", i, iface.IP, tt.want[i].IP)
-				}
-			}
-		})
-	}
-}
-
-func TestGetHardwareStatus(t *testing.T) {
-	tests := []struct {
-		name     string
-		hardware tinkv1alpha1.Hardware
-		want     string
-	}{
-		{
-			name: "provisioning state",
-			hardware: tinkv1alpha1.Hardware{
-				Status: tinkv1alpha1.HardwareStatus{
-					State: "provisioning",
-				},
-			},
-			want: "Provisioning",
-		},
-		{
-			name: "failed state",
-			hardware: tinkv1alpha1.Hardware{
-				Status: tinkv1alpha1.HardwareStatus{
-					State: "failed",
-				},
-			},
-			want: "Offline",
-		},
-		{
-			name: "empty state defaults to Online",
-			hardware: tinkv1alpha1.Hardware{
-				Status: tinkv1alpha1.HardwareStatus{
-					State: "",
-				},
-			},
-			want: "Online",
-		},
-		{
-			name: "unknown state defaults to Online",
-			hardware: tinkv1alpha1.Hardware{
-				Status: tinkv1alpha1.HardwareStatus{
-					State: "something-else",
-				},
-			},
-			want: "Online",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := GetHardwareStatus(tt.hardware)
-			if got != tt.want {
-				t.Errorf("GetHardwareStatus() = %s, want %s", got, tt.want)
-			}
-		})
-	}
 }
 
 func TestGetBMCJobStatus(t *testing.T) {
@@ -310,7 +125,8 @@ func TestGetBMCJobStatus(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := GetBMCJobStatus(tt.conditions)
+			// The conditions of a Job created through v1alpha1, read as v1alpha2.
+			got := GetBMCJobStatus(newTestBMCJob("job", "default", "bmc", tt.conditions).Status.Conditions)
 			if got != tt.want {
 				t.Errorf("GetBMCJobStatus() = %s, want %s", got, tt.want)
 			}
@@ -611,7 +427,7 @@ func TestKubeClientInNamespace(t *testing.T) {
 	ctx := context.Background()
 	mapper := meta.NewDefaultRESTMapper(nil)
 	for _, kind := range []string{"Hardware", "HardwareList", "Workflow", "WorkflowList"} {
-		mapper.Add(tinkv1alpha1.GroupVersion.WithKind(kind), meta.RESTScopeNamespace)
+		mapper.Add(tinkv1alpha2.GroupVersion.WithKind(kind), meta.RESTScopeNamespace)
 	}
 	c := fake.NewClientBuilder().WithScheme(newTestScheme()).WithRESTMapper(mapper).WithRuntimeObjects(
 		newTestHardware("in", "tink", "", ""), newTestHardware("out", "other", "", ""),
@@ -648,7 +464,7 @@ func TestKubeClientInSeveralNamespaces(t *testing.T) {
 	ctx := context.Background()
 	mapper := meta.NewDefaultRESTMapper(nil)
 	for _, kind := range []string{"Hardware", "HardwareList", "Workflow", "WorkflowList"} {
-		mapper.Add(tinkv1alpha1.GroupVersion.WithKind(kind), meta.RESTScopeNamespace)
+		mapper.Add(tinkv1alpha2.GroupVersion.WithKind(kind), meta.RESTScopeNamespace)
 	}
 	var listed []string
 	c := fake.NewClientBuilder().WithScheme(newTestScheme()).WithRESTMapper(mapper).WithRuntimeObjects(
@@ -702,28 +518,27 @@ func TestKubeClientInSeveralNamespaces(t *testing.T) {
 	}
 	wf := newTestWorkflow("wf", "tpl", tinkv1alpha1.WorkflowStatePending)
 	wf.Namespace = "tink-b"
-	disabled := true
-	wf.Spec.Disabled = &disabled
+	wf.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 	if err := k.Create(ctx, wf); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := k.EnableWorkflow(ctx, "tink-b", "wf"); err != nil {
 		t.Fatalf("EnableWorkflow in a listed namespace: %v", err)
 	}
-	stored := &tinkv1alpha1.Workflow{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "tink-b", Name: "wf"}, stored); err != nil || stored.Spec.Disabled == nil || *stored.Spec.Disabled {
-		t.Fatalf("stored workflow disabled = %v, %v; want enabled", stored.Spec.Disabled, err)
+	stored := &tinkv1alpha2.Workflow{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "tink-b", Name: "wf"}, stored); err != nil || stored.Annotations[constant.DisabledAnnotation] != "" {
+		t.Fatalf("stored workflow annotations = %v, %v; want enabled", stored.Annotations, err)
 	}
 	outside := newTestWorkflow("wf", "tpl", tinkv1alpha1.WorkflowStatePending)
 	outside.Namespace = "other"
-	outside.Spec.Disabled = &disabled
+	outside.Annotations = map[string]string{constant.DisabledAnnotation: "maintenance"}
 	if err := c.Create(ctx, outside); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := k.EnableWorkflow(ctx, "other", "wf"); err == nil {
 		t.Fatal("EnableWorkflow in another namespace must fail")
 	}
-	if err := k.Status().Update(ctx, &tinkv1alpha1.Workflow{ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: "other"}}); err == nil {
+	if err := k.Status().Update(ctx, &tinkv1alpha2.Workflow{ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: "other"}}); err == nil {
 		t.Fatal("status Update in another namespace must fail")
 	}
 }

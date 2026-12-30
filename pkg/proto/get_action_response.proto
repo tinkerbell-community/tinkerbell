@@ -54,6 +54,12 @@ message ActionResponse {
     * The Linux namespaces the action container should run in.
     */
    Namespaces namespaces = 12;
+   /*
+    * How many times the agent runs the action until it succeeds; 0 and 1 both mean once.
+    * All attempts share the action's timeout. Agents that predate this field run every
+    * action once.
+    */
+   int64 retries = 13;
 }
 
 /*

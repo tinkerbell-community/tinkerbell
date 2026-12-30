@@ -1,0 +1,81 @@
+{
+  "kind": "Hardware",
+  "apiVersion": "tinkerbell.org/v1alpha2",
+  "metadata": {
+    "name": "multi-1",
+    "namespace": "tinkerbell",
+    "uid": "1c7b0a4e-1a8e-4f7c-9a52-6d2b5f1e9a02",
+    "resourceVersion": "100",
+    "generation": 1,
+    "creationTimestamp": "2025-12-06T05:46:40Z"
+  },
+  "spec": {
+    "instance": {
+      "lookupID": "multi-lookup",
+      "userData": "version: v1alpha1\nmachine:\n  type: controlplane\n",
+      "vendorData": "#cloud-config\npackages: [vim]\n",
+      "sshKeys": [
+        "ssh-ed25519 AAAA key-1",
+        "ssh-ed25519 BBBB key-2"
+      ]
+    },
+    "networkInterfaces": {
+      "aa:bb:cc:00:00:01": {
+        "ipam": {
+          "hostname": "multi-1",
+          "ipv4": {
+            "address": "10.0.1.20",
+            "classlessStaticRoutes": [
+              {
+                "destinationDescriptor": "10.9.0.0/16",
+                "router": "10.0.1.254"
+              }
+            ],
+            "domainSearchList": [
+              "example.org"
+            ],
+            "gateway": "10.0.1.1",
+            "nameservers": [
+              "10.0.1.2",
+              "10.0.1.3"
+            ],
+            "prefix": 24
+          },
+          "ipv6": {
+            "address": "2001:db8:1::20",
+            "gateway": "2001:db8:1::1",
+            "nameservers": [
+              "2001:db8::53"
+            ],
+            "prefix": 64
+          },
+          "vlanID": 100
+        }
+      },
+      "aa:bb:cc:00:00:02": {
+        "ipam": {
+          "hostname": "multi-1-b",
+          "ipv4": {
+            "address": "10.0.2.20",
+            "gateway": "10.0.2.1",
+            "nameservers": [
+              "10.0.2.2"
+            ],
+            "prefix": 24
+          }
+        }
+      },
+      "aa:bb:cc:00:00:03": {
+        "dhcp": {
+          "ipv4": {
+            "leaseTimeSeconds": 3600
+          }
+        }
+      }
+    },
+    "platform": {
+      "arch": "amd64"
+    }
+  },
+  "status": {}
+}

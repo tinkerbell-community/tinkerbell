@@ -172,6 +172,11 @@ func RegisterSmeeFlags(fs *Set, sc *SmeeConfig) {
 	// Bootstrap Flags
 	fs.Register(BootstrapEnabled, ffval.NewValueDefault(&sc.Config.Bootstrap.Enabled, sc.Config.Bootstrap.Enabled))
 
+	// OSIE Flags
+	fs.Register(OSIEEnabled, ffval.NewValueDefault(&sc.Config.OSIE.Enabled, sc.Config.OSIE.Enabled))
+	fs.Register(OSIEURLPrefix, ffval.NewValueDefault(&sc.Config.OSIE.URLPrefix, sc.Config.OSIE.URLPrefix))
+	fs.Register(OSIEImagePath, ffval.NewValueDefault(&sc.Config.OSIE.ImagePath, sc.Config.OSIE.ImagePath))
+
 	// Log level
 	fs.Register(SmeeLogLevel, ffval.NewValueDefault(&sc.LogLevel, sc.LogLevel))
 
@@ -208,6 +213,29 @@ func (s *SmeeConfig) Convert(publicIP, publicIPv6 netip.Addr, bindAddr, bindAddr
 	}
 	if hasPublicIPv6 || s.DHCPv6IPXEBinary.Host != "" || s.DHCPv6IPXEBinary.Port != 0 {
 		s.Config.DHCPv6.IPXEHTTPBinaryURL.Host = s.advertisedHost(s.DHCPv6IPXEBinary, publicIPv6, defaultPortV6)
+	}
+
+	// The OSIE images are served by this binary's own HTTP server whenever the
+	// OSIE service is enabled, so the download URL is the same host and port as
+	// the iPXE script URL derived just above. Deriving it means one less thing
+	// to configure by hand and one less way for the two to disagree; a URL
+	// given on the command line still wins, which is how an external artifact
+	// server is pointed at.
+	//
+	// Only the scheme and host are set here. The path comes from the OSIE URL
+	// prefix and is applied by Config.osieURL at use time.
+	if s.Config.OSIE.Enabled && s.Config.IPXE.HTTPScriptServer.OSIEURL != nil &&
+		s.Config.IPXE.HTTPScriptServer.OSIEURL.Host == "" {
+		// An empty hostname means neither publicIP nor a flag supplied one, and
+		// a URL of "http://:7080/images/" is worse than no URL at all.
+		if host, _ := splitHostPort(s.Config.DHCP.IPXEHTTPScript.URL.Host); host != "" {
+			scheme := s.Config.DHCP.IPXEHTTPScript.URL.Scheme
+			if scheme == "" {
+				scheme = "http"
+			}
+			s.Config.IPXE.HTTPScriptServer.OSIEURL.Scheme = scheme
+			s.Config.IPXE.HTTPScriptServer.OSIEURL.Host = s.Config.DHCP.IPXEHTTPScript.URL.Host
+		}
 	}
 
 	// Service-specific bind addresses take precedence over the global bind address.
@@ -648,6 +676,22 @@ var ISOStaticIPAMEnabled = Config{
 var BootstrapEnabled = Config{
 	Name:  "bootstrap-enabled",
 	Usage: "[bootstrap] serve per-host bootstrap data endpoint and ISO patching capabilities",
+}
+
+// OSIE flags.
+var OSIEEnabled = Config{
+	Name:  "osie-enabled",
+	Usage: "[osie] enable OSIE image service",
+}
+
+var OSIEURLPrefix = Config{
+	Name:  "osie-url-prefix",
+	Usage: "[osie] URL path prefix for serving OSIE files (e.g., /images/)",
+}
+
+var OSIEImagePath = Config{
+	Name:  "osie-image-path",
+	Usage: "[osie] directory path where OSIE images are stored",
 }
 
 // Tink Server flags.

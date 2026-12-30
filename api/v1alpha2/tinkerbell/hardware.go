@@ -274,6 +274,18 @@ type Instance struct {
 	// https://cloudinit.readthedocs.io/en/latest/reference/datasources/nocloud.html#vendor-data
 	// +optional
 	VendorData *string `json:"vendorData,omitempty"`
+
+	// SSHKeys are public SSH keys, in OpenSSH authorized_keys format, associated with this
+	// Hardware. The metadata service serves them as the NoCloud public-keys, and the serial console
+	// proxy uses them when bmc.serialConsole.authorizedKeys is unset.
+	//
+	// Fork: upstream has no equivalent (decision D2).
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=16384
+	// +optional
+	SSHKeys []string `json:"sshKeys,omitempty"`
 }
 
 // OSIE (Operating System Installation Environment) configuration.
@@ -728,6 +740,44 @@ type StorageDevice struct {
 	// +required
 	Name string `json:"name"`
 }
+
+// Fork: the condition types of Hardware.status.conditions, written by Rufio from the BMC (decision D6).
+const (
+	// HardwareConditionContactable is True while the BMC answers, False while it does not, and
+	// Unknown before it has been tried or when the BMC's connection cannot be resolved.
+	HardwareConditionContactable = "Contactable"
+
+	// HardwareConditionPoweredOn is True while the BMC reports the host powered on, False while it
+	// reports it powered off, and Unknown when it cannot say.
+	HardwareConditionPoweredOn = "PoweredOn"
+
+	// HardwareConditionHealthy is True while the BMC reports every component healthy and False while
+	// one is in a warning or critical state. It is absent when the BMC reports no component health.
+	HardwareConditionHealthy = "Healthy"
+)
+
+// Fork: the reasons of the Hardware conditions (decision D6).
+const (
+	// HardwareReasonReachable is the reason of Contactable=True.
+	HardwareReasonReachable = "Reachable"
+	// HardwareReasonUnreachable is the reason of Contactable=False.
+	HardwareReasonUnreachable = "Unreachable"
+	// HardwareReasonUnknown is the reason of Contactable=Unknown and of PoweredOn=Unknown.
+	HardwareReasonUnknown = "Unknown"
+
+	// HardwareReasonOn is the reason of PoweredOn=True.
+	HardwareReasonOn = "On"
+	// HardwareReasonOff is the reason of PoweredOn=False.
+	HardwareReasonOff = "Off"
+
+	// HardwareReasonComponentsHealthy is the reason of Healthy=True.
+	HardwareReasonComponentsHealthy = "ComponentsHealthy"
+	// HardwareReasonComponentWarning is the reason of Healthy=False while the worst component is in
+	// a warning state.
+	HardwareReasonComponentWarning = "ComponentWarning"
+	// HardwareReasonComponentCritical is the reason of Healthy=False while a component is critical.
+	HardwareReasonComponentCritical = "ComponentCritical"
+)
 
 // HardwareStatus defines the observed state of Hardware.
 type HardwareStatus struct {

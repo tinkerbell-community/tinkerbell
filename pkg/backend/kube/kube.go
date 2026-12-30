@@ -9,6 +9,9 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/bmc"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
+	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
+	bmcv1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell/bmc"
+	"github.com/tinkerbell/tinkerbell/pkg/kubeapi"
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
@@ -45,7 +48,7 @@ type Backend struct {
 	Indexes       map[IndexType]Index
 	dynamicClient dynamic.Interface
 	// HardwareReferenceAllowListRules and HardwareReferenceDenyListRules are the Quamina rules
-	// ResolveReferences applies. An empty deny list denies every reference.
+	// ResolveReferencesFor applies. An empty deny list denies every reference.
 	HardwareReferenceAllowListRules []string
 	HardwareReferenceDenyListRules  []string
 	// Rendering serves Hardware with the templates in its spec rendered.
@@ -65,12 +68,14 @@ type Index struct {
 	Obj          client.Object
 	Field        string
 	ExtractValue client.IndexerFunc
+	// Optional skips the index when the API server does not serve the kind of
+	// Obj, as for the kinds that only exist in v1alpha1 once their CRDs are
+	// removed.
+	Optional bool
 }
 
-// NewBackend returns a controller-runtime cluster.Cluster with the Tinkerbell runtime
-// scheme registered, and indexers for:
-// * Hardware by MAC address
-// * Hardware by IP address
+// NewBackend returns a controller-runtime cluster.Cluster with the Tinkerbell v1alpha1
+// and v1alpha2 runtime schemes registered, and the field indexes in cfg.Indexes.
 //
 // Callers must instantiate the client-side cache by calling Start() before use.
 func NewBackend(cfg Backend, opts ...cluster.Option) (*Backend, error) {
@@ -87,6 +92,8 @@ func NewBackend(cfg Backend, opts ...cluster.Option) (*Backend, error) {
 		return nil, err
 	}
 
+	// v1alpha1 is registered for the kinds only it has: the deprecated
+	// WorkflowRuleSet and bmc Machine.
 	if err := tinkerbell.AddToScheme(rs); err != nil {
 		return nil, err
 	}
@@ -95,14 +102,17 @@ func NewBackend(cfg Backend, opts ...cluster.Option) (*Backend, error) {
 		return nil, err
 	}
 
+	if err := v1alpha2.AddToScheme(rs); err != nil {
+		return nil, err
+	}
+
+	if err := bmcv1alpha2.AddToScheme(rs); err != nil {
+		return nil, err
+	}
+
 	conf := func(o *cluster.Options) {
 		o.Scheme = rs
-		if len(cfg.Namespaces) > 0 {
-			o.Cache.DefaultNamespaces = make(map[string]cache.Config, len(cfg.Namespaces))
-			for _, ns := range cfg.Namespaces {
-				o.Cache.DefaultNamespaces[ns] = cache.Config{}
-			}
-		}
+		applyCacheOptions(&o.Cache, cfg.Namespaces)
 	}
 	opts = append(opts, conf)
 	// remove nils from opts
@@ -118,6 +128,15 @@ func NewBackend(cfg Backend, opts ...cluster.Option) (*Backend, error) {
 	}
 
 	for _, i := range cfg.Indexes {
+		if i.Optional {
+			served, err := kubeapi.Served(c.GetClient(), i.Obj)
+			if err != nil {
+				return nil, fmt.Errorf("failed to setup indexer(%s): %w", i.Field, err)
+			}
+			if !served {
+				continue
+			}
+		}
 		if err := c.GetFieldIndexer().IndexField(context.Background(), i.Obj, i.Field, i.ExtractValue); err != nil {
 			return nil, fmt.Errorf("failed to setup indexer(%s): %w", i.Field, err)
 		}
@@ -227,4 +246,14 @@ func ternary[T any](condition bool, valueIfTrue, valueIfFalse T) T {
 		return valueIfTrue
 	}
 	return valueIfFalse
+}
+
+// applyCacheOptions restricts the cache to namespaces, when there are any.
+func applyCacheOptions(o *cache.Options, namespaces []string) {
+	if len(namespaces) > 0 {
+		o.DefaultNamespaces = make(map[string]cache.Config, len(namespaces))
+		for _, ns := range namespaces {
+			o.DefaultNamespaces[ns] = cache.Config{}
+		}
+	}
 }

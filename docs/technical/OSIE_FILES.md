@@ -29,7 +29,7 @@ The OSIE sees `/osie_files/network/config.json`.
 
 ## Enable delivery
 
-Set `--bootstrap-enabled`, or `deployment.envs.smee.bootstrapEnabled: true` with the
+Set `--bootstrap-enabled`, or `deployment.envs.globals.bootstrapEnabled: true` with the
 Helm chart. Both routes below follow this setting.
 
 ### iPXE
@@ -46,7 +46,7 @@ built-in iPXE binary supports this format without any configuration. If you use
 another iPXE client that fails to fetch the colon-separated URL, set
 `--ipxe-script-bootstrap-mac-addr-format=dash`
 (`TINKERBELL_IPXE_SCRIPT_BOOTSTRAP_MAC_ADDR_FORMAT=dash`, or
-`deployment.envs.smee.ipxeScriptBootstrapMacAddrFormat: dash` in Helm). For example,
+`deployment.envs.ipxe.scriptBootstrapMacAddrFormat: dash` in Helm). For example,
 the script then requests `/bootstrap/00-00-5e-00-53-01/bootstrap.cpio`.
 Smee accepts both spellings for the same host.
 

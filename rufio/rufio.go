@@ -39,6 +39,12 @@ type Config struct {
 	InventoryRefreshInterval  time.Duration
 	EnableInventoryCollection bool
 	MaxConcurrentReconciles   int
+	// VerifyBMCTLS verifies the TLS certificate of every BMC whose connection does not set
+	// insecureTLS.
+	VerifyBMCTLS bool
+	// BMCCAFile is a PEM file of certificate authorities BMC certificates may chain to, in
+	// addition to the system ones. Only used with VerifyBMCTLS.
+	BMCCAFile string
 }
 
 type Option func(*Config)
@@ -119,17 +125,37 @@ func (c *Config) Start(ctx context.Context, log logr.Logger) error {
 		},
 		HealthProbeBindAddress: "0",
 	}
-	if len(c.Namespaces) > 0 {
-		options.Cache = cache.Options{DefaultNamespaces: make(map[string]cache.Config, len(c.Namespaces))}
-		for _, ns := range c.Namespaces {
-			options.Cache.DefaultNamespaces[ns] = cache.Config{}
-		}
+	options.Cache = cacheOptions(c.Namespaces)
+
+	if c.BMCCAFile != "" && !c.VerifyBMCTLS {
+		log.Info("--rufio-bmc-ca-file is ignored: BMC certificates are only verified with --rufio-verify-bmc-tls", "file", c.BMCCAFile)
 	}
 
-	mgr, err := controller.NewManager(c.Client, options, c.BMCConnectTimeout, c.PowerCheckInterval, c.InventoryRefreshInterval, c.EnableInventoryCollection, c.MaxConcurrentReconciles)
+	tls := controller.TLSVerification{Enabled: c.VerifyBMCTLS}
+	if c.VerifyBMCTLS {
+		pool, err := controller.LoadBMCRootCAs(c.BMCCAFile)
+		if err != nil {
+			return err
+		}
+		tls.RootCAs = pool
+	}
+
+	mgr, err := controller.NewManager(c.Client, options, c.BMCConnectTimeout, c.PowerCheckInterval, c.InventoryRefreshInterval, c.EnableInventoryCollection, c.MaxConcurrentReconciles, tls)
 	if err != nil {
 		return err
 	}
 
 	return mgr.Start(ctx)
+}
+
+// cacheOptions returns the cache options of Rufio's manager: the namespaces it watches, when restricted.
+func cacheOptions(namespaces []string) cache.Options {
+	opts := cache.Options{}
+	if len(namespaces) > 0 {
+		opts.DefaultNamespaces = make(map[string]cache.Config, len(namespaces))
+		for _, ns := range namespaces {
+			opts.DefaultNamespaces[ns] = cache.Config{}
+		}
+	}
+	return opts
 }

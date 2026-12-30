@@ -168,9 +168,9 @@ func TestHandleWorkflowRuleSetDetail_NotFound(t *testing.T) {
 
 	HandleWorkflowRuleSetDetail(c, testLog)
 
-	// Should return 200 with NotFound page
-	if w.Code != http.StatusOK {
-		t.Errorf("status = %d, want %d", w.Code, http.StatusOK)
+	// Like every other detail route, a missing ruleset is a 404 with the NotFound page.
+	if w.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusNotFound)
 	}
 
 	body := w.Body.String()

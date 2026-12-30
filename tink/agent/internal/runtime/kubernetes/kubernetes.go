@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,10 @@ import (
 
 const (
 	actionIDLabel = "tinkerbell.org/action-id"
+	// attemptLabel carries the attempt number of a retried Action. Pods are found by it together
+	// with actionIDLabel, so an earlier attempt's Pod that is still around is never mistaken for
+	// the current attempt's.
+	attemptLabel = "tinkerbell.org/attempt"
 	// actionContainerName is the name given to the Action's container in jobFor. podTerminated
 	// and exitError match on this name specifically so an unrelated sidecar container injected
 	// by a mutating admission webhook (Istio, Linkerd, Vault Agent Injector, etc.) can never be
@@ -107,10 +112,13 @@ func restConfig(kubeconfig string) (*rest.Config, error) {
 
 // Execute creates a Job for the Action, waits for its Pod to terminate, streams the Pod's logs,
 // and returns nil on a zero exit code or a descriptive error otherwise. The Job (and its Pod) are
-// always deleted, and confirmed gone, before Execute returns, so a retried Action (same ID, same
-// deterministic Job name) never races its own predecessor's still-terminating Job. If a Job with
-// that name already exists — a leftover from a previous Agent process that crashed or restarted
-// before its own cleanup ran — Execute adopts it via adoptExistingJob instead of failing outright.
+// always deleted, and confirmed gone, before Execute returns. Each attempt of a retried Action has
+// a Job name and a Pod label of its own (see jobName and attemptLabel), so even if that cleanup
+// fails or times out, the next attempt neither collides with nor reads its predecessor's Job or
+// Pod. Execute first deletes the Action's finished leftover Jobs and adopts an unfinished one of any
+// attempt (see reconcileLeftoverJobs). If a Job with the attempt's name already exists — a leftover from a previous Agent process
+// that crashed or restarted before its own cleanup ran — Execute adopts it via adoptExistingJob
+// instead of failing outright.
 func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 	job, err := c.jobFor(a)
 	if err != nil {
@@ -118,12 +126,25 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 	}
 
 	jobs := c.Client.BatchV1().Jobs(c.Namespace)
-	created, err := jobs.Create(ctx, job, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		created, err = c.adoptExistingJob(ctx, jobs, job.Name, a.ID, err)
-	}
+
+	// Jobs of this Action that an earlier Agent process left behind: adopt a running one, whatever
+	// its attempt (the restarted Agent counts from attempt 1 again), and delete the rest.
+	running, err := c.reconcileLeftoverJobs(ctx, jobs, a.ID, job.Name)
 	if err != nil {
-		return fmt.Errorf("kubernetes: creating job: %w", err)
+		return fmt.Errorf("kubernetes: listing leftover jobs: %w", err)
+	}
+
+	created, attempt := running, attemptOf(a)
+	if running != nil {
+		attempt = jobAttempt(running)
+	} else {
+		created, err = jobs.Create(ctx, job, metav1.CreateOptions{})
+		if apierrors.IsAlreadyExists(err) {
+			created, err = c.adoptExistingJob(ctx, jobs, job.Name, a.ID, err)
+		}
+		if err != nil {
+			return fmt.Errorf("kubernetes: creating job: %w", err)
+		}
 	}
 
 	defer func() {
@@ -134,7 +155,7 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 		c.deleteJob(delCtx, jobs, created.Name)
 	}()
 
-	pod, err := c.waitForPod(ctx, a.ID)
+	pod, err := c.waitForPod(ctx, a.ID, attempt)
 	if err != nil {
 		return err
 	}
@@ -142,6 +163,64 @@ func (c *Config) Execute(ctx context.Context, a spec.Action) error {
 	c.streamLogs(pod.Name)
 
 	return exitError(pod)
+}
+
+// reconcileLeftoverJobs lists the Jobs carrying the Action's action-id label. Finished ones whose
+// name differs from keep (the Job about to be created) are deleted. Of the unfinished ones the
+// highest attempt is returned for the caller to adopt, and any others are deleted. It returns nil
+// if none is unfinished. The label value is a.ID, exactly as jobFor writes it.
+func (c *Config) reconcileLeftoverJobs(ctx context.Context, jobs batchv1client.JobInterface, actionID, keep string) (*batchv1.Job, error) {
+	list, err := jobs.List(ctx, metav1.ListOptions{LabelSelector: fmt.Sprintf("%s=%s", actionIDLabel, actionID)})
+	if err != nil {
+		return nil, err
+	}
+
+	var adopt *batchv1.Job
+	var stale []string
+	for i := range list.Items {
+		j := &list.Items[i]
+		switch {
+		case !jobFinished(j):
+			if adopt == nil || jobAttempt(j) > jobAttempt(adopt) {
+				if adopt != nil {
+					stale = append(stale, adopt.Name)
+				}
+				adopt = j
+			} else {
+				stale = append(stale, j.Name)
+			}
+		case j.Name != keep:
+			stale = append(stale, j.Name)
+		}
+	}
+
+	for _, name := range stale {
+		c.Log.Info("deleting leftover job of an earlier attempt", "job", name)
+		c.deleteJob(ctx, jobs, name)
+	}
+	if adopt != nil {
+		c.Log.Info("adopting unfinished job left over from a previous Agent process", "job", adopt.Name)
+	}
+	return adopt, nil
+}
+
+// jobFinished reports whether the Job has a Complete or Failed condition with status True.
+func jobFinished(j *batchv1.Job) bool {
+	for _, cond := range j.Status.Conditions {
+		if (cond.Type == batchv1.JobComplete || cond.Type == batchv1.JobFailed) && cond.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// jobAttempt returns the attempt number a Job carries in its attempt label, 1 if absent.
+func jobAttempt(j *batchv1.Job) int {
+	n, err := strconv.Atoi(j.Labels[attemptLabel])
+	if err != nil {
+		return 1
+	}
+	return max(n, 1)
 }
 
 // adoptExistingJob recovers from a Jobs.Create AlreadyExists conflict by checking whether the
@@ -160,13 +239,13 @@ func (c *Config) adoptExistingJob(ctx context.Context, jobs batchv1client.JobInt
 	return existing, nil
 }
 
-// deleteJob issues a foreground-propagation delete and then waits for the Job to actually
-// disappear (foreground propagation only marks it for deletion; the garbage collector removes it
-// asynchronously), so the caller can rely on the Job name being free again once this returns.
+// deleteJob issues a background-propagation delete, which removes the Job at once and leaves its
+// Pod to the garbage collector, and then waits for the Job to actually disappear, so the caller
+// can rely on the Job name being free again once this returns.
 // Errors are logged, not returned: cleanup is best-effort and must never fail an Action that
 // otherwise already succeeded or failed on its own terms.
 func (c *Config) deleteJob(ctx context.Context, jobs batchv1client.JobInterface, name string) {
-	policy := metav1.DeletePropagationForeground
+	policy := metav1.DeletePropagationBackground
 	if err := jobs.Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy}); err != nil && !apierrors.IsNotFound(err) {
 		c.Log.Info("failed to delete job", "job", name, "error", err)
 		return
@@ -210,9 +289,9 @@ func (c *Config) jobFor(a spec.Action) (*batchv1.Job, error) {
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName(a.ID, a.Name),
+			Name:      jobName(a.ID, a.Name, attemptOf(a)),
 			Namespace: c.Namespace,
-			Labels:    map[string]string{actionIDLabel: a.ID},
+			Labels:    map[string]string{actionIDLabel: a.ID, attemptLabel: strconv.Itoa(attemptOf(a))},
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &backoffLimit,
@@ -223,7 +302,7 @@ func (c *Config) jobFor(a spec.Action) (*batchv1.Job, error) {
 			ActiveDeadlineSeconds: activeDeadlineSeconds(a),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{actionIDLabel: a.ID},
+					Labels: map[string]string{actionIDLabel: a.ID, attemptLabel: strconv.Itoa(attemptOf(a))},
 				},
 				Spec: corev1.PodSpec{
 					RestartPolicy:      corev1.RestartPolicyNever,
@@ -262,9 +341,9 @@ const watchReconnectBackoff = time.Second
 // resourceVersion expiry, and transient network interruptions all do this routinely — is not
 // treated as fatal: waitForPod re-lists and re-establishes the watch instead, so a long-running
 // Action can't fail spuriously just because its watch aged out.
-func (c *Config) waitForPod(ctx context.Context, actionID string) (*corev1.Pod, error) {
+func (c *Config) waitForPod(ctx context.Context, actionID string, attempt int) (*corev1.Pod, error) {
 	pods := c.Client.CoreV1().Pods(c.Namespace)
-	selector := fmt.Sprintf("%s=%s", actionIDLabel, actionID)
+	selector := fmt.Sprintf("%s=%s,%s=%d", actionIDLabel, actionID, attemptLabel, attempt)
 
 	for {
 		// Check first in case the Pod already reached a terminal state before the watch below is
@@ -407,21 +486,29 @@ func int64Ptr(v int64) *int64 { return &v }
 
 var invalidJobNameChars = regexp.MustCompile(`[^a-z0-9-]`)
 
-// jobName builds a DNS-1123 compliant Job name from an Action's ID and name. Truncation can
+// attemptOf returns the 1-based attempt number of an Action, treating an unset one as the first.
+func attemptOf(a spec.Action) int {
+	return max(a.Attempt, 1)
+}
+
+// jobName builds a DNS-1123 compliant Job name from an Action's ID, name and attempt number. The
+// attempt suffix keeps a retried Action's Jobs apart, and survives truncation. Truncation can
 // produce name collisions across Actions, but that's cosmetic, not a correctness issue: Execute
-// finds a Job's Pod back via the action-id label, not the name.
-func jobName(actionID, name string) string {
+// finds a Job's Pod back via the action-id and attempt labels, not the name.
+func jobName(actionID, name string, attempt int) string {
 	const maxLen = 63
+
+	suffix := fmt.Sprintf("-a%d", max(attempt, 1))
 
 	base := strings.ToLower(fmt.Sprintf("tinkerbell-%s-%s", name, actionID))
 	base = invalidJobNameChars.ReplaceAllString(base, "-")
 	base = strings.Trim(base, "-")
-	if len(base) > maxLen {
-		base = strings.Trim(base[:maxLen], "-")
+	if len(base) > maxLen-len(suffix) {
+		base = strings.Trim(base[:maxLen-len(suffix)], "-")
 	}
 	if base == "" {
 		base = "tinkerbell-action"
 	}
 
-	return base
+	return base + suffix
 }

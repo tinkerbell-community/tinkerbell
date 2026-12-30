@@ -1,0 +1,417 @@
+[
+  {
+    "request": "GET /2009-04-04 from 10.0.1.20",
+    "status": 200,
+    "body": "meta-data/\nuser-data"
+  },
+  {
+    "request": "GET /2009-04-04/ from 10.0.1.20",
+    "status": 200,
+    "body": "meta-data/\nuser-data"
+  },
+  {
+    "request": "GET /2009-04-04/user-data from 10.0.1.20",
+    "status": 200,
+    "body": "version: v1alpha1\nmachine:\n  type: controlplane\n"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data from 10.0.1.20",
+    "status": 200,
+    "body": "facility\nhostname\ninstance-id\niqn\nlocal-hostname\nlocal-ipv4\noperating-system/\nplan\npublic-ipv4\npublic-ipv6\npublic-keys\ntags"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/ from 10.0.1.20",
+    "status": 200,
+    "body": "facility\nhostname\ninstance-id\niqn\nlocal-hostname\nlocal-ipv4\noperating-system/\nplan\npublic-ipv4\npublic-ipv6\npublic-keys\ntags"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/instance-id from 10.0.1.20",
+    "status": 200,
+    "body": "explicit-lookup"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/hostname from 10.0.1.20",
+    "status": 200,
+    "body": "multi-1"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/local-hostname from 10.0.1.20",
+    "status": 200,
+    "body": "multi-1"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/iqn from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/plan from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/facility from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/tags from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/public-ipv4 from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/public-ipv6 from 10.0.1.20",
+    "status": 200,
+    "body": "2001:db8:1::20"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/local-ipv4 from 10.0.1.20",
+    "status": 200,
+    "body": "10.0.1.20"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/public-keys from 10.0.1.20",
+    "status": 200,
+    "body": "ssh-ed25519 AAAA key-1\nssh-ed25519 BBBB key-2"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system from 10.0.1.20",
+    "status": 200,
+    "body": "distro\nimage_tag\nlicense_activation/\nslug\nversion"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/slug from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/distro from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/version from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/image_tag from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/license_activation from 10.0.1.20",
+    "status": 200,
+    "body": "state"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/license_activation/state from 10.0.1.20",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /metadata from 10.0.1.20",
+    "status": 200,
+    "body": "{\"metadata\":{\"instance\":{\"storage\":{\"disks\":null,\"filesystems\":null}}}}"
+  },
+  {
+    "request": "GET /nocloud/meta-data from 10.0.1.20",
+    "status": 200,
+    "body": "instance-id: explicit-id\nlocal-hostname: explicit\n"
+  },
+  {
+    "request": "GET /nocloud/user-data from 10.0.1.20",
+    "status": 200,
+    "body": "version: v1alpha1\nmachine:\n  type: controlplane\n"
+  },
+  {
+    "request": "GET /nocloud/vendor-data from 10.0.1.20",
+    "status": 200,
+    "body": "#cloud-config\npackages: [vim]\n"
+  },
+  {
+    "request": "GET /nocloud/network-config from 10.0.1.20",
+    "status": 200,
+    "body": "version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"
+  },
+  {
+    "request": "GET /2009-04-04 from 10.9.9.9",
+    "status": 200,
+    "body": "meta-data/\nuser-data"
+  },
+  {
+    "request": "GET /2009-04-04/ from 10.9.9.9",
+    "status": 200,
+    "body": "meta-data/\nuser-data"
+  },
+  {
+    "request": "GET /2009-04-04/user-data from 10.9.9.9",
+    "status": 200,
+    "body": "version: v1alpha1\nmachine:\n  type: controlplane\n"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data from 10.9.9.9",
+    "status": 200,
+    "body": "facility\nhostname\ninstance-id\niqn\nlocal-hostname\nlocal-ipv4\noperating-system/\nplan\npublic-ipv4\npublic-ipv6\npublic-keys\ntags"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/ from 10.9.9.9",
+    "status": 200,
+    "body": "facility\nhostname\ninstance-id\niqn\nlocal-hostname\nlocal-ipv4\noperating-system/\nplan\npublic-ipv4\npublic-ipv6\npublic-keys\ntags"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/instance-id from 10.9.9.9",
+    "status": 200,
+    "body": "explicit-lookup"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/hostname from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/local-hostname from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/iqn from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/plan from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/facility from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/tags from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/public-ipv4 from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/public-ipv6 from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/local-ipv4 from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/public-keys from 10.9.9.9",
+    "status": 200,
+    "body": "ssh-ed25519 AAAA key-1\nssh-ed25519 BBBB key-2"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system from 10.9.9.9",
+    "status": 200,
+    "body": "distro\nimage_tag\nlicense_activation/\nslug\nversion"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/slug from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/distro from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/version from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/image_tag from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/license_activation from 10.9.9.9",
+    "status": 200,
+    "body": "state"
+  },
+  {
+    "request": "GET /2009-04-04/meta-data/operating-system/license_activation/state from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /metadata from 10.9.9.9",
+    "status": 200,
+    "body": "{\"metadata\":{\"instance\":{\"storage\":{\"disks\":null,\"filesystems\":null}}}}"
+  },
+  {
+    "request": "GET /nocloud/meta-data from 10.9.9.9",
+    "status": 200,
+    "body": "instance-id: explicit-id\nlocal-hostname: explicit\n"
+  },
+  {
+    "request": "GET /nocloud/user-data from 10.9.9.9",
+    "status": 200,
+    "body": "version: v1alpha1\nmachine:\n  type: controlplane\n"
+  },
+  {
+    "request": "GET /nocloud/vendor-data from 10.9.9.9",
+    "status": 200,
+    "body": "#cloud-config\npackages: [vim]\n"
+  },
+  {
+    "request": "GET /nocloud/network-config from 10.9.9.9",
+    "status": 200,
+    "body": "version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04 from 10.9.9.9",
+    "status": 200,
+    "body": "meta-data/\nuser-data"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/ from 10.9.9.9",
+    "status": 200,
+    "body": "meta-data/\nuser-data"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/user-data from 10.9.9.9",
+    "status": 200,
+    "body": "version: v1alpha1\nmachine:\n  type: controlplane\n"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data from 10.9.9.9",
+    "status": 200,
+    "body": "facility\nhostname\ninstance-id\niqn\nlocal-hostname\nlocal-ipv4\noperating-system/\nplan\npublic-ipv4\npublic-ipv6\npublic-keys\ntags"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/ from 10.9.9.9",
+    "status": 200,
+    "body": "facility\nhostname\ninstance-id\niqn\nlocal-hostname\nlocal-ipv4\noperating-system/\nplan\npublic-ipv4\npublic-ipv6\npublic-keys\ntags"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/instance-id from 10.9.9.9",
+    "status": 200,
+    "body": "explicit-lookup"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/hostname from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/local-hostname from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/iqn from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/plan from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/facility from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/tags from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/public-ipv4 from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/public-ipv6 from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/local-ipv4 from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/public-keys from 10.9.9.9",
+    "status": 200,
+    "body": "ssh-ed25519 AAAA key-1\nssh-ed25519 BBBB key-2"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/operating-system from 10.9.9.9",
+    "status": 200,
+    "body": "distro\nimage_tag\nlicense_activation/\nslug\nversion"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/operating-system/slug from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/operating-system/distro from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/operating-system/version from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/operating-system/image_tag from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/operating-system/license_activation from 10.9.9.9",
+    "status": 200,
+    "body": "state"
+  },
+  {
+    "request": "GET /tootles/instanceID/explicit-lookup/2009-04-04/meta-data/operating-system/license_activation/state from 10.9.9.9",
+    "status": 200,
+    "body": ""
+  },
+  {
+    "request": "GET /nocloud/explicit-lookup/meta-data from 10.9.9.9",
+    "status": 200,
+    "body": "instance-id: explicit-id\nlocal-hostname: explicit\n"
+  },
+  {
+    "request": "GET /nocloud/explicit-lookup/user-data from 10.9.9.9",
+    "status": 200,
+    "body": "version: v1alpha1\nmachine:\n  type: controlplane\n"
+  },
+  {
+    "request": "GET /nocloud/explicit-lookup/vendor-data from 10.9.9.9",
+    "status": 200,
+    "body": "#cloud-config\npackages: [vim]\n"
+  },
+  {
+    "request": "GET /nocloud/explicit-lookup/network-config from 10.9.9.9",
+    "status": 200,
+    "body": "version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"
+  }
+]

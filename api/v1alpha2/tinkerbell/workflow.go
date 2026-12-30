@@ -118,12 +118,28 @@ type WorkflowAgent struct {
 	Authentication WorkflowAgentAuthentication `json:"authentication"`
 }
 
-// WorkflowAgentAuthentication is how a Workflow-scoped Agent proves its identity.
+// WorkflowAgentAuthentication is how a Workflow-scoped Agent proves its identity. Exactly one of
+// Wireguard and Enrollment is set.
+//
+// Fork: upstream requires Wireguard. Enrollment is the fork's second form, for the Agents a Policy
+// enrolls (decision D8).
+// +kubebuilder:validation:XValidation:rule="has(self.wireguard) != has(self.enrollment)",message="exactly one of wireguard and enrollment must be set"
 type WorkflowAgentAuthentication struct {
 	// Wireguard authenticates the Agent by its WireGuard key.
-	// +required
-	Wireguard WorkflowAgentWireguard `json:"wireguard"`
+	// +optional
+	Wireguard *WorkflowAgentWireguard `json:"wireguard,omitempty"`
+
+	// Enrollment authenticates the Agent by the ID it gave the Tink server when it enrolled, with no
+	// key. It is the only form a Policy may write, for an Agent that has no Hardware.
+	//
+	// Fork: not in upstream (decision D8).
+	// +optional
+	Enrollment *WorkflowAgentEnrollment `json:"enrollment,omitempty"`
 }
+
+// WorkflowAgentEnrollment marks a Workflow-scoped Agent that identified itself to the Tink server
+// by its ID when it enrolled. It has no fields.
+type WorkflowAgentEnrollment struct{}
 
 // WorkflowAgentWireguard is a Workflow-scoped Agent's WireGuard key.
 type WorkflowAgentWireguard struct {

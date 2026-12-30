@@ -68,7 +68,11 @@ type Connection struct {
 	ProviderSelection *ProviderSelection `json:"providerSelection,omitempty"`
 
 	// TLS is how the BMC's TLS certificate is verified.
-	// Unset means it is verified against the system's trusted CAs.
+	//
+	// Fork: unset follows Tinkerbell's --rufio-verify-bmc-tls flag, which by default does not verify
+	// the certificate, so that BMCs with self-signed certificates keep working (decision D1). An
+	// explicit verificationDisabled: false verifies it against the system's trusted CAs (or against
+	// caBundleConfigMapRef), whatever the flag says.
 	// +optional
 	TLS *TLS `json:"tls,omitempty"`
 }
@@ -108,8 +112,10 @@ type TLS struct {
 	// +optional
 	CABundleConfigMapRef *ConfigMapKeyReference `json:"caBundleConfigMapRef,omitempty"`
 
-	// VerificationDisabled, when true, skips verifying the BMC's certificate.
-	// Unset is equivalent to false.
+	// VerificationDisabled, when true, skips verifying the BMC's certificate. When false, the
+	// certificate is verified. Unset follows Tinkerbell's --rufio-verify-bmc-tls flag.
+	//
+	// Fork: upstream's unset is false (decision D1).
 	// +optional
 	VerificationDisabled *bool `json:"verificationDisabled,omitempty"`
 }
@@ -152,6 +158,10 @@ const (
 	ConditionTypeCompleted      ConditionType = "Completed"
 	ConditionTypeFailed         ConditionType = "Failed"
 	ConditionTypeRunning        ConditionType = "Running"
+
+	// Fork: ConditionTypeQueued is True while a Job has not started because another Job of the same
+	// BMC is ahead of it, and says which in its message; False once it started (decision D21).
+	ConditionTypeQueued ConditionType = "Queued"
 
 	ConditionStatusTrue    ConditionStatus = "True"
 	ConditionStatusFalse   ConditionStatus = "False"

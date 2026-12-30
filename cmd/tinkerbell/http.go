@@ -38,11 +38,13 @@ const (
 	routeEC2Metadata       = "/2009-04-04/"
 	routeTootles           = "/tootles/"
 	routeHackMetadata      = "/metadata"
+	routeNoCloud           = "/nocloud/"
 	routeISO               = smee.ISOURI
 	routeISOV6             = smee.ISOURIV6
 	routeIPXEBinary        = smee.IPXEBinaryURI
 	routeIPXEScript        = smee.IPXEScriptURI
 	routeBootstrap         = smee.BootstrapURI
+	routeOSIE              = smee.OSIEURI
 )
 
 // startHTTPServer registers all HTTP/HTTPS routes, applies middleware, and
@@ -68,6 +70,13 @@ func startHTTPServer(ctx context.Context, globals *flag.GlobalConfig, s *flag.Sm
 			routeList.Register(routeIPXEScript,
 				middleware.WithLogLevel(middleware.LogLevelAlways, sh),
 				"smee iPXE script handler",
+			)
+		}
+		if oh, err := s.Config.OSIEHandler(); err == nil && oh != nil {
+			routeList.Register(routeOSIE,
+				middleware.WithLogLevel(middleware.LogLevelAlways, oh),
+				"smee OSIE image handler",
+				httpserver.WithHTTPSEnabled(tlsEnabled),
 			)
 		}
 		if err := registerISORoutes(routeList, s, smeeLog, globals.ListenerFamilies, tlsEnabled); err != nil {
@@ -108,6 +117,12 @@ func startHTTPServer(ctx context.Context, globals *flag.GlobalConfig, s *flag.Sm
 		routeList.Register(routeHackMetadata,
 			middleware.WithLogLevel(middleware.LogLevelAlways, h.Config.HackMetadataHandler()),
 			"Hack metadata handler",
+			httpserver.WithHTTPSEnabled(tlsEnabled),
+			httpserver.WithRewriteHTTPToHTTPS(tlsEnabled),
+		)
+		routeList.Register(routeNoCloud,
+			middleware.WithLogLevel(middleware.LogLevelAlways, h.Config.NoCloudHandler()),
+			"NoCloud metadata handler",
 			httpserver.WithHTTPSEnabled(tlsEnabled),
 			httpserver.WithRewriteHTTPToHTTPS(tlsEnabled),
 		)

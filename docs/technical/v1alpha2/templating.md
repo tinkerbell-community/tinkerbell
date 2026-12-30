@@ -168,6 +168,7 @@ A `Task` is a reusable definition of `Actions`. When a `Workflow` runs a `Task`,
 | `.references` | User-defined references declared on the Task (`spec.references`). |
 | `.task` | The Task object itself (self-reference). |
 | `.workflow` | The Workflow object that is running this Task. |
+| `.metadata_url` | Fork: the base URL of the Tootles metadata service, when the Tink controller knows it. See [FORK_EXTENSIONS.md](FORK_EXTENSIONS.md). |
 
 ### `.hardware`
 
@@ -238,6 +239,60 @@ Any value in the Workflow's spec can be accessed via `.workflow.spec`. The Workf
 Because `.workflow` values are user-supplied and may be absent, prefer null-safe lookups for deep paths (see [Safe lookups and defaults](#safe-lookups-and-defaults)).
 
 The `Workflow` is rendered before the `Task` (see [Rendering order](#rendering-order)), so the `.workflow` values a Task sees are already fully rendered.
+
+#### Task `vars` overlay the Workflow's `vars`
+
+Fork: a Workflow runs each of its Tasks as a Workflow Task (`spec.tasks[]`), which can set its own `vars`, `env` and `volumes`. While Task *i* of a Workflow renders, `.workflow.spec.vars` is the Workflow's `vars` overlaid by the `vars` of Workflow Task *i*: a key that the Workflow Task sets wins, and the others come from the Workflow. This is the same rule as for `env`, and it is how a Task template reads the values that its Workflow Task gives it. Only `vars` are overlaid; `.workflow.spec.tasks[*].vars` keeps each Workflow Task's own values, and no other Workflow Task's overlay is visible.
+
+```yaml
+# Workflow
+spec:
+  vars:
+    channel: stable
+    disk: /dev/sda
+  tasks:
+    - name: install
+      taskRef:
+        name: install
+      target:
+        hardwareRef:
+          name: node-01
+      vars:
+        disk: /dev/nvme0n1
+```
+
+```gotemplate
+# In Task "install": prints "stable /dev/nvme0n1"
+{{ .workflow.spec.vars.channel }} {{ .workflow.spec.vars.disk }}
+```
+
+#### Paths that changed
+
+A Task or Workflow written for the fork's earlier `v1alpha2` shape names paths that moved with upstream's types. The migration rewrites stored Task, Workflow and Policy text; text you apply again has to use the new paths:
+
+| Earlier | Now |
+| --- | --- |
+| `.workflow.spec.globals.templateMap.x` | `.workflow.spec.vars.x` |
+| `.workflow.spec.globals.env.x`, `.workflow.spec.globals.volumes` | `.workflow.spec.env.x`, `.workflow.spec.volumes` |
+| `.workflow.spec.tasks[n].extra.x` | `.workflow.spec.tasks[n].x` |
+| `.hardware.spec.arch` | `.hardware.spec.platform.arch` |
+| `.hardware.spec.agentID` | `.hardware.spec.agent.id` |
+| `.hardware.spec.bmc.bootMode` | `.hardware.spec.platform.firmware` |
+| `.hardware.spec.bmc.connection.x` | `.hardware.spec.bmc.x` |
+| `.hardware.spec.instance.userdata`, `vendordata`, `metadata` | `.hardware.spec.instance.userData`, `vendorData`, `metaData` |
+| `.hardware.spec.instance.vars.x`, `.hardware.spec.instance.osie.x` | `.hardware.spec.vars.x`, `.hardware.spec.osie.x` |
+| `...ipam.ipv4.hostname`, `...ipam.ipv4.vlanID` | `...ipam.hostname`, `...ipam.vlanID` |
+| `...netboot.rpi.serialNum` | `...netboot.rpi.serialNumber` |
+
+See [MIGRATION.md](MIGRATION.md#fields-that-moved).
+
+### `.metadata_url`
+
+Fork: this datum is not in upstream. `.metadata_url` is the base URL of the Tootles metadata service (`--tink-controller-metadata-url`, or derived from the public IP and the HTTP port when Tootles is enabled). It is absent, and using it is an error, when the controller does not know it.
+
+```gotemplate
+{{ .metadata_url }}/2009-04-04/user-data
+```
 
 ### The `if` conditional on Actions
 

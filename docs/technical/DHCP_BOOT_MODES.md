@@ -41,6 +41,24 @@ This mode is used to disable all DHCP functionality in Tinkerbell. In this mode,
 
 To enable this mode set the CLI flag `--dhcp-enabled-v4=false` or the environment variable `TINKERBELL_DHCP_ENABLED_V4=false`.
 
+## Reaching the DHCP broadcast domain
+
+A DHCP client that has no address yet broadcasts to 255.255.255.255, and a limited broadcast is never forwarded by a router. Smee therefore has to be on the same layer 2 segment as the machines it boots. There are two ways to arrange that.
+
+### DHCP relay (no special privileges)
+
+Point an `ip helper-address` on the provisioning VLAN at Smee. The relay rewrites each request as routable unicast with `giaddr` set, and Smee answers it through the ordinary pod network. Nothing below needs to be enabled, the pod needs no added capabilities, and the CNI datapath is used throughout. Prefer this where the network equipment allows it.
+
+### Binding to an existing interface
+
+Where no relay is available, give the pod an interface on the segment — a Multus ipvlan or macvlan `NetworkAttachmentDefinition`, for example — and name it:
+
+```bash
+--dhcp-bind-interface=net1
+```
+
+Every replica serves DHCP on its own interface. The replies are built from the same Hardware and the same flags, so a client that takes any of them boots the same way.
+
 ## Interoperability with other DHCP servers
 
 When a DHCP server exists on the network, Tinkerbell should be set to run `proxy` or `auto-proxy` mode. This will allow Tinkerbell to provide the next boot information to clients that request it and the existing DHCP server will provide IP address information. Layer 2 access to machines or a DHCP relay agent that will forward the DHCP requests to Tinkerbell is required.

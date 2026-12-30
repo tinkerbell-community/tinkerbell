@@ -4,15 +4,18 @@ import (
 	"context"
 	"fmt"
 
-	v1alpha1 "github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
+	"github.com/tinkerbell/tinkerbell/api/conversion"
+	v1alpha2 "github.com/tinkerbell/tinkerbell/api/v1alpha2/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (b *Backend) CreateHardware(ctx context.Context, hw *v1alpha1.Hardware) error {
+// CreateHardware creates hw.
+func (b *Backend) CreateHardware(ctx context.Context, hw *v1alpha2.Hardware) error {
 	if err := b.cluster.GetClient().Create(ctx, hw); err != nil {
 		return fmt.Errorf("failed to create hardware %s/%s: %w", hw.Namespace, hw.Name, err)
 	}
@@ -20,13 +23,19 @@ func (b *Backend) CreateHardware(ctx context.Context, hw *v1alpha1.Hardware) err
 	return nil
 }
 
-// ReadHardware looks up a Hardware object by name and namespace using a direct Get.
-func (b *Backend) ReadHardware(ctx context.Context, name, namespace string) (*v1alpha1.Hardware, error) {
+// ReadHardware returns the Hardware name in namespace. Hardware outside
+// b.Namespaces is reported as not found.
+func (b *Backend) ReadHardware(ctx context.Context, name, namespace string) (*v1alpha2.Hardware, error) {
 	tracer := otel.Tracer(tracerName)
 	ctx, span := tracer.Start(ctx, "backend.kube.ReadHardware")
 	defer span.End()
 
-	hw := &v1alpha1.Hardware{}
+	if !b.Watches(namespace) {
+		err := apierrors.NewNotFound(v1alpha2.GroupVersion.WithResource("hardware").GroupResource(), name)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+	hw := &v1alpha2.Hardware{}
 	if err := b.cluster.GetClient().Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, hw); err != nil {
 		return nil, fmt.Errorf("failed to get hardware %s/%s: %w", namespace, name, err)
 	}
@@ -34,14 +43,14 @@ func (b *Backend) ReadHardware(ctx context.Context, name, namespace string) (*v1
 	return hw, nil
 }
 
-// FilterHardware looks up a single Hardware object using selector-based list filtering.
-// Exactly one result is expected; zero results returns a not-found error and multiple results returns a multiple-found error.
-func (b *Backend) FilterHardware(ctx context.Context, opts data.HardwareFilter) (*v1alpha1.Hardware, error) {
+// FilterHardware returns the one Hardware matching opts. Zero matches
+// return a not-found error and several a multiple-found error.
+func (b *Backend) FilterHardware(ctx context.Context, opts data.HardwareFilter) (*v1alpha2.Hardware, error) {
 	tracer := otel.Tracer(tracerName)
 	ctx, span := tracer.Start(ctx, "backend.kube.FilterHardware")
 	defer span.End()
 
-	hwList := &v1alpha1.HardwareList{}
+	hwList := &v1alpha2.HardwareList{}
 	if err := b.cluster.GetClient().List(ctx, hwList, hardwareListOptions(opts)...); err != nil {
 		return nil, fmt.Errorf("failed to list hardware %s: %w", filterQueryDesc(opts), err)
 	}
@@ -88,67 +97,52 @@ func filterQueryDesc(opts data.HardwareFilter) string {
 	return desc
 }
 
-func (b *Backend) ListHardware(ctx context.Context, opts data.HardwareFilter) ([]v1alpha1.Hardware, error) {
-	list := &v1alpha1.HardwareList{}
-	err := b.cluster.GetClient().List(ctx, list, hardwareListOptions(opts)...)
-	if err != nil {
+// ListHardware returns the Hardware matching opts.
+func (b *Backend) ListHardware(ctx context.Context, opts data.HardwareFilter) ([]v1alpha2.Hardware, error) {
+	list := &v1alpha2.HardwareList{}
+	if err := b.cluster.GetClient().List(ctx, list, hardwareListOptions(opts)...); err != nil {
 		return nil, err
 	}
 
 	return list.Items, nil
 }
 
+// hardwareListOptions returns the list options that select the Hardware
+// opts matches with the indexes. ByInstanceID matches spec.instance.lookupID,
+// the v1alpha2 form of the v1alpha1 metadata instance ID. MAC and IP addresses
+// are normalized the way the indexes store them.
+//
+// The fields are matched with a single MatchingFields: each one replaces the
+// field selector of the one before, so with several only the last would apply.
 func hardwareListOptions(opts data.HardwareFilter) []client.ListOption {
 	los := []client.ListOption{}
 	if opts.InNamespace != "" {
 		los = append(los, client.InNamespace(opts.InNamespace))
 	}
+	fields := client.MatchingFields{}
 	if opts.ByAgentID != "" {
-		los = append(los, client.MatchingFields{HardwareAgentIDIndex: opts.ByAgentID})
+		fields[HardwareAgentIDIndex] = opts.ByAgentID
 	}
 	if opts.ByName != "" {
-		los = append(los, client.MatchingFields{NameIndex: opts.ByName})
+		fields[NameIndex] = opts.ByName
 	}
 	if opts.ByIPAddress != "" {
-		los = append(los, client.MatchingFields{IPAddrIndex: opts.ByIPAddress})
+		fields[IPAddrIndex] = conversion.NormalizeIP(opts.ByIPAddress)
 	}
 	if opts.ByMACAddress != "" {
-		los = append(los, client.MatchingFields{MACAddrIndex: opts.ByMACAddress})
+		fields[MACAddrIndex] = normalizeMAC(opts.ByMACAddress)
 	}
 	if opts.ByInstanceID != "" {
-		los = append(los, client.MatchingFields{InstanceIDIndex: opts.ByInstanceID})
+		fields[LookupIDIndex] = opts.ByInstanceID
+	}
+	if len(fields) > 0 {
+		los = append(los, fields)
 	}
 
 	return los
 }
 
-func (b *Backend) UpdateHardware(ctx context.Context, hw *v1alpha1.Hardware, opts data.UpdateOptions) error {
-	cc := b.cluster.GetClient()
-
-	if p, err := patchFromOpts(opts); err != nil {
-		return fmt.Errorf("invalid patch options for hardware %s/%s: %w", hw.Namespace, hw.Name, err)
-	} else if p != nil {
-		if opts.StatusOnly {
-			if err := cc.Status().Patch(ctx, hw, p); err != nil {
-				return fmt.Errorf("failed to patch hardware status %s/%s: %w", hw.Namespace, hw.Name, err)
-			}
-			return nil
-		}
-		if err := cc.Patch(ctx, hw, p); err != nil {
-			return fmt.Errorf("failed to patch hardware %s/%s: %w", hw.Namespace, hw.Name, err)
-		}
-		return nil
-	}
-
-	if opts.StatusOnly {
-		if err := cc.Status().Update(ctx, hw); err != nil {
-			return fmt.Errorf("failed to update hardware status %s/%s: %w", hw.Namespace, hw.Name, err)
-		}
-		return nil
-	}
-	if err := cc.Update(ctx, hw); err != nil {
-		return fmt.Errorf("failed to update hardware %s/%s: %w", hw.Namespace, hw.Name, err)
-	}
-
-	return nil
+// UpdateHardware writes hw as opts asks, see Backend.update.
+func (b *Backend) UpdateHardware(ctx context.Context, hw *v1alpha2.Hardware, opts data.UpdateOptions) error {
+	return b.update(ctx, hw, "hardware", hw.Namespace+"/"+hw.Name, opts)
 }

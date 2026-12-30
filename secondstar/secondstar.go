@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path"
 	"time"
 
 	gssh "github.com/gliderlabs/ssh"
@@ -20,18 +21,23 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// Reader finds the BMC of a Hardware. An SSH user names the Hardware whose
+// serial console it reaches.
 type Reader interface {
+	// FilterBMCMachine returns the BMC connection and credentials of the
+	// v1alpha2 Hardware opts matches, and the SSH keys allowed to use it: those in
+	// spec.instance.sshKeys. The connection is spec.bmc.connection or, for Hardware
+	// created through v1alpha1 without one, that of the bmc Machine its bmcRef names.
 	FilterBMCMachine(ctx context.Context, opts data.HardwareFilter) (*data.BMCMachine, error)
 }
 
 type Config struct {
 	// V4 and V6 are the per-family listen addresses.
-	V4           listener.Bind
-	V6           listener.Bind
-	HostKey      ssh.Signer
-	IPMITOOLPath string
-	IdleTimeout  time.Duration
-	Backend      Reader
+	V4          listener.Bind
+	V6          listener.Bind
+	HostKey     ssh.Signer
+	IdleTimeout time.Duration
+	Backend     Reader
 	// Readiness, when set, is told once every enabled listener is bound.
 	Readiness ReadyReporter
 }
@@ -81,7 +87,7 @@ func (c *Config) Start(ctx context.Context, log logr.Logger) error {
 
 	// One store for every family, so a session arriving over the other family
 	// attaches to the running SOL session instead of starting a second one.
-	handler := internal.Handler(log, internal.NewKeyValueStore(), c.IPMITOOLPath)
+	handler := internal.Handler(log, internal.NewKeyValueStore())
 	// A bound listener queues connections until Serve accepts them, so the
 	// server is reachable from here on.
 	if c.Readiness != nil {
@@ -149,7 +155,7 @@ func generateHostKey() (ssh.Signer, error) {
 
 // HostKeyFrom reads a host key from a file and returns a signer.
 func HostKeyFrom(filePath string) (ssh.Signer, error) {
-	hostKey, err := os.ReadFile(filePath)
+	hostKey, err := os.ReadFile(path.Clean(filePath))
 	if err != nil {
 		return nil, fmt.Errorf("error reading host key: %w", err)
 	}

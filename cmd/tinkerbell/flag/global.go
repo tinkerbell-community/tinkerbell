@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/peterbourgon/ff/v4/ffval"
 	"github.com/tinkerbell/tinkerbell/pkg/constant"
@@ -38,10 +39,16 @@ type GlobalConfig struct {
 	EnableSecondStar      bool
 	EnableUI              bool
 	EnableCRDMigrations   bool
-	EmbeddedGlobalConfig  EmbeddedGlobalConfig
-	BackendKubeOptions    BackendKubeOptions
-	TLS                   TLSConfig
-	PrintVersion          bool
+	// EnableDeprecatedCRDRemoval removes the CRDs of the kinds that only exist
+	// in v1alpha1 once their objects have moved to v1alpha2. It needs
+	// EnableCRDMigrations.
+	EnableDeprecatedCRDRemoval bool
+	MemlimitRatio              float64
+	EmbeddedGlobalConfig       EmbeddedGlobalConfig
+	BackendKubeOptions         BackendKubeOptions
+	ConversionWebhook          ConversionWebhookConfig
+	TLS                        TLSConfig
+	PrintVersion               bool
 }
 
 type EmbeddedGlobalConfig struct {
@@ -56,6 +63,19 @@ type BackendKubeOptions struct {
 	HardwareReferenceAllowListRules []string
 	HardwareReferenceDenyListRules  []string
 	Rendering                       bool
+	APIServerHealthTimeout          time.Duration
+	APIServerHealthPollInterval     time.Duration
+}
+
+// ConversionWebhookConfig configures the CRD conversion webhook the API server
+// calls to serve v1alpha1 for Tinkerbell objects stored as v1alpha2.
+type ConversionWebhookConfig struct {
+	BindAddr         string
+	ServiceName      string
+	ServiceNamespace string
+	ServicePort      int
+	URL              string
+	CertSecretName   string
 }
 
 type TLSConfig struct {
@@ -88,6 +108,8 @@ func RegisterGlobal(fs *Set, gc *GlobalConfig) {
 	fs.Register(BackendKubeHardwareReferenceAllowListRules, delimitedlist.New(&gc.BackendKubeOptions.HardwareReferenceAllowListRules, '|'))
 	fs.Register(BackendKubeHardwareReferenceDenyListRules, delimitedlist.New(&gc.BackendKubeOptions.HardwareReferenceDenyListRules, '|'))
 	fs.Register(KubeRendering, ffval.NewValueDefault(&gc.BackendKubeOptions.Rendering, gc.BackendKubeOptions.Rendering))
+	fs.Register(KubeAPIServerHealthTimeout, ffval.NewValueDefault(&gc.BackendKubeOptions.APIServerHealthTimeout, gc.BackendKubeOptions.APIServerHealthTimeout))
+	fs.Register(KubeAPIServerHealthPollInterval, ffval.NewValueDefault(&gc.BackendKubeOptions.APIServerHealthPollInterval, gc.BackendKubeOptions.APIServerHealthPollInterval))
 	fs.RegisterFamily(BindAddr, V4, &ntip.Addr{Addr: &gc.BindAddr})
 	fs.RegisterFamily(BindAddr, V6, &ntip.Addr{Addr: &gc.BindAddrV6})
 	fs.RegisterFamily(HTTPPort, V4, ffval.NewValueDefault(&gc.HTTPPort, gc.HTTPPort))
@@ -102,16 +124,24 @@ func RegisterGlobal(fs *Set, gc *GlobalConfig) {
 	fs.Register(EnableSecondStar, ffval.NewValueDefault(&gc.EnableSecondStar, gc.EnableSecondStar))
 	fs.Register(EnableUI, ffval.NewValueDefault(&gc.EnableUI, gc.EnableUI))
 	fs.Register(EnableCRDMigrations, ffval.NewValueDefault(&gc.EnableCRDMigrations, gc.EnableCRDMigrations))
+	fs.Register(EnableDeprecatedCRDRemoval, ffval.NewValueDefault(&gc.EnableDeprecatedCRDRemoval, gc.EnableDeprecatedCRDRemoval))
 	fs.Register(LogLevelConfig, ffval.NewValueDefault(&gc.LogLevel, gc.LogLevel))
 	fs.Register(OTELEndpoint, ffval.NewValueDefault(&gc.OTELEndpoint, gc.OTELEndpoint))
 	fs.Register(OTELInsecure, ffval.NewValueDefault(&gc.OTELInsecure, gc.OTELInsecure))
 	fs.RegisterFamily(PublicIP, V4, &ntip.Addr{Addr: &gc.PublicIP})
 	fs.RegisterFamily(PublicIP, V6, &ntip.Addr{Addr: &gc.PublicIPv6})
+	fs.Register(ConversionWebhookBindAddr, ffval.NewValueDefault(&gc.ConversionWebhook.BindAddr, gc.ConversionWebhook.BindAddr))
+	fs.Register(ConversionWebhookServiceName, ffval.NewValueDefault(&gc.ConversionWebhook.ServiceName, gc.ConversionWebhook.ServiceName))
+	fs.Register(ConversionWebhookServiceNamespace, ffval.NewValueDefault(&gc.ConversionWebhook.ServiceNamespace, gc.ConversionWebhook.ServiceNamespace))
+	fs.Register(ConversionWebhookServicePort, ffval.NewValueDefault(&gc.ConversionWebhook.ServicePort, gc.ConversionWebhook.ServicePort))
+	fs.Register(ConversionWebhookURL, ffval.NewValueDefault(&gc.ConversionWebhook.URL, gc.ConversionWebhook.URL))
+	fs.Register(ConversionWebhookCertSecret, ffval.NewValueDefault(&gc.ConversionWebhook.CertSecretName, gc.ConversionWebhook.CertSecretName))
 	fs.Register(TLSCertFile, ffval.NewValueDefault(&gc.TLS.CertFile, gc.TLS.CertFile))
 	fs.Register(TLSKeyFile, ffval.NewValueDefault(&gc.TLS.KeyFile, gc.TLS.KeyFile))
 	fs.Register(DisableHTTPToHTTPSRedirect, ffval.NewValueDefault(&gc.TLS.DisableHTTPToHTTPSRedirect, gc.TLS.DisableHTTPToHTTPSRedirect))
 	fs.Register(TrustedProxies, &ntip.PrefixList{PrefixList: &gc.TrustedProxies})
 	fs.Register(PrintVersion, ffval.NewValueDefault(&gc.PrintVersion, gc.PrintVersion))
+	fs.Register(MemlimitRatio, ffval.NewValueDefault(&gc.MemlimitRatio, gc.MemlimitRatio))
 }
 
 func RegisterEmbeddedGlobals(fs *Set, gc *GlobalConfig) {
@@ -187,6 +217,16 @@ var BackendKubeHardwareReferenceDenyListRules = Config{
 var KubeRendering = Config{
 	Name:  "backend-kube-rendering-enabled",
 	Usage: "[kube] render templates in Hardware specs",
+}
+
+var KubeAPIServerHealthTimeout = Config{
+	Name:  "backend-kube-apiserver-health-timeout",
+	Usage: "[kube] maximum time to wait for the API server to become healthy during startup. This prevents permanent error loops on first boot with embedded API server.",
+}
+
+var KubeAPIServerHealthPollInterval = Config{
+	Name:  "backend-kube-apiserver-health-poll-interval",
+	Usage: "[kube] interval between API server health checks during startup.",
 }
 
 // OTEL flags.
@@ -266,7 +306,42 @@ var KubeAPIServerPKIDir = Config{
 
 var EnableCRDMigrations = Config{
 	Name:  "enable-crd-migrations",
-	Usage: "create CRDs in the cluster; defaults to false when the backend namespace is set",
+	Usage: "create CRDs in the cluster and move stored objects to the current API version; defaults to false when the backend namespace is set",
+}
+
+var EnableDeprecatedCRDRemoval = Config{
+	Name:  "enable-deprecated-crd-removal",
+	Usage: "with --enable-crd-migrations, remove the CRDs of the kinds that only exist in v1alpha1 (Template, WorkflowRuleSet, bmc Machine and Task) once their objects have moved to v1alpha2; clients that still create those kinds must move to v1alpha2 first",
+}
+
+var ConversionWebhookBindAddr = Config{
+	Name:  "conversion-webhook-bind-addr",
+	Usage: "[conversion webhook] address the CRD conversion webhook listens on; the API server calls it to serve v1alpha1 Tinkerbell objects",
+}
+
+var ConversionWebhookServiceName = Config{
+	Name:  "conversion-webhook-service-name",
+	Usage: "[conversion webhook] name of the Service the API server reaches the conversion webhook through",
+}
+
+var ConversionWebhookServiceNamespace = Config{
+	Name:  "conversion-webhook-service-namespace",
+	Usage: "[conversion webhook] namespace of the conversion webhook Service and certificate Secret; defaults to the pod's namespace",
+}
+
+var ConversionWebhookServicePort = Config{
+	Name:  "conversion-webhook-service-port",
+	Usage: "[conversion webhook] port of the conversion webhook Service",
+}
+
+var ConversionWebhookURL = Config{
+	Name:  "conversion-webhook-url",
+	Usage: "[conversion webhook] URL the API server calls the conversion webhook at, instead of the Service; for API servers outside the cluster network",
+}
+
+var ConversionWebhookCertSecret = Config{
+	Name:  "conversion-webhook-cert-secret",
+	Usage: "[conversion webhook] Secret that holds the conversion webhook's CA and serving certificate; created when missing",
 }
 
 var BindAddr = Config{
@@ -303,4 +378,9 @@ var HTTPSPort = Config{
 var PrintVersion = Config{
 	Name:  "version",
 	Usage: "print the version and exit",
+}
+
+var MemlimitRatio = Config{
+	Name:  "memlimit-ratio",
+	Usage: "ratio (0.0-1.0) of cgroup memory limit to use as GOMEMLIMIT via automemlimit (default: 0.9)",
 }

@@ -188,6 +188,71 @@ All metadata routes identify the requesting machine by its source IP address
 | `/2009-04-04/meta-data/operating-system/license_activation/state` | GET | ✅ | ✅ | License activation state. |
 | `/tootles/` | GET | ✅ | ✅ | Instance-endpoint mirror of EC2 metadata (enabled via `--tootles-instance-endpoint`). Supports paths like `/tootles/instanceID/<id>/2009-04-04/...` |
 | `/metadata` | GET | ✅ | ✅ | Legacy JSON endpoint returning Hardware storage/filesystem configuration. Used by the rootio action. |
+| `/nocloud/{meta-data,user-data,vendor-data,network-config}` | GET | ✅ | ✅ | cloud-init NoCloud datasource (`ds=nocloud;s=http://<tootles>/nocloud/`): the Hardware's `spec.instance` `metaData`, `userData`, `vendorData` and `networkConfig`. Without `metadata`, meta-data holds the `instance-id`, `local-hostname` and `public-keys` the EC2 routes serve; when those have no `instance-id` it is the Hardware's name, and when they have no hostname it is the `ipam` hostname of the interface with the request's address, else of the first interface (MAC order) with one, else the Hardware's name if that is a valid hostname. Without `networkConfig`, network-config is built from the static addresses of `networkInterfaces` (see below); a Hardware with neither, or with `networkConfig: ""`, gets 404 for network-config. |
+| `/nocloud/<lookupID>/...` | GET | ✅ | ✅ | The NoCloud files of the Hardware whose `spec.instance.lookupID` is `<lookupID>`, whatever the source IP (enabled via `--tootles-instance-endpoint`). |
+
+The NoCloud network-config built from `networkInterfaces` is a network configuration version 2,
+which cloud-init and the Talos `nocloud` platform both read. Each interface with an
+`ipam.ipv4.address` or `ipam.ipv6.address` is an ethernet matched by its MAC address and named
+`eth<N>`, N being its index in MAC order, with:
+
+- its addresses, `address/prefix`;
+- a default route through each family's `gateway`; when several interfaces have one, the routes
+  get metrics 100, 200, ..., lowest for the interface the request came from;
+- a route for each `classlessStaticRoutes` entry;
+- the `nameservers` and `domainSearchList` of both families.
+
+When the interface has a VLAN (`ipam.ipv4.vlanID`, else `ipam.ipv6.vlanID`, as Smee boots it), all
+of that goes to a VLAN `eth<N>.<VLAN ID>` on the ethernet. netplan finds the VLAN's parent by the
+ethernet's name; Talos uses the name as the link name, which matches when the kernel names the
+interfaces `eth<N>` in MAC order (`net.ifnames=0`, which the Talos `nocloud` platform sets).
+Interfaces without a static address are left out. Strings are double quoted, so YAML 1.1 parsers
+do not read a MAC address such as `52:54:00:12:34:56` as a number. A Hardware whose `ipam` cannot
+be turned into a configuration (no prefix, an address that does not parse, several VLAN IDs)
+gets 500 for network-config only; its other files are served.
+
+Which clients read the NoCloud network-config over HTTP:
+
+- cloud-init 24.3 and later reads it from an HTTP seed and applies it on the first boot, in
+  its network stage, after its fallback DHCP has reached Tootles. Ubuntu 22.04 and 24.04 patch
+  that out of their cloud-init (`no-nocloud-network.patch` in their packaging) and never request
+  it; their machines keep the fallback DHCP configuration. Ubuntu 25.04 and later read it.
+- Talos (`nocloud` platform) reads it, together with meta-data and user-data, but takes the seed
+  URL only from the SMBIOS system serial number (`ds=nocloud-net;s=http://<tootles>/nocloud/`),
+  not from the kernel command line.
+
+Both were checked by booting QEMU VMs against Tootles: Ubuntu 24.04 and 26.04 cloud images
+(cloud-init 26.1) and Talos v1.14.4 with two and one network interfaces, a VLAN, two default
+routes, a static route, nameservers and a search domain.
+
+EC2 data is shaped after v1alpha1 Hardware. Hardware created through v1alpha1 serves it exactly
+as before. Hardware created as v1alpha2 serves `instance-id` (`spec.instance.lookupID`),
+`public-keys` (`spec.instance.sshKeys`), `user-data` (`spec.instance.userData`), and the
+hostname, `local-ipv4` and `public-ipv6` of the network interface with the requesting address;
+v1alpha2 has no equivalent of `public-ipv4`, `plan`, `facility`, `tags`, `iqn` or
+`operating-system`.
+
+#### Metadata URL in Templates
+
+The Tink Controller exposes the base URL of these routes to Templates as `{{ .metadata_url }}`,
+next to the Workflow's `hardwareMap` keys such as `{{ .device_1 }}`. It has no trailing slash, so
+Templates append the route:
+
+```yaml
+environment:
+  KERNEL_ARGS: "talos.config={{ .metadata_url }}/2009-04-04/user-data"
+  CONTENTS: |
+    datasource:
+      Ec2:
+        metadata_urls: ["{{ .metadata_url }}"]
+```
+
+The value is `--tink-controller-metadata-url` (`TINKERBELL_TINK_CONTROLLER_METADATA_URL`, Helm
+`deployment.envs.tinkController.metadataURL`) when set. Otherwise, with Tootles enabled, it is
+derived from the public IP: `http://<public IP>:<HTTP port>`, or `https://<public IP>:<HTTPS port>`
+when TLS is configured and HTTP redirects to HTTPS. With neither, the key is absent and a Template
+that uses it fails to render. A `metadata_url` entry in a Workflow's `hardwareMap` overrides it
+for that Workflow.
 
 ### Web UI
 
@@ -314,6 +379,7 @@ duplicate keys (the Linux kernel command line is last-wins).
 | | | `ReportActionStatus` | Agent reports completion/failure of an action |
 
 The gRPC server supports:
+
 - **TLS**: When `--tls-cert-file` and `--tls-key-file` are provided.
 - **Server reflection**: Enabled for tooling like `grpcurl`.
 - **OpenTelemetry**: Tracing via `otelgrpc` stats handler.
@@ -333,6 +399,7 @@ Smee supports three DHCP modes:
 | `auto-proxy` | Like `proxy`, but automatically determines whether to respond based on whether Hardware exists for the requesting MAC. |
 
 Key DHCP options set:
+
 - **Option 54** (Server Identifier): Tinkerbell's public IP
 - **Option 66** (TFTP Server): Points to Tinkerbell's TFTP server
 - **Option 67** (Bootfile Name): iPXE binary filename or HTTP URL
@@ -389,11 +456,15 @@ Messages are logged by Smee and can be used for debugging boot issues.
 ### SSH (TCP :2222)
 
 SecondStar provides an SSH-to-serial-over-IPMI bridge. Operators SSH to
-`<bmc-ip>@tinkerbell:2222` and are connected to the machine's serial console
-via IPMI SOL (Serial Over LAN).
+`<hardware-name>@tinkerbell:2222` with a key listed in the Hardware's
+`spec.instance.sshKeys` and are connected to the machine's serial console
+via IPMI SOL (Serial Over LAN). The BMC is the Hardware's `spec.bmc.connection`
+or, for Hardware created through v1alpha1 without one, the bmc `Machine` its
+`bmcRef` names; the IPMI port and cipher suite come from the connection's
+`providerOptions.ipmi` (port 623 when unset).
 
 - Idle timeout: 15 minutes (configurable)
-- Requires `ipmitool` at `/usr/sbin/ipmitool`
+- Requires `ipmi` at `/usr/sbin/ipmi`
 
 ---
 

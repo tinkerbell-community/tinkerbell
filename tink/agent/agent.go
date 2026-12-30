@@ -97,9 +97,14 @@ func (c *Config) Run(ctx context.Context, log logr.Logger) {
 
 		responseEvent := spec.Event{}
 		action.ExecutionStart = time.Now().UTC()
-		timeoutCtx, timeoutDone := context.WithTimeout(ctx, time.Duration(action.TimeoutSeconds)*time.Second)
+		timeoutCtx, timeoutDone := actionContext(ctx, action)
 		for i := 1; i <= retries; i++ {
-			if err := c.RuntimeExecutor.Execute(timeoutCtx, action); err != nil {
+			// Tell the runtime which try this is, so it gives each one resources of its own and
+			// discards a failed try's once another follows. The reported action does not carry them.
+			attempt := action
+			attempt.Attempt = i
+			attempt.WillRetry = i < retries
+			if err := c.RuntimeExecutor.Execute(timeoutCtx, attempt); err != nil {
 				log.Info("error executing action", "error", err, "maxRetries", retries, "currentTry", i)
 				state = spec.StateFailure
 				if errors.Is(err, context.DeadlineExceeded) {
@@ -467,4 +472,15 @@ func humanDuration(d time.Duration, precision int) string {
 
 	// Join all parts with spaces
 	return strings.Join(parts, "")
+}
+
+// actionContext bounds the run of action, retries included, by its timeoutSeconds. An Action
+// without one gets no deadline of its own: the Task and Workflow timeouts the controller enforces
+// still apply. A zero deadline would time it out before it starts.
+func actionContext(ctx context.Context, action spec.Action) (context.Context, context.CancelFunc) {
+	if action.TimeoutSeconds <= 0 {
+		return context.WithCancel(ctx)
+	}
+
+	return context.WithTimeout(ctx, time.Duration(action.TimeoutSeconds)*time.Second)
 }

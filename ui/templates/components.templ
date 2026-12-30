@@ -1,5 +1,7 @@
 package templates
 
+import "strconv"
+
 // Reusable detail components - UI
 templ DetailMainContent(resourceType, name, namespace, backLink string, content templ.Component) {
 	<div class="flex flex-col flex-1 min-h-0 min-w-0">
@@ -75,6 +77,193 @@ templ NameValueTable(rows []InfoRow) {
 							}
 						</tr>
 					}
+				}
+			</tbody>
+		</table>
+	</div>
+}
+
+// SubsectionRows - a titled NameValueTable within a section, shown only when a row has a value
+templ SubsectionRows(title string, rows []InfoRow) {
+	if HasValues(rows) {
+		<div class="py-2">
+			<h4 class="mt-2 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">{ title }</h4>
+			@NameValueTable(rows)
+		</div>
+	}
+}
+
+// HardwareInterfaceCard - a network interface of a Hardware with its IPAM, DHCP and netboot configuration
+templ HardwareInterfaceCard(iface HardwareInterface) {
+	<div class="rounded-md border border-gray-200 dark:border-darkBorder">
+		<div class="flex flex-wrap items-center gap-3 px-4 py-2 border-b border-gray-200 dark:border-darkBorder bg-gray-50 dark:bg-darkBg rounded-t-md">
+			<span class="text-sm font-mono font-medium text-gray-900 dark:text-white">{ iface.MAC }</span>
+			if iface.IPv4Address != "" {
+				<span class="text-sm font-mono text-gray-600 dark:text-gray-300">{ iface.IPv4Address }</span>
+			}
+			if iface.IPv6Address != "" {
+				<span class="text-sm font-mono text-gray-600 dark:text-gray-300">{ iface.IPv6Address }</span>
+			}
+		</div>
+		<div class="grid gap-x-6 px-4 md:grid-cols-2">
+			@SubsectionRows("IPAM", iface.IPAM)
+			@SubsectionRows("IPv4", iface.IPv4)
+			@SubsectionRows("IPv6", iface.IPv6)
+			@SubsectionRows("DHCP", iface.DHCP)
+			@SubsectionRows("Netboot", iface.Netboot)
+		</div>
+	</div>
+}
+
+// Notice - a callout: a warning (such as a deprecation) or information
+templ Notice(title, message string, warning bool) {
+	if warning {
+		<div class="mb-6 rounded-lg border border-yellow-200 dark:border-yellow-800 bg-yellow-50 dark:bg-yellow-900/20 px-4 py-3">
+			<p class="text-sm font-medium text-yellow-800 dark:text-yellow-200">{ title }</p>
+			<p class="mt-1 text-sm text-yellow-700 dark:text-yellow-300">{ message }</p>
+		</div>
+	} else {
+		<div class="mb-6 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 px-4 py-3">
+			<p class="text-sm font-medium text-blue-800 dark:text-blue-200">{ title }</p>
+			<p class="mt-1 text-sm text-blue-700 dark:text-blue-300">{ message }</p>
+		</div>
+	}
+}
+
+// DeprecatedBadge - marks a deprecated, v1alpha1-only kind
+templ DeprecatedBadge() {
+	<span class="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300">deprecated</span>
+}
+
+// RenderedTaskCard - a Task as a Workflow runs it, with the progress of its Actions
+templ RenderedTaskCard(task RenderedTask) {
+	<div class="rounded-md border border-gray-200 dark:border-darkBorder">
+		<div class="flex flex-wrap items-center gap-3 px-4 py-2 border-b border-gray-200 dark:border-darkBorder bg-gray-50 dark:bg-darkBg rounded-t-md">
+			<span class="text-sm font-medium text-gray-900 dark:text-white">{ task.Name }</span>
+			if task.AgentID != "" {
+				<span class="text-xs font-mono text-gray-600 dark:text-gray-300">{ task.AgentID }</span>
+			}
+			if task.State != "" {
+				@StatusBadge(task.State)
+			}
+			if task.Message != "" {
+				<span class="text-xs text-gray-600 dark:text-gray-300 break-words">{ task.Message }</span>
+			}
+		</div>
+		<div class="overflow-x-auto px-4">
+			<table class="min-w-full">
+				<thead>
+					<tr class="border-b border-gray-200 dark:border-darkBorder">
+						<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Action</th>
+						<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Image</th>
+						<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">State</th>
+						<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Started</th>
+						<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Duration</th>
+						<th class="py-2 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Message</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, a := range task.Actions {
+						<tr class="border-b border-gray-100 dark:border-darkBorder last:border-b-0">
+							<td class="py-2 pr-4 text-sm font-medium text-gray-900 dark:text-white whitespace-nowrap">{ a.Name }</td>
+							<td class="py-2 pr-4 text-sm font-mono text-gray-700 dark:text-gray-300 break-all">{ a.Image }</td>
+							<td class="py-2 pr-4 text-sm whitespace-nowrap">
+								if a.State != "" {
+									@StatusBadge(a.State)
+								}
+							</td>
+							<td class="py-2 pr-4 text-sm text-gray-500 dark:text-gray-400 whitespace-nowrap">{ a.Started }</td>
+							<td class="py-2 pr-4 text-sm text-gray-700 dark:text-gray-300 whitespace-nowrap">{ a.Duration }</td>
+							<td class="py-2 text-sm text-gray-700 dark:text-gray-300 break-words">{ a.Message }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	</div>
+}
+
+// JobTargetLink - the BMC a Job runs against: a linked Machine or Hardware, or a host
+templ JobTargetLink(target JobTarget, baseURL string) {
+	if target.TargetPath != "" {
+		<a href={ templ.SafeURL(baseURL + target.TargetPath) } class="text-tink-teal-600 dark:text-tink-teal-400 hover:text-tink-teal-800 dark:hover:text-tink-teal-300 hover:underline" onclick="event.stopPropagation()">{ target.Target }</a>
+	} else {
+		<span class="font-mono text-gray-600 dark:text-gray-300">{ target.Target }</span>
+	}
+	if target.TargetKind != "" {
+		<span class="ml-1 text-xs text-gray-500 dark:text-gray-400">({ target.TargetKind })</span>
+	}
+	if target.TargetKind == "Machine" {
+		@DeprecatedBadge()
+	}
+}
+
+// TaskRefsTable - the Tasks a Workflow or Policy runs, with the Agent and Hardware of each
+templ TaskRefsTable(refs []TaskRef, baseURL string) {
+	<div class="overflow-x-auto">
+		<table class="min-w-full">
+			<thead>
+				<tr class="border-b border-gray-200 dark:border-darkBorder">
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">#</th>
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Name</th>
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Task</th>
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Agent</th>
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Hardware</th>
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Timeout</th>
+					<th class="py-2 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Boot Options</th>
+				</tr>
+			</thead>
+			<tbody>
+				for i, ref := range refs {
+					<tr class="border-b border-gray-100 dark:border-darkBorder last:border-b-0">
+						<td class="py-2 pr-4 text-sm text-gray-500 dark:text-gray-400">{ strconv.Itoa(i + 1) }</td>
+						<td class="py-2 pr-4 text-sm font-medium text-gray-900 dark:text-white whitespace-nowrap">{ ref.Task }</td>
+						<td class="py-2 pr-4 text-sm whitespace-nowrap">
+							if ref.Name != "" {
+								<a href={ templ.SafeURL(baseURL + "/tasks/" + ref.Namespace + "/" + ref.Name) } class="text-tink-teal-600 hover:text-tink-teal-700 dark:text-tink-teal-400 dark:hover:text-tink-teal-300 hover:underline">{ ref.Name }</a>
+							} else {
+								<span class="text-gray-400 dark:text-gray-500">&mdash;</span>
+							}
+						</td>
+						<td class="py-2 pr-4 text-sm font-mono text-gray-700 dark:text-gray-300 whitespace-nowrap">{ ref.AgentID }</td>
+						<td class="py-2 pr-4 text-sm whitespace-nowrap">
+							if ref.Hardware != "" {
+								<a href={ templ.SafeURL(baseURL + "/hardware/" + ref.Hardware) } class="text-tink-teal-600 hover:text-tink-teal-700 dark:text-tink-teal-400 dark:hover:text-tink-teal-300 hover:underline">{ ref.Hardware }</a>
+							}
+						</td>
+						<td class="py-2 pr-4 text-sm text-gray-700 dark:text-gray-300 whitespace-nowrap">{ ref.Timeout }</td>
+						<td class="py-2 text-sm text-gray-700 dark:text-gray-300">{ ref.BootOptions }</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+}
+
+// ConditionsTable - status conditions of a resource
+templ ConditionsTable(conditions []Condition) {
+	<div class="overflow-x-auto">
+		<table class="min-w-full">
+			<thead>
+				<tr class="border-b border-gray-200 dark:border-darkBorder">
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Type</th>
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Status</th>
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Reason</th>
+					<th class="py-2 pr-4 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Message</th>
+					<th class="py-2 text-left text-sm font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Last Update</th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, c := range conditions {
+					<tr class="border-b border-gray-100 dark:border-darkBorder last:border-b-0">
+						<td class="py-2 pr-4 text-sm font-medium text-gray-900 dark:text-white whitespace-nowrap">{ c.Type }</td>
+						<td class="py-2 pr-4 text-sm whitespace-nowrap">
+							@StatusBadge(c.Status)
+						</td>
+						<td class="py-2 pr-4 text-sm text-gray-700 dark:text-gray-300 whitespace-nowrap">{ c.Reason }</td>
+						<td class="py-2 pr-4 text-sm text-gray-700 dark:text-gray-300 break-words">{ c.Message }</td>
+						<td class="py-2 text-sm text-gray-500 dark:text-gray-400 whitespace-nowrap">{ c.Time }</td>
+					</tr>
 				}
 			</tbody>
 		</table>
@@ -167,7 +356,7 @@ templ CodeBlockYAML(code string) {
 templ CodeBlockWithCopy(code, id string) {
 	<div class="relative">
 		<div class="absolute top-2 right-2 z-10">
-			<button 
+			<button
 				data-copy-target={ id }
 				class="copy-btn inline-flex items-center px-2.5 py-1.5 text-xs font-medium rounded-md bg-gray-700 text-gray-300 hover:bg-gray-600 transition-colors border border-gray-600"
 			>
@@ -185,7 +374,7 @@ templ CodeBlockWithCopy(code, id string) {
 templ CodeBlockYAMLWithCopy(code, id string) {
 	<div class="relative">
 		<div class="absolute top-2 right-2 z-10">
-			<button 
+			<button
 				data-copy-target={ id }
 				class="copy-btn inline-flex items-center px-2.5 py-1.5 text-xs font-medium rounded-md bg-gray-700 text-gray-300 hover:bg-gray-600 transition-colors border border-gray-600"
 			>
@@ -200,14 +389,14 @@ templ CodeBlockYAMLWithCopy(code, id string) {
 }
 
 templ StatusBadge(status string) {
-	if status == "Online" || status == "SUCCESS" || status == "Completed" || status == "Ready" || status == "on" || status == "True" || status == "OK" {
+	if status == "Online" || status == "SUCCESS" || status == "Success" || status == "Succeeded" || status == "Completed" || status == "Ready" || status == "on" || status == "True" || status == "OK" {
 		<span class="inline-flex items-center px-3 py-1 text-sm font-medium rounded-md bg-tink-teal-100 text-tink-teal-800 dark:bg-tink-teal-800 dark:text-tink-teal-100">
 			<svg class="w-3 h-3 mr-1.5" fill="currentColor" viewBox="0 0 8 8">
 				<circle cx="4" cy="4" r="3"/>
 			</svg>
 			{ status }
 		</span>
-	} else if status == "Provisioning" || status == "RUNNING" || status == "Running" || status == "Pending" || status == "Warning" {
+	} else if status == "Provisioning" || status == "RUNNING" || status == "Running" || status == "Pending" || status == "Preparing" || status == "WaitingForAgent" || status == "Finishing" || status == "Queued" || status == "Post" || status == "Warning" {
 		<span class="inline-flex items-center px-3 py-1 text-sm font-medium rounded-md bg-tink-yellow-100 text-tink-yellow-800 dark:bg-tink-yellow-700 dark:text-tink-yellow-100">
 			<svg class="w-3 h-3 mr-1.5 animate-pulse" fill="currentColor" viewBox="0 0 8 8">
 				<circle cx="4" cy="4" r="3"/>
@@ -221,7 +410,7 @@ templ StatusBadge(status string) {
 			</svg>
 			{ status }
 		</span>
-	} else if status == "Offline" || status == "FAILED" || status == "Failed" || status == "off" || status == "False" || status == "Error" || status == "Critical" {
+	} else if status == "Offline" || status == "FAILED" || status == "Failed" || status == "Timeout" || status == "off" || status == "False" || status == "Error" || status == "Critical" {
 		<span class="inline-flex items-center px-3 py-1 text-sm font-medium rounded-md bg-red-100 text-red-800 dark:bg-red-800 dark:text-red-100">
 			<svg class="w-3 h-3 mr-1.5" fill="currentColor" viewBox="0 0 8 8">
 				<circle cx="4" cy="4" r="3"/>
@@ -380,6 +569,9 @@ templ CRDCard(crdInfo CRDInfo) {
 					<span class="ml-2 px-2 py-0.5 text-xs font-medium rounded bg-gray-100 dark:bg-darkBorderSoft text-gray-600 dark:text-gray-400">
 						{ crdInfo.Version }
 					</span>
+					if crdInfo.Deprecated {
+						@DeprecatedBadge()
+					}
 				</div>
 				<svg class="w-5 h-5 text-gray-400 transition-transform duration-200 group-open/card:rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
@@ -387,6 +579,9 @@ templ CRDCard(crdInfo CRDInfo) {
 			</div>
 			if crdInfo.Description != "" {
 				<p class="mt-2 text-sm text-gray-600 dark:text-gray-400">{ crdInfo.Description }</p>
+			}
+			if crdInfo.DeprecationWarning != "" {
+				<p class="mt-2 text-xs text-yellow-700 dark:text-yellow-300">{ crdInfo.DeprecationWarning }</p>
 			}
 		</summary>
 		<!-- Expandable content -->
@@ -407,7 +602,7 @@ templ CRDCard(crdInfo CRDInfo) {
 					<div class="px-5 pb-4">
 						<!-- Expand/Collapse All buttons -->
 						<div class="flex justify-end gap-2 mb-3 pb-2 border-b border-gray-100 dark:border-darkBorder">
-							<button 
+							<button
 								type="button"
 								onclick="this.closest('.px-5').querySelectorAll('details').forEach(d => d.open = true)"
 								class="inline-flex items-center px-2 py-1 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-tink-teal-600 dark:hover:text-tink-teal-400 hover:bg-gray-100 dark:hover:bg-darkBorderSoft rounded transition-colors"
@@ -417,7 +612,7 @@ templ CRDCard(crdInfo CRDInfo) {
 								</svg>
 								Expand All
 							</button>
-							<button 
+							<button
 								type="button"
 								onclick="this.closest('.px-5').querySelectorAll('details').forEach(d => d.open = false)"
 								class="inline-flex items-center px-2 py-1 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-tink-teal-600 dark:hover:text-tink-teal-400 hover:bg-gray-100 dark:hover:bg-darkBorderSoft rounded transition-colors"
@@ -448,7 +643,7 @@ templ CRDCard(crdInfo CRDInfo) {
 					<div class="px-5 pb-4">
 						<!-- Expand/Collapse All buttons -->
 						<div class="flex justify-end gap-2 mb-3 pb-2 border-b border-gray-100 dark:border-darkBorder">
-							<button 
+							<button
 								type="button"
 								onclick="this.closest('.px-5').querySelectorAll('details').forEach(d => d.open = true)"
 								class="inline-flex items-center px-2 py-1 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-tink-teal-600 dark:hover:text-tink-teal-400 hover:bg-gray-100 dark:hover:bg-darkBorderSoft rounded transition-colors"
@@ -458,7 +653,7 @@ templ CRDCard(crdInfo CRDInfo) {
 								</svg>
 								Expand All
 							</button>
-							<button 
+							<button
 								type="button"
 								onclick="this.closest('.px-5').querySelectorAll('details').forEach(d => d.open = false)"
 								class="inline-flex items-center px-2 py-1 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-tink-teal-600 dark:hover:text-tink-teal-400 hover:bg-gray-100 dark:hover:bg-darkBorderSoft rounded transition-colors"
@@ -615,6 +810,9 @@ templ CRDKindIcon(kind string) {
 		case "Task":
 			// Tasks icon - matches navigation
 			@templ.Raw(tasksIconSmall())
+		case "Policy":
+			// Policies icon - matches navigation
+			@templ.Raw(policiesIconSmall())
 		default:
 			// Default cube icon
 			<svg class="w-5 h-5 text-tink-teal-600 dark:text-tink-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">

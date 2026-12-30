@@ -135,7 +135,8 @@ templ Navigation(baseURL string) {
 		<nav class="flex-1 px-2 py-4">
 			for _, item := range []NavItem{
 				{Name: "Hardware", Icon: hardwareIcon(), Href: baseURL + "/hardware"},
-				{Name: "Templates", Icon: templatesIcon(), Href: baseURL + "/templates"},
+				{Name: "Tasks", Icon: tasksIcon(), Href: baseURL + "/tasks"},
+				{Name: "Templates", Icon: templatesIcon(), Href: baseURL + "/templates", Deprecated: true},
 			} {
 				@NavLink(item)
 			}
@@ -156,6 +157,9 @@ templ NavLink(item NavItem) {
 			@templ.Raw(item.Icon)
 		</span>
 		{ item.Name }
+		if item.Deprecated {
+			@DeprecatedBadge()
+		}
 	</a>
 }
 
@@ -183,6 +187,18 @@ templ WorkflowsDropdown(baseURL string) {
 		</div>
 		<ul id="workflows-dropdown" class="hidden">
 			<li>
+				<a
+					href={ templ.SafeURL(baseURL + "/policies") }
+					class="flex items-center px-4 py-2 text-gray-700 dark:text-gray-300 transition duration-200 rounded-lg pl-11 hover:bg-tink-teal-50 dark:hover:bg-darkBorder hover:text-tink-teal-600 dark:hover:text-tink-teal-400 workflows-nav-item"
+					data-href={ baseURL + "/policies" }
+				>
+					<span class="mr-2">
+						@templ.Raw(policiesIcon())
+					</span>
+					Policies
+				</a>
+			</li>
+			<li>
 				<a 
 					href={ templ.SafeURL(baseURL + "/workflows/rulesets") }
 					class="flex items-center px-4 py-2 text-gray-700 dark:text-gray-300 transition duration-200 rounded-lg pl-11 hover:bg-tink-teal-50 dark:hover:bg-darkBorder hover:text-tink-teal-600 dark:hover:text-tink-teal-400 workflows-nav-item"
@@ -192,6 +208,7 @@ templ WorkflowsDropdown(baseURL string) {
 						@templ.Raw(rulesetsIcon())
 					</span>
 					Rulesets
+					@DeprecatedBadge()
 				</a>
 			</li>
 		</ul>
@@ -219,9 +236,9 @@ templ BMCDropdown(baseURL string) {
 	</button>
 	<ul id="dropdown-example" class="hidden">
 		for _, item := range []NavItem{
-			{Name: "Machines", Icon: bmcIcon(), Href: baseURL + "/bmc/machines"},
+			{Name: "Machines", Icon: bmcIcon(), Href: baseURL + "/bmc/machines", Deprecated: true},
 			{Name: "Jobs", Icon: jobsIcon(), Href: baseURL + "/bmc/jobs"},
-			{Name: "Tasks", Icon: tasksIcon(), Href: baseURL + "/bmc/tasks"},
+			{Name: "Tasks", Icon: tasksIcon(), Href: baseURL + "/bmc/tasks", Deprecated: true},
 		} {
 			<li>
 				<a 
@@ -233,6 +250,9 @@ templ BMCDropdown(baseURL string) {
 						@templ.Raw(item.Icon)
 					</span>
 					{ item.Name }
+					if item.Deprecated {
+						@DeprecatedBadge()
+					}
 				</a>
 			</li>
 		}

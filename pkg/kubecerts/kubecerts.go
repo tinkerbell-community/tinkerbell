@@ -7,15 +7,11 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
-	"math/big"
 	"net"
 	"net/netip"
 	"os"
@@ -26,10 +22,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tinkerbell/tinkerbell/pkg/x509gen"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	"k8s.io/client-go/util/keyutil"
 )
 
 // File names in Config.Dir.
@@ -329,7 +325,7 @@ func generate(ctx context.Context, now time.Time, server string, dns []string, i
 	if err != nil {
 		return nil, err
 	}
-	caDER, ca, err := sign(&x509.Certificate{
+	ca, err := x509gen.Sign(&x509.Certificate{
 		Subject:               pkix.Name{CommonName: caCommonName, Organization: []string{"Tinkerbell"}},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
@@ -340,14 +336,14 @@ func generate(ctx context.Context, now time.Time, server string, dns []string, i
 	if err != nil {
 		return nil, fmt.Errorf("create CA certificate: %w", err)
 	}
-	caPEM := certPEM(caDER)
+	caPEM := x509gen.CertPEM(ca.Raw)
 	files = append(files, file{name: CACertFile, data: caPEM, perm: 0o644})
 
 	serverKey, err := addKey(ServerKeyFile)
 	if err != nil {
 		return nil, err
 	}
-	serverDER, _, err := sign(&x509.Certificate{
+	serving, err := x509gen.Sign(&x509.Certificate{
 		Subject:               pkix.Name{CommonName: serverCommonName, Organization: []string{"Tinkerbell"}},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
@@ -360,7 +356,7 @@ func generate(ctx context.Context, now time.Time, server string, dns []string, i
 	if err != nil {
 		return nil, fmt.Errorf("create server certificate: %w", err)
 	}
-	files = append(files, file{name: ServerCertFile, data: certPEM(serverDER), perm: 0o644})
+	files = append(files, file{name: ServerCertFile, data: x509gen.CertPEM(serving.Raw), perm: 0o644})
 
 	if _, err := addKey(ServiceAccountKeyFile); err != nil {
 		return nil, err
@@ -370,7 +366,7 @@ func generate(ctx context.Context, now time.Time, server string, dns []string, i
 	if err != nil {
 		return nil, fmt.Errorf("client key: %w", err)
 	}
-	clientDER, _, err := sign(&x509.Certificate{
+	client, err := x509gen.Sign(&x509.Certificate{
 		Subject:               pkix.Name{CommonName: clientCommonName, Organization: []string{clientGroup}},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
@@ -381,7 +377,7 @@ func generate(ctx context.Context, now time.Time, server string, dns []string, i
 	if err != nil {
 		return nil, fmt.Errorf("create client certificate: %w", err)
 	}
-	kubeconfig, err := encodeKubeconfig(server, caPEM, certPEM(clientDER), clientKeyPEM)
+	kubeconfig, err := encodeKubeconfig(server, caPEM, x509gen.CertPEM(client.Raw), clientKeyPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -390,41 +386,15 @@ func generate(ctx context.Context, now time.Time, server string, dns []string, i
 
 // newKey returns a new ECDSA P-256 private key and its PEM encoding.
 func newKey() (*ecdsa.PrivateKey, []byte, error) {
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	k, err := x509gen.NewKey()
 	if err != nil {
-		return nil, nil, fmt.Errorf("generate key: %w", err)
+		return nil, nil, err
 	}
-	data, err := keyutil.MarshalPrivateKeyToPEM(k)
+	data, err := x509gen.KeyPEM(k)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encode key: %w", err)
+		return nil, nil, err
 	}
 	return k, data, nil
-}
-
-// sign creates a certificate from tmpl for pub, signed by parentKey. A nil
-// parent self-signs.
-func sign(tmpl, parent *x509.Certificate, pub crypto.PublicKey, parentKey crypto.Signer) ([]byte, *x509.Certificate, error) {
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate serial number: %w", err)
-	}
-	tmpl.SerialNumber = serial
-	if parent == nil {
-		parent = tmpl
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, parentKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		return nil, nil, err
-	}
-	return der, cert, nil
-}
-
-func certPEM(der []byte) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 func encodeKubeconfig(server string, caPEM, certPEM, keyPEM []byte) ([]byte, error) {

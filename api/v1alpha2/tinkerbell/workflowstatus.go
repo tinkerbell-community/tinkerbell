@@ -193,6 +193,28 @@ const (
 	// WorkflowConditionDisabled is True while the tinkerbell.org/disabled annotation keeps the
 	// Workflow from starting.
 	WorkflowConditionDisabled = "Disabled"
+
+	// Fork: TemplateRenderedSuccess is False, with the error as its message, while a Workflow Task
+	// cannot render: a Task, Hardware or reference it needs is missing or its template fails. The
+	// Task stays Pending and rendering is retried; the failure becomes final only when the Workflow
+	// times out (decision D11). CAPT reads this condition.
+	TemplateRenderedSuccess = "TemplateRenderedSuccess"
+
+	// Fork: Queued is True while the Workflow waits, before it touches anything, for an older
+	// Workflow that targets the same Hardware to finish (decisions D21, D22). Its message names
+	// that Workflow. It is False, with the reason QueuedReasonStarted, once the Workflow no longer
+	// waits, and absent on a Workflow that never queued.
+	Queued = "Queued"
+)
+
+// Fork: reasons of the Queued condition (decision D21).
+const (
+	// QueuedReasonWaitingForWorkflow is the reason of the Queued condition while the Workflow waits
+	// for an older Workflow of the same Hardware.
+	QueuedReasonWaitingForWorkflow = "WaitingForWorkflow"
+
+	// QueuedReasonStarted is the reason of the Queued condition once the Workflow no longer waits.
+	QueuedReasonStarted = "Started"
 )
 
 // Reasons of a Workflow's conditions, and of a Workflow Task's or an Action's State.

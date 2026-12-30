@@ -1,10 +1,10 @@
 # CaptainOS
 
-[CaptainOS](https://github.com/tinkerbell/captain) is the default Operating System Installation Environment (OSIE) in the Helm chart. HookOS is still available as an alternative.
+[CaptainOS](https://github.com/tinkerbell/captain) is the Operating System Installation Environment (OSIE) that this repository's Helm chart serves. The chart has no HookOS option and no separate OSIE file server Deployment; see [Using HookOS instead](#using-hookos-instead).
 
 ## Prerequisites
 
-CaptainOS uses Kubernetes [ImageVolumes](https://kubernetes.io/docs/concepts/storage/volumes/#image) to mount its artifacts into the OSIE file server pod. The ImageVolume feature gate must be enabled on your Kubernetes cluster.
+CaptainOS uses Kubernetes [ImageVolumes](https://kubernetes.io/docs/concepts/storage/volumes/#image) to mount its artifacts into the Tinkerbell pod, which serves them itself. The ImageVolume feature gate must be enabled on your Kubernetes cluster.
 
 | Kubernetes Version | ImageVolume | Default |
 |--------------------|-------------|---------|
@@ -12,100 +12,85 @@ CaptainOS uses Kubernetes [ImageVolumes](https://kubernetes.io/docs/concepts/sto
 | 1.33 - 1.34        | Beta        | false   |
 | 1.35+              | Beta        | true    |
 
-For versions where the default is `false`, you must explicitly enable the `ImageVolume` feature gate on both the kubelet and the API server, or [use HookOS](#using-hookos-instead). If ImageVolume is not enabled, pods using CaptainOS image volumes will fail to be created by the API server.
+For versions where the default is `false`, you must explicitly enable the `ImageVolume` feature gate on both the kubelet and the API server. If ImageVolume is not enabled, pods using CaptainOS image volumes will fail to be created by the API server.
 
 Reference: <https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/>
 
 ## Helm Values
 
-CaptainOS is enabled by default:
+The chart always mounts the CaptainOS artifacts image into the Tinkerbell pod and serves it from there:
 
 ```yaml
-optional:
-  captainos:
-    enabled: true
-    image: ghcr.io/tinkerbell/captain/artifacts:v0.1.0
-    flavor: trixie-full
+deployment:
+  captainImage: ghcr.io/tinkerbell-community/captain/artifacts
+  captainImageTag: v0.0.0-d1fdd9d-trixie
+  envs:
+    osie:
+      imagePath: /var/lib/images   # where the image volume is mounted in the pod
+    ipxe:
+      httpScriptKernelName: vmlinuz    # Smee appends -<arch>
+      httpScriptInitrdName: initramfs  # Smee appends -<arch>
 ```
 
-- `optional.captainos.enabled` mounts the CaptainOS artifacts image as a volume in the OSIE deployment.
-- `optional.captainos.image` is the CaptainOS artifacts image. The `vX.Y.Z` tag holds the `trixie-full` flavor for x86_64 and aarch64; `vX.Y.Z-slim` holds `trixie-slim`.
-- `optional.captainos.flavor` must match the flavor in `image`. It names the kernel and initrd that Smee boots.
+- `deployment.captainImage` and `deployment.captainImageTag` are the CaptainOS artifacts image.
+- `deployment.envs.osie.imagePath` is the directory the image volume is mounted at, and the directory Smee serves OSIE files from.
+- `deployment.envs.ipxe.httpScriptKernelName` and `deployment.envs.ipxe.httpScriptInitrdName` name the kernel and initramfs that the iPXE script boots. Smee adds the architecture at runtime, so with the defaults an x86_64 machine boots `vmlinuz-x86_64` and `initramfs-x86_64`.
 
-When only CaptainOS is enabled and `deployment.envs.smee.ipxeHttpScriptKernelName` and `deployment.envs.smee.ipxeHttpScriptInitrdName` are empty (the default), the chart sets them to `vmlinuz-<flavor>` and `initramfs-<flavor>`. Smee adds the architecture at runtime, so an x86_64 machine boots `vmlinuz-trixie-full-x86_64` and `initramfs-trixie-full-x86_64`. Set those values explicitly to boot other files.
+The chart does not derive the kernel and initramfs names from a CaptainOS flavor. The defaults match the files in the fork's `captainImage`; set both names when you use an image whose files are named differently, such as the upstream CaptainOS artifacts image.
 
 > [!NOTE]
-> CaptainOS artifacts have the following naming conventions.
+> The upstream CaptainOS artifacts have the following naming conventions.
 > See the [CaptainOS documentation](https://github.com/tinkerbell/captain) for more details.
 > | Artifact | Convention | Example |
 > | -------- | ---------- | ------- |
 > | kernel | `vmlinuz-<flavor>-<architecture>` | `vmlinuz-trixie-full-x86_64` |
 > | initramfs | `initramfs-<flavor>-<architecture>` | `initramfs-trixie-full-x86_64` |
 > | ISO | `captainos-<flavor>-<architecture>.iso` | `captainos-trixie-full-x86_64.iso` |
+>
+> To boot them, set `httpScriptKernelName` to `vmlinuz-<flavor>` and `httpScriptInitrdName` to `initramfs-<flavor>`.
 
 ## ISO Boot
 
-The artifacts image includes the CaptainOS ISOs. To serve them through Smee's ISO patching, point `isoUpstreamURL` at the OSIE file server:
+The upstream artifacts image includes the CaptainOS ISOs. To serve them through Smee's ISO patching, point `deployment.envs.iso.upstreamUrl` at a file server that serves the ISO:
 
 ```yaml
 deployment:
   envs:
-    smee:
-      isoUpstreamURL: "http://<artifacts file server>:7173/captainos-trixie-full-x86_64.iso"
+    iso:
+      upstreamUrl: "http://<artifacts file server>:7173/captainos-trixie-full-x86_64.iso"
 ```
 
 ## Using HookOS Instead
 
-```yaml
-optional:
-  captainos:
-    enabled: false
-  hookos:
-    enabled: true
-```
-
-With HookOS enabled, the chart defaults the kernel and initrd names to `vmlinuz` and `initramfs`, as HookOS names them.
-
-## Deploying Together with HookOS
-
-CaptainOS artifacts can be deployed together with HookOS artifacts. When both are enabled, the NGINX file server is configured to serve artifacts from both, with HookOS artifacts tried first and CaptainOS artifacts used as a fallback. Smee boots HookOS by default; select CaptainOS globally with the `ipxeHttpScriptKernelName` and `ipxeHttpScriptInitrdName` values, or per Hardware as shown below.
+The chart does not deploy HookOS. Serve the HookOS artifacts from a file server of your own, and point Smee at it and at the HookOS file names:
 
 ```yaml
-optional:
-  captainos:
-    enabled: true
-  hookos:
-    enabled: true
+deployment:
+  envs:
+    ipxe:
+      httpScriptOsieUrl: "http://<artifacts file server>:7173"
+      httpScriptKernelName: vmlinuz
+      httpScriptInitrdName: initramfs
 ```
 
 ## Per-Hardware Kernel and Initrd Configuration
 
-The kernel and initrd filenames set in the Helm values apply globally. To override these on a per-Hardware basis, use the `osie` fields in the Hardware spec under `spec.interfaces[].netboot.osie`:
+The kernel and initrd filenames set in the Helm values apply globally. To override them for one machine, set the `osie` fields on its Hardware. `tinkerbell.org/v1alpha2` is the stored version; `v1alpha1` Hardware is still served, with `spec.interfaces[].netboot.osie.{baseURL,kernel,initrd}`, through the conversion webhook (see [the v1alpha2 migration](v1alpha2/MIGRATION.md)).
 
 ```yaml
-apiVersion: tinkerbell.org/v1alpha1
+apiVersion: tinkerbell.org/v1alpha2
 kind: Hardware
 metadata:
   name: my-machine
   namespace: tinkerbell
 spec:
-  interfaces:
-    - netboot:
-        allowPXE: true
-        osie:
-          baseURL: "http://192.168.2.117:7173"
-          kernel: "vmlinuz-trixie-full-x86_64"
-          initrd: "initramfs-trixie-full-x86_64"
-      dhcp:
-        ip:
-          address: 192.168.2.10
-          gateway: 192.168.2.1
-          netmask: 255.255.255.0
-        mac: "00:1a:2b:3c:4d:5e"
+  osie:
+    kernelURL: "http://192.168.2.117:7173/vmlinuz-trixie-full-x86_64"
+    initrdURL: "http://192.168.2.117:7173/initramfs-trixie-full-x86_64"
+  # ... interfaces, boot options and the rest of the Hardware
 ```
 
-- `osie.baseURL` overrides the base URL from which the kernel and initrd are downloaded.
-- `osie.kernel` overrides the kernel filename for this specific Hardware.
-- `osie.initrd` overrides the initrd filename for this specific Hardware.
+- `osie.kernelURL` overrides the URL the kernel is downloaded from.
+- `osie.initrdURL` overrides the URL the initrd is downloaded from.
 
-When set on a Hardware resource, these values take precedence over the global Helm values for that machine.
+When set on a Hardware resource, these values take precedence over the global Helm values for that machine. The full v1alpha2 Hardware shape is in [hardware.yaml](v1alpha2/hardware.yaml).

@@ -1,12 +1,20 @@
 suite: container probes
-templates:
-  - templates/deployment.yaml
 set:
   trustedProxies: [127.0.0.1/24]
   publicIP: 1.1.1.1
   artifactsFileServer: http://2.2.2.2
 tests:
-  - it: sets no readiness probe by default
+  - it: checks Smee by default
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "tinkerbell")].readinessProbe.httpGet.path
+          value: /healthcheck
+
+  - it: sets no readiness probe when it is disabled
+    template: templates/deployment.yaml
+    set:
+      deployment.probes.readiness.enabled: false
     asserts:
       # Without this, notExists also passes when the filter matches no container.
       - exists:
@@ -14,21 +22,27 @@ tests:
       - notExists:
           path: spec.template.spec.containers[?(@.name == "tinkerbell")].readinessProbe
 
-  - it: renders the readiness probe as given
+  - it: renders the readiness probe as given, with its handler in place of the default one
+    template: templates/deployment.yaml
     set:
-      deployment.readinessProbe:
+      deployment.probes.readiness:
         tcpSocket:
           port: grpc
         periodSeconds: 2
         failureThreshold: 2
+        terminationGracePeriodSeconds: 30
     asserts:
       - equal:
           path: spec.template.spec.containers[?(@.name == "tinkerbell")].readinessProbe
           value:
             tcpSocket:
               port: grpc
+            initialDelaySeconds: 5
             periodSeconds: 2
+            timeoutSeconds: 5
             failureThreshold: 2
+            successThreshold: 1
+            terminationGracePeriodSeconds: 30
       # The values.yaml example probes the port by this name.
       - contains:
           path: spec.template.spec.containers[?(@.name == "tinkerbell")].ports
@@ -37,18 +51,38 @@ tests:
           any: true
 
   - it: renders the readiness probe when the DaemonSet is enabled
+    template: templates/deployment.yaml
     set:
       deployment.daemonSet.enabled: true
-      deployment.readinessProbe:
-        httpGet:
-          path: /healthcheck
-          port: http
+      deployment.probes.readiness.httpGet.path: /readyz
     asserts:
       - isKind:
           of: DaemonSet
       - equal:
-          path: spec.template.spec.containers[?(@.name == "tinkerbell")].readinessProbe
+          path: spec.template.spec.containers[?(@.name == "tinkerbell")].readinessProbe.httpGet
           value:
-            httpGet:
-              path: /healthcheck
-              port: http
+            path: /readyz
+            port: http
+            scheme: HTTP
+
+  - it: leaves out the check of Smee when Smee is disabled
+    template: templates/deployment.yaml
+    set:
+      deployment.envs.globals.enableSmee: false
+    asserts:
+      - exists:
+          path: spec.template.spec.containers[?(@.name == "tinkerbell")].image
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "tinkerbell")].readinessProbe
+
+  - it: renders a probe that does not check Smee when Smee is disabled
+    template: templates/deployment.yaml
+    set:
+      deployment.envs.globals.enableSmee: false
+      deployment.probes.readiness.tcpSocket.port: grpc
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "tinkerbell")].readinessProbe.tcpSocket.port
+          value: grpc
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "tinkerbell")].readinessProbe.httpGet

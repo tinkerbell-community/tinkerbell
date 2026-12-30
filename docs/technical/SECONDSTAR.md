@@ -1,13 +1,13 @@
 # Second Star
 
 Second Star is the serial over SSH capability in Tinkerbell.
-It is an SSH wrapper over the `ipmitool sol activate` command. The SOL (serial-over-lan) command connects to a Hardware BMC's (Baseboard Management Controller) serial console using the ipmi protocol.
+It is an SSH wrapper over the `ipmi sol activate` command. The SOL (serial-over-lan) command connects to a Hardware BMC's (Baseboard Management Controller) serial console using the ipmi protocol.
 
 ## Prerequisites
 
 To use Second Star, you need to have the following prerequisites:
 
-- At least one ssh public key must be defined in the Hardware object at `spec.metadata.instance.ssh_keys`.
+- At least one ssh public key must be defined in the Hardware object at `spec.metadata.instance.ssh_keys` (`v1alpha1`), or, in `v1alpha2`, at `spec.bmc.serialConsole.authorizedKeys` (Second Star also reads `spec.instance.sshKeys` when that is empty).
 
   ```yaml
   spec:
@@ -17,7 +17,19 @@ To use Second Star, you need to have the following prerequisites:
           - ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC3...
   ```
 
-- A reference to a `bmc.tinkerbell.org` object must be defined in the Hardware object at `spec.bmcRef`.
+  ```yaml
+  # v1alpha2
+  spec:
+    bmc:
+      host: 192.168.2.10
+      credentialsSecretRef:
+        name: example-bmc-auth
+      serialConsole:
+        authorizedKeys:
+          - ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC3...
+  ```
+
+- A reference to a `bmc.tinkerbell.org` object must be defined in the Hardware object at `spec.bmcRef` (`v1alpha1`; a `v1alpha2` Hardware holds the connection in `spec.bmc`, and its IPMI port is `spec.bmc.providerOptions.ipmiTool.port`, default 623).
 
   ```yaml
   spec:
